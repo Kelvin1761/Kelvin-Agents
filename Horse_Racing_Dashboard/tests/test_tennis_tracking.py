@@ -420,3 +420,43 @@ def test_prop_exports_three_distinct_probabilities(tmp_path):
     c.close()
     row = export_tennis_tracking(path)["records"][0]
     assert (row["model_probability"], row["no_vig_market_probability"], row["pricing_probability"]) == (.6162, .4634, .47)
+
+
+def test_shadow_dashboard_uses_frozen_performance(tmp_path, monkeypatch):
+    from services.tennis_tracking import _shadow_arms
+    from tennis_wc.select import featured as F, featured_shadow as S
+    from tennis_wc.publish import telegram as T
+    c = sqlite3.connect(':memory:')
+    c.row_factory = sqlite3.Row
+    c.executescript('CREATE TABLE featured_shadow_picks(id INTEGER); CREATE TABLE featured_picks(match_date TEXT, odds REAL, prop_id INTEGER); CREATE TABLE prop_tracker(id INTEGER, result_status TEXT);')
+    monkeypatch.setattr(S, 'ARMS', {'no_game_hcp': S.ARMS['no_game_hcp']})
+    monkeypatch.setattr(S, 'real_arm_same_dates', lambda *args: F.performance([]))
+    latest = [{'prop_id': i, 'match_date': '2026-12-01', 'result_status': 'LOST', 'unit_profit': -1.0} for i in range(380)]
+    frozen = [{'prop_id': i, 'result_status': 'WON', 'unit_profit': 1.0} for i in range(250)]
+    perf = F.performance(frozen)
+    payload = {'settled': 250, 'sample': [[r['prop_id'], r['result_status'], r['unit_profit']] for r in frozen], 'performance': perf, 'verdict': F.forward_verdict(perf), 'message': '測試'}
+    monkeypatch.setattr(S, 'picks_with_results', lambda *args, **kwargs: latest)
+    monkeypatch.setattr(T, 'load_forward_state', lambda path: {'no_game_hcp:250': payload})
+    arm = _shadow_arms(c, tmp_path)[0]
+    assert arm['verdict'] == payload['verdict'] and arm['shadow']['settled'] == 250
+    assert arm['shadow']['roi'] == 1.0
+
+
+def test_shadow_frozen_comparison_never_uses_latest_baseline(tmp_path, monkeypatch):
+    from services.tennis_tracking import _shadow_arms
+    from tennis_wc.select import featured as F, featured_shadow as S
+    from tennis_wc.publish import telegram as T
+    c = sqlite3.connect(':memory:')
+    c.row_factory = sqlite3.Row
+    c.executescript('CREATE TABLE featured_shadow_picks(id INTEGER); CREATE TABLE featured_picks(match_date TEXT, odds REAL, prop_id INTEGER); CREATE TABLE prop_tracker(id INTEGER, result_status TEXT);')
+    monkeypatch.setattr(S, 'ARMS', {'cap3': S.ARMS['cap3']})
+    shadow = [{'prop_id': i, 'result_status': 'WON', 'unit_profit': 1.0} for i in range(250)]
+    perf = F.performance(shadow)
+    baseline = F.performance([{'result_status': 'LOST', 'unit_profit': -1.0}])
+    payload = {'settled': 250, 'sample': [[r['prop_id'], r['result_status'], r['unit_profit']] for r in shadow], 'performance': perf, 'verdict': F.forward_verdict(perf), 'message': '測試', 'baseline': baseline}
+    monkeypatch.setattr(S, 'picks_with_results', lambda *args, **kwargs: [])
+    monkeypatch.setattr(S, 'real_arm_same_dates', lambda *args: F.performance([]))
+    monkeypatch.setattr(T, 'load_forward_state', lambda path: {'cap3:250': payload})
+    assert _shadow_arms(c, tmp_path)[0]['real_same_dates']['roi'] == -1.0
+    del payload['baseline']
+    assert _shadow_arms(c, tmp_path)[0]['real_same_dates']['roi'] is None

@@ -5,6 +5,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
@@ -331,6 +333,54 @@ def test_benter_sb_sixty_warmup_days_zero_delta(tmp_path, monkeypatch):
     assert verdict['mean'] == verdict['lower_95'] == 0
 
 
+@pytest.mark.parametrize("arm", ["bf_t10", "sb_early"])
+def test_benter_frozen_verdict_keeps_its_own_evidence(tmp_path, monkeypatch, arm):
+    """第九輪 3-forward 第 7 項：入選證據唔見要報警；判決後嘅壞資料唔推翻判決。"""
+    import datetime
+    rows, write = _benter_sb_days(tmp_path, monkeypatch, 4)
+    if arm == "bf_t10":
+        for r in rows:
+            odds = r["source"]
+            r.update(arm=arm, source={
+                "snapshots_path": odds["odds_path"], "snapshots_bytes": 8, "snapshots_sha256": odds["odds_sha256"],
+                "catalogue_path": odds["odds_path"], "catalogue_bytes": 8, "catalogue_sha256": odds["odds_sha256"],
+                "start": r["day"] + "T14:00:00+11:00",
+                "ts": datetime.datetime.fromisoformat(r["day"] + "T13:50:00+11:00").timestamp() * 1000})
+    write()
+    import dataclasses
+    test = dataclasses.replace(_static("benter_stage2" if arm == "bf_t10" else "benter_stage2_sb_early_v2"), minimum=3)
+    pushed = []
+    def check():
+        item = tracker.check(work_dir=tmp_path, push=lambda m: (pushed.append(m), True)[1], tests=(test,))[test.key]
+        return item, json.loads((tmp_path / "forward_tests" / "au.json").read_text())["tests"][0]
+    first, _ = check()
+    assert first["done"] and first["verdict"] == "PASS" and len(pushed) == 1
+    frozen = next(tmp_path.glob("au-benter-stage2-*-verdict.json"))
+    content = frozen.read_bytes()
+
+    rows[3]["snapshot_sha256"] = {"manifest.json": "a" * 64}  # 第四日唔喺凍結樣本入面
+    write()
+    late, board = check()
+    assert late["done"] and late["verdict"] == "PASS" and board["status"] == "decided" and "判決後新資料異常 1 行" in board["note"]
+
+    (tmp_path / "AU_Benter_Stage2.jsonl").write_text("")
+    for _ in range(2):
+        gone, board = check()
+    assert gone["error"] == "evidence_missing" and not gone["done"] and gone["frozen_verdict"] == "PASS"
+    assert board["status"] == "error" and "原判決 PASS" in board["note"]
+    assert len(pushed) == 2 and "證據缺失" in pushed[1] and frozen.read_bytes() == content
+
+    old = {k: v for k, v in json.loads(content).items() if k not in ("evidence", "frozen_spec")}  # 舊凍結檔冇摘要
+    frozen.write_text(json.dumps(old))
+    legacy = frozen.read_bytes()
+    rows[3]["snapshot_sha256"] = rows[0]["snapshot_sha256"]
+    write()
+    for _ in range(2):   # 證據齊返都唔准當 PASS、唔准重判、唔准改檔
+        item, board = check()
+        assert item["error"] == "frozen_invalid" and not item["done"] and item["verdict"] is None
+        assert board["status"] == "error" and "舊格式，未能重驗" in board["note"] and frozen.read_bytes() == legacy
+
+
 def _static(key):
     return next(t for t in tracker.FORWARD_TESTS if t.key == key)
 
@@ -353,3 +403,46 @@ def test_enough_races_but_not_days_explains_wait(tmp_path):
     path.write_text(json.dumps({"races_collected": 1150, "race_days": 30, "target_days": 30, "ready": True}))
     item = tracker.progress(t, work_dir=tmp_path)
     assert item["ready"] and tracker._board_note(t, item) == t.action
+
+
+@pytest.mark.parametrize("arm, name", [("bf_t10", "au-benter-stage2-bf_t10-verdict.json"),
+                                       ("sb_early", "au-benter-stage2-sb_early-v2-verdict.json")])
+def test_benter_hollow_or_legacy_frozen_file_is_never_pass(tmp_path, monkeypatch, arm, name):
+    """覆核甲組第 2 項：舊檔得 verdict、或者 60 個日期但摘要得一日空 list，帳又冇資料 → 唔可以 PASS。"""
+    import wongchoi_paths
+    monkeypatch.setattr(wongchoi_paths, "AU_RACING", tmp_path)
+    days = [f"2027-{1 + i // 28:02d}-{1 + i % 28:02d}" for i in range(60)]
+    hollow = {"verdict": "PASS", "lower_95": 0.01, "mean": 0.02, "days": days, "bootstrap": 2000,
+              "seed": 20261216, "evidence": {days[0]: []}}
+    for payload in ({"verdict": "PASS"}, hollow):
+        (tmp_path / name).write_text(json.dumps(payload))
+        before = (tmp_path / name).read_bytes()
+        got = tracker._benter_progress(tmp_path, 60, arm)
+        assert got["error"] == "frozen_invalid" and not got["done"] and not got["ready"] and got["verdict"] is None
+        assert (tmp_path / name).read_bytes() == before
+
+
+def test_benter_frozen_day_offline_alerts_and_late_truncated_line_keeps_verdict(tmp_path, monkeypatch):
+    """覆核甲組第 8 項：凍結日離線要報警；截點後截斷嘅 JSON 行唔可以令判決消失。"""
+    import dataclasses
+    rows, write = _benter_sb_days(tmp_path, monkeypatch, 4)
+    write()
+    test = dataclasses.replace(_static("benter_stage2_sb_early_v2"), minimum=3)
+    pushed = []
+    run = lambda: tracker.check(work_dir=tmp_path, push=lambda m: (pushed.append(m), True)[1], tests=(test,))[test.key]
+    assert run()["verdict"] == "PASS"
+    with (tmp_path / "AU_Benter_Stage2.jsonl").open("a") as f:
+        f.write('{"day": "2027-')
+    late = run()
+    assert late["done"] and late["verdict"] == "PASS" and late["late_issues"] == 1
+    rows[3]["note"] = float("nan")   # 截點後一行含 NaN：同樣只當新資料異常，唔可以拋錯拖冧成行
+    write()
+    late = run()
+    assert late["done"] and late["verdict"] == "PASS" and late["late_issues"] == 1
+    del rows[3]["note"]
+    write()
+    rows[0]["source"]["odds_path"] = "/Volumes/unmounted-test/odds.json"
+    write()
+    off = run()
+    assert off["error"] == "evidence_offline" and not off["done"] and off["frozen_verdict"] == "PASS"
+    assert "外置碟" in pushed[-1] and len(pushed) == 2

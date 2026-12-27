@@ -460,10 +460,18 @@ def _verify_sb_v2(row, snapshot, day, race, arm):
         raise ValueError("market probability mismatch")
 
 
+def _freeze(fv, path, spec, evaluation):
+    """第一次凍結（先驗後寫、唔覆寫）→ (reading, 判決或者 None, 錯誤碼)。
+    另一個 run 先寫咗 = verdict_conflict：今次唔當判決，下次先核對嗰份嘅證據；寫唔到 = frozen_invalid。"""
+    reading = fv.write(path, spec, evaluation)
+    if reading.raced:
+        return reading, None, "verdict_conflict"
+    return (reading, reading.result, "") if reading.valid else (reading, None, "frozen_invalid")
+
+
 def _benter_progress(work_dir: Path, minimum: int, arm: str = "bf_t10") -> dict:
     """Count complete settled bf_t10 days; freeze the first 60-day verdict."""
     import hashlib
-    from collections import Counter
     import os
     import math
     import random
@@ -479,11 +487,20 @@ def _benter_progress(work_dir: Path, minimum: int, arm: str = "bf_t10") -> dict:
     if str(REPO) not in sys.path:
         sys.path.insert(0, str(REPO))
     from wongchoi_paths import AU_RACING, SnapshotArchiveOffline, prediction_snapshot_dir
+    bad_lines = []
     def rows(path):
+        # 壞行（例如截斷）當拒絕證據：擋住首次凍結，但唔會令已凍結判決喺讀檔前消失
         if not path.exists():
             return []
-        with path.open(encoding="utf-8") as f:
-            return [json.loads(line) for line in f if line.strip()]
+        out = []
+        with path.open(encoding="utf-8", errors="replace") as f:
+            for line in filter(str.strip, f):
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    row = None
+                (out if isinstance(row, dict) else bad_lines).append(row)
+        return out
     predictions = rows(AU_RACING / "AU_Benter_Stage2.jsonl")
     results = rows(AU_RACING / "AU_Benter_Stage2_Results.jsonl")
     settled = {}
@@ -499,7 +516,7 @@ def _benter_progress(work_dir: Path, minimum: int, arm: str = "bf_t10") -> dict:
     days = {}
     evidence = {}
     seen = set()
-    rejected_evidence = 0
+    rejected_evidence = len(bad_lines)
     settle_errors = 0
     unverifiable_days = set()
     def verify(path, expected, size=None):
@@ -616,30 +633,37 @@ def _benter_progress(work_dir: Path, minimum: int, arm: str = "bf_t10") -> dict:
             if arm == 'sb_early':
                 settle_errors += 1
             continue
+        try:
+            digest = hashlib.sha256(json.dumps([r, result], sort_keys=True, ensure_ascii=False, separators=(",", ":"),
+                                               allow_nan=False).encode()).hexdigest()
+        except ValueError:   # NaN／Infinity：當壞證據，擋住首次凍結，但唔拖冧已凍結判決
+            rejected_evidence += 1
+            if arm == "sb_early":
+                settle_errors += 1
+            continue
         seen.add(key)
         days.setdefault(key[0], []).append(delta)
-        evidence.setdefault(key[0], []).append(hashlib.sha256(json.dumps(
-            [r, result], sort_keys=True, ensure_ascii=False, separators=(",", ":"),
-            allow_nan=False).encode()).hexdigest())
+        evidence.setdefault(key[0], []).append(["/".join(map(str, key)), digest])
     for day in unverifiable_days:
         days.pop(day, None)
         evidence.pop(day, None)
     count = len(days)
     path = work_dir / f"au-benter-stage2-{arm}{'-v2' if arm == 'sb_early' else ''}-verdict.json"
-    evaluation = None
-    error = "settle_error" if settle_errors else ""
-    if path.exists():
-        evaluation = json.loads(path.read_text(encoding="utf-8"))
-        saved = evaluation.get("evidence")
-        if (not isinstance(saved, dict) or len(saved) < minimum
-                or any(not isinstance(hashes, list) or not hashes
-                       or any(not isinstance(h, str) or not re.fullmatch(r"[0-9a-f]{64}", h) for h in hashes)
-                       or bool(Counter(hashes) - Counter(evidence.get(day, [])))
-                       for day, hashes in saved.items())):
-            error = error or "evidence_missing"
-        if rejected_evidence or unverifiable_days or error:
-            evaluation = None
-    elif count >= minimum and not rejected_evidence and not unverifiable_days and not settle_errors:
+    fv, specs = _frozen_core()
+    reading = fv.read(path, specs.au(arm, minimum))   # 未判／有效／殘缺／版本唔同；舊格式缺摘要 = 殘缺，唔改檔、唔重判
+    evaluation, frozen_verdict, broken, offline, late_issues, write_error = None, None, False, False, 0, ""
+    if reading.valid:
+        # 只核對當日入選嗰批；截點之後嘅壞資料另外報，唔會推翻已凍結判決。
+        saved = reading.result["evidence"]
+        offline = any(day in unverifiable_days for day in saved)
+        broken = any(day not in unverifiable_days and any(row not in evidence.get(day, []) for row in kept)
+                     for day, kept in saved.items())
+        if offline or broken:
+            frozen_verdict = reading.result["verdict"]   # 留低供追查，唔當判決
+        else:
+            evaluation, count = reading.result, len(reading.result["days"])
+            late_issues, settle_errors = max(rejected_evidence, settle_errors), 0
+    elif reading.state == fv.UNJUDGED and count >= minimum and not rejected_evidence and not unverifiable_days and not settle_errors:
         chosen = sorted(days)[:minimum]
         groups = [days[d] for d in chosen]
         rng = random.Random(20261216)
@@ -653,16 +677,16 @@ def _benter_progress(work_dir: Path, minimum: int, arm: str = "bf_t10") -> dict:
                       "mean": statistics.mean(x for group in groups for x in group),
                       "days": chosen, "bootstrap": 2000, "seed": 20261216,
                       "evidence": {d: sorted(evidence[d]) for d in chosen}}
-        work_dir.mkdir(parents=True, exist_ok=True)
-        try:
-            with path.open("x", encoding="utf-8") as f_out:
-                json.dump(evaluation, f_out, ensure_ascii=False, indent=2, allow_nan=False)
-        except FileExistsError:
-            evaluation = None
-            error = "verdict_conflict"
-    return {"count": count, "minimum": minimum, "ready": count >= minimum and not rejected_evidence and not unverifiable_days and not error,
+        reading, evaluation, write_error = _freeze(fv, path, specs.au(arm, minimum), evaluation)
+    error = (write_error if write_error else "settle_error" if settle_errors else "evidence_missing" if broken else "evidence_offline" if offline
+             else "frozen_invalid" if reading.state not in (fv.UNJUDGED, fv.VALID) else "")
+    ready = evaluation is not None or (reading.state == fv.UNJUDGED and count >= minimum
+                                       and not (rejected_evidence or unverifiable_days or error))
+    return {"count": count, "minimum": minimum, "ready": ready,
             "done": evaluation is not None, "verdict": evaluation.get("verdict") if evaluation else None,
-            "rejected_evidence": rejected_evidence, "unverifiable": sorted(unverifiable_days), "error": error}
+            "rejected_evidence": rejected_evidence, "unverifiable": sorted(unverifiable_days), "error": error,
+            "frozen_verdict": frozen_verdict, "frozen_note": reading.note(), "evidence_broken": broken,
+            "late_issues": late_issues}
 
 
 def _benter_place_progress(work_dir: Path, minimum: int, arm: str) -> dict:
@@ -831,12 +855,13 @@ def _benter_place_progress(work_dir: Path, minimum: int, arm: str) -> dict:
     evaluation = None
     error = "settle_error" if settle_errors else "mixed_versions" if len(versions) > 1 else ""
     PASS_MARGIN = 1e-9
-    if path.exists():
-        evaluation = json.loads(path.read_text(encoding="utf-8"))
-        saved_evidence = evaluation.get("evidence")
-        if (not isinstance(saved_evidence, dict) or len(saved_evidence) < minimum
-                or any(sorted(evidence.get(day, [])) != sorted(hashes)
-                       for day, hashes in saved_evidence.items())):
+    fv, specs = _frozen_core()
+    reading = fv.read(path, specs.au(arm, minimum))   # 殘缺／版本唔同：唔當判決、唔重判、唔改檔
+    if reading.state != fv.UNJUDGED:
+        evaluation = reading.result if reading.valid else None
+        if not reading.valid:
+            error = "frozen_invalid"
+        elif any(sorted(evidence.get(day, [])) != sorted(hashes) for day, hashes in evaluation["evidence"].items()):
             error = "evidence_missing"
         if error or rejected_evidence or unverifiable_days:
             evaluation = None
@@ -854,22 +879,22 @@ def _benter_place_progress(work_dir: Path, minimum: int, arm: str) -> dict:
                       "mean": statistics.mean(x for group in groups for x in group),
                       "days": chosen, "bootstrap": 2000, "seed": 20261216,
                       "evidence": {d: sorted(evidence[d]) for d in chosen}}
-        work_dir.mkdir(parents=True, exist_ok=True)
-        try:
-            with path.open("x", encoding="utf-8") as f_out:
-                json.dump(evaluation, f_out, ensure_ascii=False, indent=2, allow_nan=False)
-        except FileExistsError:
-            # Another run may still be writing; validate on the next run.
-            evaluation = None
-            error = "verdict_conflict"
+        reading, evaluation, error = _freeze(fv, path, specs.au(arm, minimum), evaluation)
     return {"count": count, "minimum": minimum, "ready": count >= minimum and not rejected_evidence and not unverifiable_days and not error,
             "done": evaluation is not None, "verdict": evaluation.get("verdict") if evaluation else None,
-            "rejected_evidence": rejected_evidence, "unverifiable": sorted(unverifiable_days), "error": error}
+            "rejected_evidence": rejected_evidence, "unverifiable": sorted(unverifiable_days), "error": error,
+            "frozen_note": reading.note()}
 
 
 def _board_note(test, item):
+    if item.get("frozen_verdict"):
+        return "，".join(filter(None, [item["error"], f"凍結檔原判決 {item['frozen_verdict']}，證據而家不可核實，唔當判決"]))
+    if item.get("frozen_note"):
+        return "，".join(filter(None, [item["error"], item["frozen_note"]]))
     if item["error"]:
         return item["error"]
+    if item.get("late_issues"):
+        return f"判決後新資料異常 {item['late_issues']} 行，唔影響已凍結判決"
     if item.get("rejected_evidence"):
         return f"拒絕來源證據 {item['rejected_evidence']} 行"
     verdict = f"判決：{item['verdict']}" if test.key in ("refund_fav_v1", "au_tabicl_paper", "model_blend_live") and item.get("verdict") else ""
@@ -902,9 +927,11 @@ def check(*, work_dir: Path, push: Callable[[str], bool], run: Callable = _defau
                     "error": f"{test.status_file or test.kind}: {type(exc).__name__}"}
         report[test.key] = item
         alerts = state.setdefault("evidence_alerts", {})
-        if item.get("error") == "evidence_missing":
-            if test.key not in alerts and push(f"⚠️ Forward 證據缺失：{test.label}（{test.experiment}），凍結判決暫停顯示。") is True:
-                alerts[test.key] = True
+        if item.get("error") in ("evidence_missing", "evidence_offline", "frozen_invalid") or item.get("evidence_broken"):
+            reason = {"evidence_offline": "證據喺外置碟而家核對唔到", "frozen_invalid": item.get("frozen_note") or "凍結檔殘缺"}.get(item["error"], "證據缺失")
+            sent_code = "evidence_missing" if alerts.get(test.key) is True else alerts.get(test.key)   # 舊 state 記 True
+            if sent_code != item["error"] and push(f"⚠️ Forward {reason}：{test.label}（{test.experiment}），凍結判決暫停顯示。") is True:
+                alerts[test.key] = item["error"]
         else:
             alerts.pop(test.key, None)
         if item["ready"] and test.key not in notified:
@@ -953,6 +980,16 @@ def summary_line(report: dict) -> str:
                          + (" ✅" if item.get("ready") else "")
                          + (f"（拒絕來源證據 {item['rejected_evidence']} 行）" if item.get("rejected_evidence") else ""))
     return "；".join(parts)
+
+
+def _frozen_core():
+    """共用凍結判決核心同已登記 spec（shared_wong_choi）。"""
+    shared = str(Path(__file__).resolve().parents[2] / "shared_wong_choi")
+    if shared not in sys.path:
+        sys.path.insert(0, shared)
+    import frozen_specs
+    import frozen_verdict
+    return frozen_verdict, frozen_specs
 
 
 def _forward_board():
