@@ -17,6 +17,7 @@ import re
 from pathlib import Path
 
 from . import run_style
+from .venue_names import canonical_venue
 
 ENABLED = True  # 2026-12-22 四季重測 PASS 重開
 FROZEN_PATH = Path(__file__).resolve().parents[2] / "resources" / "hkjc_draw_style.json"
@@ -46,13 +47,21 @@ def load_table(path: str | Path | None = None) -> dict | None:
 
 
 def group(race_context: dict) -> str | None:
-    track = str(race_context.get("track") or race_context.get("surface") or "")
     m = re.search(r"\d{3,4}", str(race_context.get("distance") or ""))
     if not m:
         return None
     dist = int(m.group())
-    awt = "全天候" in track or "AWT" in track.upper() or "ALL WEATHER" in track.upper()
-    g = "HV" if "跑馬地" in str(race_context.get("venue") or "") else ("AWT" if awt else ("STR" if dist == 1000 else "ST"))
+    venue = canonical_venue(race_context.get("venue"))
+    from .surface_move import today_surface
+    awt = today_surface(race_context) == "泥地"
+    if venue == "跑馬地":
+        g = "HV"
+    elif awt:
+        g = "AWT"
+    elif venue == "沙田":
+        g = "STR" if dist == 1000 else "ST"
+    else:
+        return None  # 場地認唔到唔好預設沙田（審計 #7）
     return g + ("S" if dist <= 1200 else "L")
 
 

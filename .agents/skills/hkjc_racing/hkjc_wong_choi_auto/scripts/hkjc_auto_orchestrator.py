@@ -28,6 +28,7 @@ sys.path.append(str(PROJECT_ROOT / ".agents" / "scripts"))
 from hkjc_racing_engine.engine_core import RacingEngine, scoring_run_contract
 from hkjc_racing_engine._shadows import SHADOW_PROFILES
 from hkjc_racing_engine import summary as race_summary
+from hkjc_racing_engine import scoring as engine_scoring
 from hkjc_racing_engine.renderer import (
     ensure_verdict,
     prepare_race_outputs,
@@ -57,6 +58,7 @@ from hkjc_racing_engine import incident_history, distance_move
 from hkjc_racing_engine import surface_move
 from hkjc_racing_engine import venue_distance, horse_age, performance_figure, debut_trainer, straight_figure, barrier_trial
 from hkjc_racing_engine import thin_evidence, excuse_streak, foreign_shadow
+from hkjc_racing_engine.venue_names import canonical_venue
 from hkjc_racing_engine.validation import validate_engine_scripts, validate_logic_data
 from wongchoi_paths import is_materialized_file
 from hkjc_formline_dedupe import before_cutoff, dedupe_opponents, strength_rating
@@ -119,28 +121,29 @@ def _atomic_write_json(path, data):
 
 
 def _profile_entry_date(value):
-    text = str(value or "").strip()
-    for fmt in ("%d/%m/%y", "%d/%m/%Y", "%Y-%m-%d"):
-        try:
-            return datetime.strptime(text, fmt).date()
-        except ValueError:
-            continue
-    return None
+    return foreign_shadow._parse_race_date(value)
+
+
+def _confirmed_prior_profile_row(row, as_of_date):
+    if not isinstance(row, dict) or as_of_date is None:
+        return False
+    dates = [_profile_entry_date(row[k]) for k in ("date", "race_date_full") if row.get(k)]
+    return bool(dates) and all(day is not None and day < as_of_date and day == dates[0] for day in dates)
 
 
 def _meeting_date_for_logic(logic_path, race_context):
-    for value in (
-        race_context.get("race_date"),
-        race_context.get("racedate"),
-        race_context.get("date"),
-    ):
-        text = str(value or "").strip().replace("/", "-")
-        try:
-            return date.fromisoformat(text)
-        except ValueError:
-            pass
+    for value in (race_context.get("race_date"), race_context.get("racedate"), race_context.get("date")):
+        if value:
+            parsed = _profile_entry_date(value)
+            if parsed is None:
+                raise ValueError(f"invalid meeting date: {value}")
+            return parsed
     match = re.search(r"(20\d{2}-\d{2}-\d{2})", str(Path(logic_path).parent))
-    return date.fromisoformat(match.group(1)) if match else None
+    if match:
+        parsed = _profile_entry_date(match.group(1))
+        if parsed is not None:
+            return parsed
+    raise ValueError(f"missing meeting date: {logic_path}")
 
 
 _FOLDER_VENUES = {"ShaTin": "沙田", "HappyValley": "跑馬地"}
@@ -218,6 +221,40 @@ def _drop_stale_history(h_obj):
             data.pop(key, None)
 
 
+def _filter_fallback_history(h_obj, as_of_date):
+    """舊檔沿用嘅 `hk_history` 都要嚴格早過今仗：剔走同日／未來列，再由剩低嗰份重建 `prev_distance`。
+
+    日期無法確認嘅列唔可以當作賽前往績。
+    馬匹頁讀到往績會再由頭重建（`_drop_stale_history`），所以喺讀之前做唔影響嗰條路。"""
+    data = h_obj.get("_data") if isinstance(h_obj, dict) else None
+    if not isinstance(data, dict):
+        return
+    # 舊統計冇逐仗來源，無法證明只包含賽前紀錄；有有效馬匹頁時會重新計算。
+    for key in ("class_perf_3s", "rating_high_3s", "rating_low_3s", "rating_season_start"):
+        data.pop(key, None)
+    if isinstance(data.get("profile_runs"), list):
+        data["profile_runs"] = [row for row in data["profile_runs"]
+                                if _confirmed_prior_profile_row(row, as_of_date)]
+    if as_of_date is None or not isinstance(data.get("hk_history"), list):
+        data.pop("prev_distance", None)
+        return
+    kept = [row for row in data["hk_history"] if isinstance(row, dict)
+            and (day := _profile_entry_date(row.get("date"))) is not None
+            and day < as_of_date]
+    dropped = len(data["hk_history"]) - len(kept)
+    data["hk_history"] = kept
+    confirmed = next((row for row in kept if isinstance(row, dict)
+                      and (day := _profile_entry_date(row.get("date"))) is not None
+                      and day < as_of_date), None)
+    if confirmed and confirmed.get("distance"):
+        data["prev_distance"] = confirmed["distance"]
+    else:
+        data.pop("prev_distance", None)
+    if dropped:
+        logging.warning("%s 舊檔往績有 %d 條唔早過 %s，已剔走並重建上仗路程",
+                        h_obj.get("horse_name") or h_obj.get("hkjc_horse_id") or "?", dropped, as_of_date)
+
+
 def _enrich_profile_history(horses, *, as_of_date=None, reader=None, observed=None):
     """Inject point-in-time multi-season profile fields, some used for scoring.
 
@@ -228,6 +265,8 @@ def _enrich_profile_history(horses, *, as_of_date=None, reader=None, observed=No
     for h_obj in horses.values():
         if isinstance(h_obj, dict) and isinstance(h_obj.get("_data"), dict):
             h_obj["_data"].pop("rating_history", None)
+            # 馬匹頁讀唔到／空／停用都會沿用舊檔往績 —— 一樣要截日期（審計 #4）。
+            _filter_fallback_history(h_obj, as_of_date)
     scrape_horse_profile = reader if reader is not None else _get_profile_scraper()
     if scrape_horse_profile is None:
         return
@@ -255,8 +294,7 @@ def _enrich_profile_history(horses, *, as_of_date=None, reader=None, observed=No
             continue
         if observed is not None:
             observed[str(hid)] = prof
-        if ents:
-            _drop_stale_history(h_obj)
+        ents = [entry for entry in ents if _confirmed_prior_profile_row(entry, as_of_date)]
         # This snapshot is display-only; identity and chronology must be unambiguous.
         card = str(card_id or "").strip().upper()
         track = str(tw_id or "").strip().upper()
@@ -279,23 +317,17 @@ def _enrich_profile_history(horses, *, as_of_date=None, reader=None, observed=No
                                  "lbw": entry.get("margin_raw")}
                                 for day, entry in rating_rows[:8]],
                 }
-        if as_of_date is not None:
-            ents = [
-                entry
-                for entry in ents
-                if (entry_date := _profile_entry_date(entry.get("date"))) is not None
-                and entry_date < as_of_date
-            ]
         if not ents:
             continue
-        data = h_obj.setdefault("_data", {})
-        if prof.get("age"):
-            data["age"] = prof["age"]
         # WV/WX 前綴及 W、退出為退出；其他未完成賽事仍屬實際出賽。
         ents = [e for e in ents if ("placing_raw" not in e and "placing" not in e)
                 or past_runs.is_actual_start(e)]
         if not ents:
             continue
+        _drop_stale_history(h_obj)
+        data = h_obj.setdefault("_data", {})
+        if prof.get("age"):
+            data["age"] = prof["age"]
         # 香港往績（新 → 舊；EXP-20261117-06）：轉場組件、初落班／升班、騎師揀馬標籤共用；海外賽唔計
         from hkjc_racing_engine.surface_move import surface_of
         hist = []
@@ -477,6 +509,42 @@ def _refresh_grade_transparency(horses):
         transparency["adjustments"] = adjustments
         # 報告「評分總覽」嘅總分係引擎階段（後置調整之前）印嘅：補一行點樣去到最終分，唔然頂部同總覽對唔上。
         summary = transparency.get("summary")
+        if isinstance(summary, str):
+            for row in transparency["rows"]:
+                if row.get("retired"):
+                    continue
+                label = row.get("label")
+                if not label:
+                    continue
+                lines = summary.split("\n")
+                for i, line in enumerate(lines):
+                    if line.startswith(f"| {label} |"):
+                        cells = line.split("|")
+                        if len(cells) >= 8:
+                            cells[2] = f" {row['score']:.1f} "
+                            cells[3] = f" {row['score_raw']:.1f} "
+                            weight = float(row.get("weight") or 0.0)
+                            centred = row.get("key") in CENTRED_MATRIX_WEIGHTS and ("中心" in cells[4] or (auto.get("foreign_live") or {}).get("switched_from_debut"))
+                            cells[4] = f" {weight * 100:.1f}%" + ("（以 60 為中心） " if centred else " ")
+                            if weight:
+                                cells[5] = f" {row['contribution']:+.2f} " if centred else f" {row['contribution']:.2f} "
+                            else:
+                                cells[5] = f" {row['contribution']:.2f} "
+                            cells[6] = f" {row.get('band', '')} "
+                            lines[i] = "|".join(cells)
+                        break
+                summary = "\n".join(lines)
+            final_raw = float(auto["ability_score_raw"])
+            display = float(auto["ability_score"])
+            grade = auto["grade"]
+            summary = re.sub(r"\d+D 維度加權總和（原始總分）= [-\d.]+ 分（原始尺，實測全場分佈 50–77）",
+                             f"最終原始分 = {final_raw:.2f} 分", summary)
+            summary = re.sub(r"換算顯示尺 = [\d.]+ 分 → 評級 \[[^]]+\]",
+                             f"換算顯示尺 = {display:.2f} 分 → 評級 [{grade}]", summary)
+            explanation = RacingEngine(horse, {})._grade_threshold_explanation(display, grade)
+            summary = re.sub(r"\*\*📊 評級定義：\*\* [^\n]*", lambda _: explanation, summary)
+            summary = summary.replace('（上面總覽係初出馬計法，以下面維度同最終分為準）', '（以上為普通馬權重）')
+            transparency["summary"] = summary
         if isinstance(summary, str) and adjustments and "→ 後置調整" not in summary:
             final_raw = float(auto.get("ability_score_raw") or 0.0)
             bits = "、".join(f"{a['label']} {a['raw']:+.2f}" for a in adjustments)
@@ -867,8 +935,79 @@ def _enrich_horse_headers(horses, anchor_map, *, keep_embedded_combo_prior=False
                 data["weight_carried"] = horse_obj.get("weight")
 
 
+def _sync_race_shape_display(auto, raw_shape, horse):
+    """封頂後 race_shape 原始分變咗：顯示尺、band、判讀分數一齊跟（審計 #9）。判讀文字及矩陣後調整亦重新計。"""
+    from hkjc_racing_engine.scoring import matrix_score_tone
+    display = to_dimension_display("race_shape", raw_shape)
+    if display is None:
+        return
+    display = round(display, 2)
+    if isinstance(auto.get("matrix_scores_display"), dict):
+        auto["matrix_scores_display"]["race_shape"] = display
+    if isinstance(auto.get("matrix"), dict):
+        auto["matrix"]["race_shape"] = score_band(display)
+    reasoning = (auto.get("matrix_reasoning") or {}).get("race_shape")
+    if isinstance(reasoning, dict):
+        reasoning.update(score=display, score_raw=round(float(raw_shape), 2),
+                         symbol=score_band(display), tone=matrix_score_tone(display))
+        from hkjc_racing_engine.engine_core import RacingEngine
+        engine = RacingEngine(horse, {})
+        reasoning["text"] = engine._describe_race_shape_matrix(
+            display, auto.get("feature_scores") or {}, reasoning.get("evidence"))
+        components = reasoning.get("components") or []
+        if components:
+            from hkjc_racing_engine.scoring import clip_score
+            expected = clip_score(sum(clip_score(c["score"]) * c["weight"] for c in components))
+            diff = round(float(raw_shape) - expected, 2)
+            if abs(diff) >= 0.05:
+                reasoning["adjustment"] = f"矩陣後調整：sub分加權後再{diff:+.1f}"
+            else:
+                reasoning.pop("adjustment", None)
+
+
+def _cap_shadow_race_shape(candidate, median, cap, base_shape, base_weight):
+    """影子套正式封頂：按影子自己嘅 race_shape 同實際權重調整 raw。"""
+    matrix = candidate.get("matrix_scores")
+    try:
+        shape = float(matrix.get("race_shape")) if isinstance(matrix, dict) else float(base_shape)
+    except (TypeError, ValueError):
+        return
+    adjusted = median + max(-cap, min(cap, shape - median))
+    if abs(adjusted - shape) <= 1e-9:
+        return
+    weight = base_weight
+    weights = candidate.get("weights")
+    if isinstance(weights, dict) and weights.get("race_shape") is not None:
+        weight = float(weights["race_shape"])          # weight_refit_t02：佢自己嘅權重
+    elif candidate.get("applied") and isinstance(candidate.get("candidate_profile"), dict):
+        # distance_suitability_v2：raw = (1−w)·乾淨分 + w·路程分，race_shape 只佔 (1−w)
+        weight = base_weight * (1.0 - float(candidate["candidate_profile"].get("weight") or 0.0))
+    try:
+        raw = round(float(candidate["ability_score_raw"]) + weight * (adjusted - shape), 4)
+    except (KeyError, TypeError, ValueError):
+        return
+    if isinstance(matrix, dict):
+        candidate["matrix_scores"] = {**matrix, "race_shape": round(adjusted, 2)}
+    candidate["ability_score_raw"] = raw
+    candidate["ability_score"] = round(to_display_scale(raw), 2)
+    candidate["grade"] = compute_grade(candidate["ability_score"])
+
+
+def _runner_brands(obj):
+    """烙號集合（HKJC馬匹ID 尾四位／horse_code）；冇身份資料 = 空集合。"""
+    brands = set()
+    data = obj.get("_data") if isinstance(obj.get("_data"), dict) else {}
+    trackwork = obj.get("trackwork") if isinstance(obj.get("trackwork"), dict) else {}
+    for value in (obj.get("hkjc_horse_id"), obj.get("horse_code"), data.get("horse_code"), trackwork.get("horseid")):
+        text = str(value or "").strip().upper()
+        if text:
+            brands.add(text.rsplit("_", 1)[-1])
+    return brands
+
+
 def _align_runner_headers(logic_path, race_context, horses):
     """Canonicalize runner identity once before any scoring context is derived."""
+    original_names = {str(k): v.get("horse_name") for k, v in horses.items() if isinstance(v, dict)}
     _enrich_horse_headers(
         horses,
         _load_header_anchor_map(logic_path, race_context),
@@ -916,6 +1055,17 @@ def _align_runner_headers(logic_path, race_context, horses):
             info = rc_info.get(str(horse_num)) or rc_info.get(horse_obj.get("horse_name"))
             if not info:
                 continue
+            # 後備馬補上同一馬號：Logic 近績／Facts 仲係退出馬嘅，唔准只換 header 照評。
+            old_brands, new_brands = _runner_brands(horse_obj), _runner_brands(info)
+            if (len(old_brands) > 1 or len(new_brands) > 1
+                    or (old_brands and new_brands and old_brands != new_brands)
+                    or (not old_brands and original_names.get(str(horse_num))
+                        and info.get("horse_name")
+                        and original_names[str(horse_num)] != info["horse_name"])):
+                raise ValueError(
+                    f"runner identity changed for #{horse_num}: Logic={sorted(old_brands)}, "
+                    f"racecard={sorted(new_brands)}; rebuild Facts/Logic before rescoring"
+                )
             horse_obj["foreign_assessment"] = {
                 "international_rating": info.get("international_rating"),
                 "hk_rating": info.get("hk_rating"),
@@ -1269,6 +1419,9 @@ class HKJCAutoOrchestrator:
                 venue = _meeting_venue_for_logic(race_file)
                 if venue:
                     race_context["venue"] = venue
+            # 舊 Logic／回放可能寫 HV／HappyValley／ST：入口統一做中文，所有組件同一個認法（審計 #7）。
+            if race_context.get("venue"):
+                race_context["venue"] = canonical_venue(race_context["venue"])
             _card_profile_history(race_file, horses, meeting_date)
             _attach_upcoming_entries(horses, meeting_date)
             # 段速維度：L400 按負磅換算（入分）＋ 對馬會標準（只顯示）—— EXP-20261112-13
@@ -1734,6 +1887,8 @@ class HKJCAutoOrchestrator:
             auto["ability_score_raw"] = ability_raw
             auto["ability_score"] = ability_score
             auto["grade"] = compute_grade(ability_score)
+            if applied:
+                _sync_race_shape_display(auto, matrix_scores["race_shape"], horses[_horse_num])
             auto["race_shape_robustness"] = {
                 "profile": "winsor10",
                 "applied": applied,
@@ -1744,6 +1899,10 @@ class HKJCAutoOrchestrator:
                 "cap": cap,
                 "evidence_status": "user_accepted_experimental_live",
             }
+            # 影子同正式用同一個封頂；只有明確測試「取消封頂」嘅 rollback 對照唔封（審計 #9）。
+            for candidate_name, candidate in (auto.get("shadow_profiles") or {}).items():
+                if candidate_name != profile_name and isinstance(candidate, dict):
+                    _cap_shadow_race_shape(candidate, median, cap, shape, shape_weight)
             for candidate in (auto.get("shadow_profiles") or {}).values():
                 try:
                     candidate["ability_delta"] = round(

@@ -183,6 +183,9 @@ def settle_meeting(meeting_dir: Path) -> list[dict[str, Any]]:
             candidate = _ranking(verdict or {})
             if not candidate:
                 continue
+            if set(candidate) != set(mainline):
+                # 影子漏馬／多馬 = 唔係同一場比較，唔入帳（審計 #8）。
+                continue
             candidate_metrics = _metrics(candidate, actual_pos)
             active = any(bool(item.get("applied")) for item in (verdict or {}).get("ranking", []))
             rows.append(

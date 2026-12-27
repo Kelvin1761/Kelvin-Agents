@@ -262,8 +262,17 @@ def apply(horses: dict, race_context: dict | None = None) -> int:
     if not scored or not race_date:
         return 0
     try:
-        adj = adjustments(scored, race_date)
+        table = figures_as_of(race_date)
     except Exception as exc:  # 冇賽果庫／pandas → 唔郁（同其他組件冇表一樣），但要講出嚟
+        print(f"⚠️ 表現數字組件跳過：{exc}")
+        return 0
+    if not table:
+        # 整個賽果庫冇今仗之前嘅賽果 = 資料源不可用，唔係「全場冇往績」：保留段速分（審計 #6）。
+        print(f"⚠️ 表現數字組件跳過：{race_date} 之前冇任何賽果（賽果庫空白或未掛載），保留段速分")
+        return 0
+    try:
+        adj = adjustments(scored, race_date, table)
+    except Exception as exc:
         print(f"⚠️ 表現數字組件跳過：{exc}")
         return 0
     n = 0

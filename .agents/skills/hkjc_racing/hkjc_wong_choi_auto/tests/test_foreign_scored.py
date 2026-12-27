@@ -538,52 +538,14 @@ def test_hk_standard_live_and_shadows_for_zero_hk_vis_and_pp(tmp_path, monkeypat
     assert horses['4'] == pp_local_before
 
 
-def test_local_horse_with_undated_overseas_rows_matches_origin_main(tmp_path, monkeypatch):
-    """Opus 規則 1：本地馬（包括有港績 PP／PPG 帶冇日期 pdf_overseas_races）行為同 origin/main 完全一樣。"""
+def test_local_horse_overseas_history_requires_pre_race_date():
     from hkjc_racing_engine import foreign_shadow
-    from hkjc_racing_engine.engine_core import RacingEngine
-
-    race_ctx = {'distance': '2000m', 'race_date': '2026-12-13', 'venue': 'ST'}
-
-    def make_local():
-        return {
-            'horse_name': '本地舊入口PP',
-            'horse_code': 'K205',
-            'jockey': '未知騎師ABC',
-            'trainer': '未知練馬師ABC',
-            'hk_starts': 2,
-            'career_race_starts': 2,
-            'is_debut': False,
-            'career_tag': 'ESTABLISHED',
-            'last_6_finishes': '5-6',
-            'foreign_assessment': {'import_category': 'PP'},
-            '_data': {
-                'hk_starts': 2,
-                'pdf_overseas_races': [
-                    {'date': '', 'rank': '1/12', 'class_level': 'G1', 'distance': '2000', 'margin': '0'},
-                ],
-            },
-        }
-
-    direct = make_local()
-    direct_auto = RacingEngine(direct, race_ctx).analyze_horse()
-    # 冇日期 row 喺本地馬照舊被 FormScorer／JockeyScorer／TrainerScorer 讀取（唔受外隊馬截點影響）
-    assert direct_auto['feature_scores']['jockey_score'] == 85.0
-    assert direct_auto['feature_scores']['trainer_score'] == 85.0
-    assert direct_auto['feature_scores']['form_score'] > 60.0
-
-    for flag in (False, True):
-        monkeypatch.setattr(foreign_scored, 'FOREIGN_HK_STANDARD', flag)
-        local_h = make_local()
-        field = {'1': local_h}
-        foreign_shadow.truncate_foreign_overseas_rows(field, '2026-12-13')
-        assert len(local_h['_data']['pdf_overseas_races']) == 1
-        local_h['python_auto'] = RacingEngine(local_h, race_ctx).analyze_horse()
-        foreign_shadow.apply(field, '2026-12-13', history_path=tmp_path / 'none.csv', race_distance='2000m')
-        foreign_scored.apply_live(field)
-        assert local_h['python_auto']['feature_scores'] == direct_auto['feature_scores']
-        assert local_h['python_auto']['matrix_scores'] == direct_auto['matrix_scores']
-        assert local_h['python_auto']['ability_score_raw'] == direct_auto['ability_score_raw']
+    rows = [{'date': '', 'rank': '1/12'}, {'date': '2026-12-12', 'rank': '5/12'},
+            {'date': '2026-12-13', 'rank': '1/12'}, {'date': '2026-12-14', 'rank': '1/12'}]
+    horse = {'hk_starts': 2, '_data': {'pdf_overseas_races': rows[:]}}
+    for _ in range(2):
+        foreign_shadow.truncate_foreign_overseas_rows({'1': horse}, '2026-12-13')
+        assert horse['_data']['pdf_overseas_races'] == rows[1:2]
 
 
 def test_same_day_and_future_g1_rows_do_not_leak_into_any_dimension(tmp_path, monkeypatch):
