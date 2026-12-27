@@ -128,16 +128,16 @@ def _daily_top(picks):
     return daily_top(picks)
 
 
-def _withdrawn(sources, *, legacy=False, filename=None):
+def _withdrawn(sources, *, legacy=False, filename=None, on_unavailable=None):
     """game_tag → availability entry for 精選 whose Sportsbet O/U was pulled before tip-off."""
     auto = Path(__file__).resolve().parents[3] / '.agents' / 'skills' / 'nba' / 'nba_daily_auto'
     if str(auto) not in sys.path:
         sys.path.insert(0, str(auto))
     import nba_featured_availability as availability
-    return availability, availability.withdrawn(sources, filename=filename or ('Featured_Availability_Legacy.json' if legacy else availability.FILE))
+    return availability, availability.withdrawn(sources, filename=filename or ('Featured_Availability_Legacy.json' if legacy else availability.FILE), on_unavailable=on_unavailable)
 
 
-def _featured_records(day, day_picks, actuals, sources=(), *, availability_filename=None):
+def _featured_records(day, day_picks, actuals, sources=(), *, availability_filename=None, on_unavailable=None):
     """First verified publication per game, then the same-day cap; settled from the box score.
 
     Kelvin 2026-11-17: a pick whose Sportsbet O/U market was withdrawn before tip-off could
@@ -145,8 +145,8 @@ def _featured_records(day, day_picks, actuals, sources=(), *, availability_filen
     """
     if day < FEATURED_START_DATE or not day_picks:
         return []
-    availability, pulled = (_withdrawn(sources, filename=availability_filename)
-                            if availability_filename else _withdrawn(sources))
+    availability, pulled = (_withdrawn(sources, filename=availability_filename, on_unavailable=on_unavailable)
+                            if availability_filename else _withdrawn(sources, on_unavailable=on_unavailable))
     meta = {id(p): (tag, report, odds, published) for p, tag, report, odds, published in day_picks}
     out = []
     for pick in _daily_top([{**p, 'game_tag': tag} for p, tag, *_ in day_picks]):
@@ -818,7 +818,7 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
                     settlements.setdefault(_key(row.get('game_tag'), row), row)
                     actuals.setdefault(_key(row.get('game_tag'), row)[:3], row)
         except FileNotFoundError:
-            pass
+            warnings.append(f'settlement_file_missing:{day}')
         except (OSError, ValueError, TypeError, AttributeError):
             warnings.append(f'settlement_unavailable:{day}')
             settlements, actuals = {}, {}
@@ -831,7 +831,9 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
             continue
         publications = []
         for folder in sources:
-            publications.extend(verified_published_reports(folder, day, firewall, all_publications=True))
+            publications.extend(verified_published_reports(
+                folder, day, firewall, all_publications=True,
+                on_unavailable=lambda tag: warnings.append(f"publication_read_warning:{day}:{tag}")))
         if not cards_only:
             for tag, report, _o, _p in publications:
                 bet_return_reports.setdefault((day, tag), []).append(report)
@@ -953,6 +955,7 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
                         if _valid_pick(pick):
                             featured_baseline.append({**pick, 'game_tag': tag})
             except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                warnings.append(f'publication_read_warning:{day}:{tag}')
                 continue
             # 補位（EXP-20261222-42）獨立處理：壞欄位唔可以影響正式精選同每日頭十場排名
             try:
@@ -1061,11 +1064,11 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
                     records[prior] = {**records.pop(), 'morning_update':{'at':published, 'from':first}}
             except (OSError, ValueError, KeyError, TypeError, AttributeError):
                 warnings.append(f'publication_unavailable:{day}:{tag}')
-        featured_records.extend(_with_ladbrokes_single(_featured_records(day, day_picks, actuals, sources), sources))
+        featured_records.extend(_with_ladbrokes_single(_featured_records(day, day_picks, actuals, sources, on_unavailable=lambda: warnings.append(f"publication_read_warning:{day}:availability")), sources))
         # 補位（EXP-20261222-42，Kelvin 2026-12-22 批）：計入正式精選同 ROI 板；tracking_kind 分開，
         # 等凍結咗嘅 v1／v2 forward 評估照舊只讀原本嗰批。
         featured_records.extend({**row, 'id': row['id'] + '-backfill', 'tracking_kind': 'featured_backfill'}
-                                for row in _with_ladbrokes_single(_featured_records(day, backfill_picks, actuals, sources), sources))
+                                for row in _with_ladbrokes_single(_featured_records(day, backfill_picks, actuals, sources, on_unavailable=lambda: warnings.append(f"publication_read_warning:{day}:availability")), sources))
     featured_clv = None
     try:
         auto = Path(__file__).resolve().parents[3] / '.agents' / 'skills' / 'nba' / 'nba_daily_auto'

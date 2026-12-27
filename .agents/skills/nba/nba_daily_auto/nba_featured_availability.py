@@ -54,19 +54,27 @@ def classify(odds: dict, pick: dict) -> str:
     return "open" if sides and sides.get(pick.get("side")) else "line_moved"
 
 
-def read(folder: Path, filename: str = FILE) -> dict[str, dict]:
+def read(folder: Path, filename: str = FILE, *, on_unavailable=None) -> dict[str, dict]:
     try:
         data = json.loads((Path(folder) / filename).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return {}
-    return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        if on_unavailable:
+            on_unavailable()
+        return {}
+    if not isinstance(data, dict):
+        if on_unavailable:
+            on_unavailable()
+        return {}
+    return data
 
 
-def withdrawn(folders: Iterable[Path], filename: str = FILE) -> dict[str, dict]:
+def withdrawn(folders: Iterable[Path], filename: str = FILE, *, on_unavailable=None) -> dict[str, dict]:
     """game_tag → entry, for every pick ever seen withdrawn in any of ``folders``."""
     out: dict[str, dict] = {}
     for folder in folders:
-        for tag, entry in read(folder, filename).items():
+        for tag, entry in read(folder, filename, on_unavailable=on_unavailable).items():
             if isinstance(entry, dict) and entry.get("withdrawn_at"):
                 out.setdefault(tag, entry)
     return out
