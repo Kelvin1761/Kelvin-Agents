@@ -7,14 +7,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import nba_forward_tracker as tracker
 
 
-def test_unregistered_evaluator_keeps_verdict(tmp_path):
-    test = tracker.ForwardTest('v2', 'v2', 'EXP-test', 'unused', 'V2_250', '中期')
-    script = SimpleNamespace(status=lambda *a: {'V2_250': {'ready': True, 'bets': 250}},
-                             evaluate=lambda *a, **k: {'V2_250': {'test': 'V2_250', 'stop': True, 'n_bets': 250}})
+def test_unregistered_evaluator_reports_ready_without_verdict(tmp_path):
+    test = tracker.ForwardTest('v2', 'v2', 'EXP-test', 'unused', 'V2_600', '中期')
+    script = SimpleNamespace(status=lambda *a: {'V2_600': {'ready': True, 'bets': 600}},
+                             evaluate=lambda *a, **k: {'V2_600': {'test': 'V2_600', 'stop': True, 'n_bets': 600}})
     sent = []
     row = tracker.check(ledger=tmp_path, analysis=tmp_path, reports=tmp_path, tests=(test,),
                         loader=lambda _: script, notify=lambda *a: sent.append(a))['v2']
-    assert 'error' not in row and '未登記' in str(row) and sent and 'unverified' not in sent[0][0]
+    assert 'error' not in row and '未登記' in str(row) and 'verdict' not in row
+    assert sent and sent[0][0].endswith(':unverified') and '判決：' not in sent[0][1]
 
 
 def test_ds_missing_family_does_not_skip_evaluator(tmp_path):
@@ -38,8 +39,8 @@ def test_segment_status_uses_current_model():
 
 
 def test_unregistered_missing_day_keeps_collecting(tmp_path, monkeypatch):
-    test = tracker.ForwardTest('buffer', 'buffer', 'EXP-test', 'unused', 'SGM_BUFFER', '')
-    script = SimpleNamespace(status=lambda *a: {'SGM_BUFFER': {'ready': False, 'bets': 5, 'blocked_day': '2000-01-01'}})
+    test = tracker.ForwardTest('buffer', 'buffer', 'EXP-test', 'unused', 'V2_600', '')
+    script = SimpleNamespace(status=lambda *a: {'V2_600': {'ready': False, 'bets': 5, 'blocked_day': '2000-01-01'}})
     rows = []
     board = SimpleNamespace(row=lambda *a, **k: {'key': a[0], **k}, publish=lambda domain, data, **k: rows.extend(data))
     monkeypatch.setattr(tracker, '_forward_board', lambda: board)

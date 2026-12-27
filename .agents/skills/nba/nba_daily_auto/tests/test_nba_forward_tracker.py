@@ -162,8 +162,8 @@ def test_shadow_checkpoint_notifies_and_publishes(tmp_path, monkeypatch):
     monkeypatch.setattr(tracker, '_forward_board', lambda: Board())
     tracker.check(ledger=tmp_path, analysis=tmp_path, reports=tmp_path, tests=(test,),
                   loader=lambda _: Script(), notify=lambda key, message: sent.append((key, message)))
-    # 未登記規格沿用原判決，只加備註。
-    assert sent[0][0] == 'forward-ready:shadow_buffer_500'
+    # 未登記規格：只報夠數，唔顯示判決。
+    assert sent[0][0] == 'forward-ready:shadow_buffer_500:unverified' and '判決：' not in sent[0][1]
     assert '未登記' in published[0]['note']
 
 
@@ -180,9 +180,9 @@ def test_ready_evaluates_once_and_notifies(tmp_path):
                            notify=lambda k, m: sent.append((k, m)), loader=lambda s: fake,
                            tests=tuple(replace(t, stopped=False) for t in tracker.FORWARD_TESTS))
     assert fake.evaluated == ["M"]
-    # M 未登記規格，沿用原有判決同通知。
-    assert [k for k, _ in sent] == ["forward-ready:minutes_risk"]
-    assert "上唔上線係你決定" in sent[0][1]
+    # M 未登記規格：只報夠數通知，唔顯示判決。
+    assert [k for k, _ in sent] == ["forward-ready:minutes_risk:unverified"]
+    assert "上唔上線係你決定" in sent[0][1] and "判決：" not in sent[0][1]
     assert "未登記" in report["minutes_risk"]["spec_note"]
 
 

@@ -29,6 +29,7 @@ class Spec:
     verdict: str = "verdict"                  # 重算結果要等於呢欄；"" = 只報、冇判決
     minimum: tuple[tuple[str, int], ...] = () # (欄位, 最少值)：日數／樣本
     model_field: str = ""                     # 分版本測試：檔內模型 ID 欄
+    insufficient: "Spec | None" = None        # 評估器正式凍結 verdict == "insufficient"（樣本不足）時改用嘅 spec
 
 
 @dataclass(frozen=True)
@@ -85,6 +86,8 @@ def check(result, spec: Spec, model: str | None = None) -> Reading:
     """驗一份已經讀入嘅判決（檔案或者 state 入面嘅 dict 都得）。"""
     if not isinstance(result, dict):
         return Reading(BROKEN, None, "唔係判決物件")
+    if spec.insufficient is not None and result.get(spec.verdict) == "insufficient":
+        spec = spec.insufficient   # 正式嘅「樣本不足」：驗佢真係樣本不足，唔當壞檔，亦唔當 PASS／FAIL
     stamp = result.get(STAMP)
     if stamp is not None and stamp != spec.version:
         return Reading(OTHER_VERSION, result, f"規則 {stamp}，現役 {spec.version}")

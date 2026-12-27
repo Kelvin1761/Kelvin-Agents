@@ -129,11 +129,78 @@ def test_unreadable_version_file_stays_visible(tmp_path, monkeypatch):
 def test_ds_reads_holm_family_without_ledger(tmp_path, monkeypatch):
     ds = _test('DS')
     _write(tracker._frozen_file(ds, tmp_path), {'experiment': 'EXP-20261202-03', 'test': 'DS', 'n_bets': 150, 'days': 30,
-                                                'ci95': [-0.2, -0.05], 'holm_p': None, 'verdict': 'holm_pending'})
+                                                'ci95': [-0.2, -0.05], 'p_one_sided': 0.0025, 'holm_p': None, 'verdict': 'holm_pending'})
     _write(tmp_path / 'EXP-20261202-03-holm-result.json', {'adjusted': {'DS': 0.01}, 'eligible': ['DS']})
     report, rows, sent, reads = _run(monkeypatch, tmp_path, [ds])
     assert not reads and report[ds.key]['verdict'].startswith('✅ 建議上線剔走')
     assert [k for k, _ in sent] == ['forward-ready:disagree_ds:holm']
+
+
+def test_ds_family_file_from_another_batch_is_not_trusted(tmp_path, monkeypatch):
+    """DS 原始 p 0.02 → Holm 0.08（未分到）；配咗另一批結果嘅 family 檔（0.009995）唔可以顯示建議上線。"""
+    ds = _test('DS')
+    frozen = {'experiment': 'EXP-20261202-03', 'test': 'DS', 'n_bets': 150, 'days': 30, 'ci95': [-0.20, -0.01],
+              'p_one_sided': 0.02, 'holm_p': None, 'verdict': 'holm_pending'}
+    _write(tracker._frozen_file(ds, tmp_path), frozen)
+    family = tmp_path / 'EXP-20261202-03-holm-result.json'
+    _write(family, {'adjusted': {'DS': 0.009995}, 'eligible': ['DS']})
+    before = (tracker._frozen_file(ds, tmp_path).read_text(), family.read_text())
+    report, rows, sent, _ = _run(monkeypatch, tmp_path, [ds])
+    assert rows[ds.key]['status'] == 'error' and '未能核實' in rows[ds.key]['note']
+    assert not any('建議上線' in m for _, m in sent) and [k for k, _ in sent] == ['forward-ready:disagree_ds:unverified']
+    assert before == (tracker._frozen_file(ds, tmp_path).read_text(), family.read_text())   # 原檔不變
+    _write(family, {'adjusted': {'DS': 0.08}, 'eligible': ['DS']})   # 正式 holm() 重算：4 × 0.02
+    report, rows, sent, _ = _run(monkeypatch, tmp_path, [ds])
+    assert report[ds.key]['verdict'].startswith('未有證據')
+    # 缺原始 p 都未能核實
+    _write(tracker._frozen_file(ds, tmp_path), {k: v for k, v in frozen.items() if k != 'p_one_sided'})
+    report, rows, sent, _ = _run(monkeypatch, tmp_path, [ds])
+    assert rows[ds.key]['status'] == 'error'
+
+
+def test_unregistered_new_result_reports_ready_but_never_pass(tmp_path, monkeypatch):
+    """V2_600 未登記判決 spec：評估器回傳矛盾 pass=true 都唔顯示 PASS、唔發判決通知。"""
+    v2 = _test('V2_600')
+    status = {'V2_600': {'ready': True, 'bets': 600, 'days': 30, 'checkpoint': {'bets': 600}}}
+    bad = {'test': 'V2_600', 'n_bets': 600, 'roi': -1, 'ci95': [-1, -1], 'pass': True}
+    report, rows, sent, _ = _run(monkeypatch, tmp_path, [v2], status=status, evaluate=lambda *a, **k: {'V2_600': bad})
+    assert not report[v2.key].get('verdict') and rows[v2.key].get('verdict') is None
+    assert rows[v2.key]['status'] == 'ready' and '未登記' in rows[v2.key]['note']
+    assert [k for k, _ in sent] == [f'forward-ready:{v2.key}:unverified']
+    assert not any('PASS' in m for _, m in sent)
+
+
+def _insufficient(test, model, bets, days, **extra):
+    live = {'n': bets, 'roi': 0.01, 'ci95': [0.0, 0.02]}
+    sec = ({'live': {'bets': bets, 'roi': 0.01}, 'shadow': {'bets': 0, 'roi': None}} if test == 'SC'
+           else {'roi': {'live': live, 'shadow': {'n': 0, 'roi': None, 'ci95': [None, None]}}})
+    return {'experiment': 'EXP-X', 'test': test, 'probability_model_id': model, 'days': days, 'n_bets': bets,
+            'primary_delta': None, 'ci95': [None, None], 'verdict': 'insufficient', 'secondary': sec, **extra}
+
+
+def test_insufficient_sc_mp_is_shown_as_insufficient_not_broken(tmp_path, monkeypatch):
+    for name, bets, days in (('SC', 180, 60), ('MP', 616, 28)):
+        t, model = _test(name), 'nba_engine:ms2m3:c'
+        res = _insufficient(name, model, bets, days)
+        _write(tracker._frozen_file(t, tmp_path, model), res)
+        status = {name: {'days': days, 'bets': bets, 'ready': True, 'probability_model_id': model,
+                         'checkpoint': {'days': days, 'bets': bets}, 'versions': {}}}
+        report, rows, sent, _ = _run(monkeypatch, tmp_path, [t], status=status)
+        assert rows[t.key]['status'] == 'ready' and rows[t.key]['verdict'] == '樣本不足，未能判決'
+        assert 'PASS' not in sent[0][1] and sent[0][0].endswith(model) and 'unverified' not in sent[0][0]
+        # 再讀同一份凍結檔，結果一樣
+        report, rows, _, _ = _run(monkeypatch, tmp_path, [t], status=status)
+        assert rows[t.key]['verdict'] == '樣本不足，未能判決'
+
+
+def test_fake_insufficient_still_broken(tmp_path):
+    sc, fv_specs = _test('SC'), tracker._fv()[1]
+    fake = _insufficient('SC', 'm', 180, 60)
+    fake['secondary']['shadow']['roi'] = 0.02        # 兩邊都有 ROI = 唔係真樣本不足
+    assert not tracker._checked_result(sc, fake).valid
+    short = _insufficient('SC', 'm', 10, 60)          # live 樣本未夠
+    assert not tracker._checked_result(sc, short).valid
+    assert tracker._checked_result(sc, _insufficient('SC', 'm', 180, 60)).valid
 
 
 def test_new_invalid_result_is_not_notified_as_pass(tmp_path, monkeypatch):
@@ -221,3 +288,84 @@ def test_3pm_frozen_count_uses_judged_legs(tmp_path, monkeypatch):
         'progress': {'bets': 1, 'checkpoint': {'bets': 2000}}})
     _, rows, _, _ = _run(monkeypatch, tmp_path, [bb])
     assert rows[bb.key]['count'] == 2036
+
+
+def test_registered_results_survive_check_and_frozen_rerun(tmp_path, monkeypatch):
+    cases = [
+        ('V2_250', {'n_bets': 250, 'days': 10, 'roi': -.5, 'ci95': [-.7, -.3], 'stop': True, 'pass': False}, 'STOP'),
+        ('FEATURED_V3_POINTS', {'n_bets': 150, 'days': 2, 'primary_delta': -.24, 'ci95': [-.3, -.1], 'verdict': 'recommend_rollback'}, '退回'),
+        ('OU_SGM_OVER', {'progress': {'bets': 200, 'days': 10, 'checkpoint': {'bets': 200}}, 'roi': -.5, 'ci95': [-.6, -.4], 'frozen': True}, 'STOP'),
+        ('OU_SGM_BUFFER', {'progress': {'bets': 100, 'days': 10, 'checkpoint': {'bets': 100}}, 'roi': -.1, 'ci95': [-.2, .1], 'frozen': True}, '只報結果'),
+    ]
+    for name, data, expected in cases:
+        t = _test(name)
+        result = {'test': name, **data}
+        status = {name: {'ready': True, 'bets': data.get('n_bets', data.get('progress', {}).get('bets')), 'checkpoint': {'bets': 100}}}
+        report, rows, sent, _ = _run(monkeypatch, tmp_path, [t], status=status, evaluate=lambda *a, **k: {name: result})
+        assert expected in report[t.key]['verdict']
+        assert expected in sent[0][1] and 'ROI' in sent[0][1]
+        _write(tracker._frozen_file(t, tmp_path), result)
+        report, rows, sent, reads = _run(monkeypatch, tmp_path, [t])
+        assert not reads and expected in report[t.key]['verdict']
+        assert expected in sent[0][1]
+
+
+def test_restored_specs_validate_boundaries_and_conflicts():
+    cases = {
+        'SGM_BUFFER': {'progress': {'bets': 100, 'days': 1}, 'roi': 0., 'ci95': [0., 0.]},
+        'OU_SGM_LADBROKES': {'progress': {'bets': 100, 'days': 1}, 'roi': 0., 'ci95': [0., 0.], 'frozen': True},
+        'OU_SGM_OVER': {'progress': {'bets': 200, 'days': 1}, 'roi': 0., 'ci95': [0., 0.], 'frozen': True},
+        'DS_I': {'n_bets': 60, 'days': 1, 'roi': 0., 'ci95': [0., 0.], 'interim': True, 'verdict': 'report_only'},
+        'SGM_AV': {'progress': {'bets': 100, 'days': 30}, 'avoid': {'n_bets': 0, 'roi': None, 'ci95': [None, None]},
+                   'clean': {'n_bets': 1, 'roi': .1, 'ci95': [.1, .1]}, 'roi_diff_avoid_minus_clean': None, 'verdict': 'no_rule_change'},
+        'FEATURED_V3_POINTS': {'n_bets': 150, 'days': 2, 'primary_delta': 0., 'ci95': [-.1, .1], 'verdict': 'continue'},
+        'V2_250': {'n_bets': 250, 'days': 1, 'roi': 0., 'ci95': [-.1, 0.], 'stop': False, 'pass': False},
+    }
+    for name, data in cases.items():
+        result = {'test': name, **data}
+        test = _test(name)
+        assert tracker._checked_result(test, result).valid, name
+        assert not tracker._checked_result(test, {k: v for k, v in result.items() if k != ('progress' if 'progress' in data else 'ci95')}).valid, name
+    v2 = {'test': 'V2_250', **cases['V2_250'], 'stop': True}
+    assert not tracker._checked_result(_test('V2_250'), v2).valid
+    v3 = {'test': 'FEATURED_V3_POINTS', **cases['FEATURED_V3_POINTS'], 'days': 1}
+    assert not tracker._checked_result(_test('FEATURED_V3_POINTS'), v3).valid
+    av = {'test': 'SGM_AV', **cases['SGM_AV'], 'verdict': 'recommend_avoid_rule'}
+    assert not tracker._checked_result(_test('SGM_AV'), av).valid
+
+
+def test_ou_sgm_reference_survives_first_and_frozen_rerun(tmp_path, monkeypatch):
+    for name, bets in [('OU_SGM_BUFFER', 100), ('OU_SGM_OVER', 200), ('OU_SGM_LADBROKES', 100)]:
+        test = _test(name)
+        frozen = {'test': name, 'progress': {'bets': bets, 'days': 10}, 'cutoff': '2026-12-24',
+                  'roi': -.4, 'ci95': [-.5, -.3], 'frozen': True}
+        reference = {'cutoff': '2026-12-24', 'baseline_bets': 20, 'baseline_roi': 0.,
+                     'roi_difference': -.4, 'difference_ci95': [-.5, -.3]}
+        def evaluate(*args, **kwargs):
+            return {name: {**frozen, 'baseline_reference': reference}}
+        status = {name: {'ready': True, 'bets': bets}}
+        for rerun in (False, True):
+            path = tracker._frozen_file(test, tmp_path)
+            if rerun:
+                _write(path, frozen)
+            report, _, sent, _ = _run(monkeypatch, tmp_path, [test], status=status, evaluate=evaluate)
+            assert '同期 20 張' in sent[0][1]
+            assert '差 -40.0pp' in sent[0][1]
+            if rerun:
+                assert json.loads(path.read_text()) == frozen
+
+
+def test_ou_sgm_reference_cutoff_and_missing_are_safe(tmp_path, monkeypatch):
+    test = _test('OU_SGM_BUFFER')
+    frozen = {'test': test.test, 'progress': {'bets': 100, 'days': 10}, 'cutoff': '2026-12-24',
+              'roi': -.4, 'ci95': [-.5, -.3], 'frozen': True}
+    path = tracker._frozen_file(test, tmp_path)
+    _write(path, frozen)
+    for ref in (None, {'cutoff': '2026-12-25', 'baseline_bets': 20, 'baseline_roi': 0.,
+                       'roi_difference': 1., 'difference_ci95': [1., 1.]}):
+        def evaluate(*args, **kwargs):
+            return {test.test: {**frozen, 'roi': 1., 'baseline_reference': ref}}
+        report, _, sent, _ = _run(monkeypatch, tmp_path, [test], evaluate=evaluate)
+        assert '同期參考暫缺' in sent[0][1]
+        assert 'ROI -40.0pp' in sent[0][1]
+        assert json.loads(path.read_text()) == frozen

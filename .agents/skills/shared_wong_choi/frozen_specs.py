@@ -93,9 +93,53 @@ def _lad(test):
     return run
 
 
-def _nba(exp, test, fields, again, verdict="verdict", minimum=(), model_field=""):
-    return Spec(f"{exp}-{test}-v1", fields, again, verdict, minimum, model_field)
+def _nba(exp, test, fields, again, verdict="verdict", minimum=(), model_field="", insufficient=None):
+    return Spec(f"{exp}-{test}-v1", fields, again, verdict, minimum, model_field, insufficient)
 
+
+def _profit_insufficient(exp, test, minimum):
+    """MP／SC 評估器正式凍結嘅「樣本不足」：live 夠數但其中一邊冇有效已結算注，所以冇差值同 CI。
+    只認呢個形狀（差值同 CI 都係 null，而且真係有一邊 ROI 係 null）；唔改判決門檻。"""
+    def roi(r, arm):
+        sec = r["secondary"]
+        return sec[arm]["roi"] if test == "SC" else sec["roi"][arm]["roi"]
+
+    def run(r):
+        need(r["primary_delta"] is None and r["ci95"] == [None, None], "樣本不足但有差值或 CI")
+        need(roi(r, "live") is None or roi(r, "shadow") is None, "樣本不足但兩邊都有 ROI")
+        return "insufficient"
+    return _nba(exp, test, (("probability_model_id", "str"), ("verdict", "str"), ("n_bets", "int"), ("days", "int"),
+                            ("secondary", "dict")), run, minimum=minimum, model_field="probability_model_id")
+
+
+
+def _report_frozen(r):
+    need(r.get("frozen", True) is True, "未凍結")
+    return None
+
+
+def _ds_interim(r):
+    _exact("n_bets", 60)(r)
+    need(r["interim"] is True, "唔係中期結果")
+    return "report_only"
+
+
+def _sgm_av(r):
+    for name in ("avoid", "clean"):
+        part = r[name]
+        n, roi, ci = part["n_bets"], part["roi"], part["ci95"]
+        need(type(n) is int and n >= 0, "組別注數錯誤")
+        if n == 0:
+            need(roi is None and ci == [None, None], "零注數字矛盾")
+        else:
+            need(type(roi) in (int, float) and math.isfinite(roi) and isinstance(ci, list) and len(ci) == 2
+                 and all(type(x) in (int, float) and math.isfinite(x) for x in ci) and ci[0] <= ci[1], "組別 ROI 或 CI 錯誤")
+    a, c = r["avoid"], r["clean"]
+    diff = None if a["roi"] is None or c["roi"] is None else a["roi"] - c["roi"]
+    claimed = r["roi_diff_avoid_minus_clean"]
+    need((diff is None and claimed is None) or (diff is not None and type(claimed) in (int, float)
+         and math.isclose(diff, claimed, rel_tol=0, abs_tol=1e-12)), "ROI 差唔吻合")
+    return "recommend_avoid_rule" if a["ci95"][1] is not None and a["ci95"][1] < 0 and diff is not None and diff < 0 else "no_rule_change"
 
 _BETS = (("n_bets", "int"), ("days", "int"), ("ci95", "ci"))
 _LEGS = (("n_legs", "int"), ("days", "int"), ("ci95", "ci"))
@@ -108,6 +152,16 @@ _LAD_N = {"LS": 100, "BP": 150, "LBE": 600, "SBE": 600}
 
 # key = ForwardTest.test
 NBA = {
+    "V2_250": _nba("EXP-20261120-60", "V2_250", _BETS + (("roi", "num"), ("stop", "bool"), ("pass", "bool")), _f250, "stop", (("n_bets", 250),)),
+    "FEATURED_V3_POINTS": _nba("EXP-20261223-14", "FEATURED_V3_POINTS", _BETS + (("primary_delta", "num"), ("verdict", "str")),
+                                lambda r: "recommend_rollback" if r["primary_delta"] < 0 else "continue", minimum=(("n_bets", 150), ("days", 2))),
+    **{name: _nba(exp, name, (("progress.bets", "int"), ("progress.days", "int"), ("roi", "num"), ("ci95", "ci")),
+                  _report_frozen, verdict="", minimum=(("progress.bets", count), ("progress.days", 1)))
+       for name, exp, count in (("SGM_BUFFER", "EXP-20261221-01", 100), ("OU_SGM_BUFFER", "EXP-20261222-07", 100),
+                                ("OU_SGM_LADBROKES", "EXP-20261222-08", 100), ("OU_SGM_OVER", "EXP-20261222-22", 200))},
+    "DS_I": _nba("EXP-20261202-03", "DS_I", _BETS + (("roi", "num"), ("interim", "bool"), ("verdict", "str")), _ds_interim, minimum=(("n_bets", 60),)),
+    "SGM_AV": _nba("EXP-20261202-03", "SGM_AV", (("progress.bets", "int"), ("progress.days", "int"), ("avoid", "dict"), ("clean", "dict"), ("verdict", "str")),
+                   _sgm_av, minimum=(("progress.bets", 100), ("progress.days", 30))),
     "RC": _nba("EXP-20261124-61", "RC", _LEGS + (("experiment", "str"), ("complete", "bool"), ("pass", "bool")), _rc, "pass"),
     "S2": _nba("EXP-20261111-05", "S2", _LEGS + (("primary_delta", "num"), ("pass", "bool")),
                lambda r: r["ci95"][1] < 0, "pass", (("days", 14), ("n_legs", 10000))),
@@ -131,9 +185,11 @@ NBA = {
     "SR": _nba("EXP-20261202-01", "SR", _BETS + (("roi", "num"), ("verdict", "str")),
                _three("bring_back", "stay_track_only", "undecided"), minimum=(("days", 30), ("n_bets", 100))),
     "MP": _nba("EXP-20261127-41", "MP", _PROFIT, _three("improved", "worse", "no_difference"),
-               minimum=(("days", 28), ("n_bets", 600)), model_field="probability_model_id"),
+               minimum=(("days", 28), ("n_bets", 600)), model_field="probability_model_id",
+               insufficient=_profit_insufficient("EXP-20261127-41", "MP", (("days", 28), ("n_bets", 600)))),
     "SC": _nba("EXP-20261129-10", "SC", _PROFIT, _three("improved", "worse", "no_difference"),
-               minimum=(("days", 60), ("n_bets", 150)), model_field="probability_model_id"),
+               minimum=(("days", 60), ("n_bets", 150)), model_field="probability_model_id",
+               insufficient=_profit_insufficient("EXP-20261129-10", "SC", (("days", 60), ("n_bets", 150)))),
     "3PM_BB": _nba("EXP-20261212-02", "3PM_BB", _LEGS + (("primary_delta", "num"), ("verdict", "str")),
                    lambda r: "建議上線" if r["ci95"][1] < 0 else "交 Kelvin" if r["primary_delta"] < 0 else "REJECT",
                    minimum=(("n_legs", 2000),)),

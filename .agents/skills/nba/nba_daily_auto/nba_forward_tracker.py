@@ -14,6 +14,7 @@ import gc
 import hashlib
 import importlib.util
 import json
+import math
 import re
 import subprocess
 import sys
@@ -529,7 +530,8 @@ def _verdict(result: dict) -> str:
     if result.get("test") in ("AST", "FG3", "H_GAP", "H_MIDBAND"):
         return {"supported": "SUPPORTED", "rejected": "REJECT", "undecided": "UNDECIDED"}.get(result.get("verdict"), "未有判決")
     if result.get("test") in ("MP", "SC"):
-        return {"improved": "盈利改善", "worse": "建議退返 B2" if result.get("test") == "SC" else "建議退返舊 MS", "no_difference": "盈利冇分別"}.get(result.get("verdict"), "未有判決")
+        return {"improved": "盈利改善", "worse": "建議退返 B2" if result.get("test") == "SC" else "建議退返舊 MS", "no_difference": "盈利冇分別",
+                "insufficient": "樣本不足，未能判決"}.get(result.get("verdict"), "未有判決")
     if result.get("test") in ("F250", "V2_250"):
         return "⛔ STOP（明顯蝕緊）" if result.get("stop") else "➡️ 繼續（中期唔判 PASS）"
     if result.get("test") in ("DS", "AV_H1", "AV_H3", "AV_H4"):   # EXP-20261202-03 精選避開 arm
@@ -821,11 +823,33 @@ def _with_holm(test, reports, reading):
         family = json.loads(path.read_text(encoding="utf-8"))
         if "DS" not in family["eligible"]:
             return reading
+        _verify_holm(test, reports, reading.result, family)
         merged = {**reading.result, "holm_p": family["adjusted"]["DS"]}
         merged["verdict"] = specs.NBA["DS"].recompute(merged)
     except (OSError, ValueError, KeyError, TypeError) as exc:
-        return fv.Reading(fv.BROKEN, reading.result, f"Holm family 檔唔啱 {type(exc).__name__}")
+        why = str(exc) if isinstance(exc, ValueError) and not isinstance(exc, json.JSONDecodeError) else type(exc).__name__
+        return fv.Reading(fv.BROKEN, reading.result, f"Holm family 檔未能核實 {why}")
     return fv.check(merged, specs.NBA["DS"])
+
+
+def _verify_holm(test, reports, ds, family):
+    """family 檔入面嘅 adjusted.DS 一定要同 DS 原始 p（同其他 eligible arm 嘅原始 p）經正式 holm() 重算吻合；
+    唔吻合（例如配咗另一批結果嘅 family 檔）就 raise ValueError，唔准當有效。唔改任何檔。"""
+    stats = _load("docs/experiments/patches/nba_featured_disagree/statistics.py")
+    experiment, eligible = test.experiment.split()[0], family["eligible"]
+    pvalues = {}
+    for arm in stats.ARMS:
+        if arm not in eligible:
+            pvalues[arm] = None   # 停咗／冇原始結果：登記規則照當 p = 1
+            continue
+        raw = (ds if arm == "DS" else json.loads((Path(reports) / f"{experiment}-{arm}-result.json").read_text(encoding="utf-8")))
+        p = raw.get("p_one_sided") if isinstance(raw, dict) else None
+        if type(p) not in (int, float) or not math.isfinite(p) or not 0 <= p <= 1:
+            raise ValueError(f"{arm} 原始 p 唔係有效數字")
+        pvalues[arm] = p
+    claimed, expected = family["adjusted"]["DS"], stats.holm(pvalues)["DS"]
+    if type(claimed) not in (int, float) or not math.isfinite(claimed) or not math.isclose(claimed, expected, rel_tol=0, abs_tol=1e-12):
+        raise ValueError(f"DS Holm p {claimed} 同原始 p 重算 {expected:.6g} 唔吻合")
 
 
 def _frozen_paths(test, reports):
@@ -981,6 +1005,19 @@ def check(*, ledger: Path, analysis: Path, reports: Path,
     group_error = None
     disagree_script = "docs/experiments/patches/nba_featured_disagree/evaluate.py"
     fv, _ = _fv()
+    def notification_result(test, reading, evaluated=None):
+        result = reading.result
+        cutoff = result.get('cutoff')
+        if test.test not in _OU_SGM_TESTS or not cutoff:
+            return result
+        if evaluated is None and _frozen_file(test, reports).exists():
+            try:
+                evaluated = loader(test.script).evaluate(ledger, analysis, reports, only=test.test)[test.test]
+            except Exception:  # 參考資料讀唔到唔影響已驗證判決
+                return result
+        ref = evaluated.get('baseline_reference') if isinstance(evaluated, dict) and evaluated.get('cutoff') == cutoff else None
+        return {**result, 'baseline_reference': ref if isinstance(ref, dict) and ref.get('cutoff') == cutoff else None}
+
     queue = [(test, None) for test in tests]
     extra = []   # 分版本測試另外加嘅行：(test, key, 標籤)
     for test, pinned in queue:   # pinned：其他模型版本 ID，或者已有凍結檔路徑
@@ -1010,7 +1047,7 @@ def check(*, ledger: Path, analysis: Path, reports: Path,
                           and not (reports / f"{test.experiment.split()[0]}-holm-result.json").exists())
         if reading.state != fv.UNJUDGED and not family_missing:   # 凍結後只讀原判；缺 family 要續跑
             report[key] = _frozen_item(test, reading)
-            (_notify_frozen(notify, test, reading.result) if reading.valid else _notify_unverified(notify, key, test, reading))
+            (_notify_frozen(notify, test, notification_result(test, reading)) if reading.valid else _notify_unverified(notify, key, test, reading))
             continue
         version, latest_error = pinned, None
         try:
@@ -1102,15 +1139,16 @@ def check(*, ledger: Path, analysis: Path, reports: Path,
             report[key] = {**progress, "ready": False, "evaluation": result}
             continue
         if test.test not in _fv()[1].NBA:
-            report[key] = {**progress, "verdict": _verdict(result), "spec_note": "未登記規格"}
-            _notify_frozen(notify, test, result)
+            # 未登記判決 spec：評估器回傳嘅判決未能重驗，唔顯示判決（唔好 PASS），只報夠數；補齊 spec 先顯示。
+            report[key] = {**progress, "spec_note": "未登記規格，未能驗證判決，只報夠數"}
+            _notify_unverified(notify, key, test, fv.Reading(fv.BROKEN, result, "未登記判決 spec，未能重驗"))
             continue
         # 啱啱凍結：經核心讀返個檔（腳本冇寫檔先驗回傳），唔直接信評估回傳
         reading = _frozen_reading(test, reports, version)
         if reading.state == fv.UNJUDGED:
             reading = _checked_result(test, result, version)
         report[key] = _frozen_item(test, reading)
-        (_notify_frozen(notify, test, reading.result) if reading.valid else _notify_unverified(notify, key, test, reading))
+        (_notify_frozen(notify, test, notification_result(test, reading, result)) if reading.valid else _notify_unverified(notify, key, test, reading))
     registered = _registered_cached_and_start() if tests is FORWARD_TESTS and loader is _load else []
     for aid, arm, state in registered:
         report[f"learn_{aid}_{arm['sha'][:12]}"] = state
@@ -1176,7 +1214,7 @@ def _board_row(fb, test: ForwardTest, item: dict) -> dict:
     if item.get("error"):
         return fb.row(test.key, test.label, test.experiment, status="error", note=item["error"])
     verdict = _board_verdict(item.get("verdict"))
-    has_verdict = bool(verdict and verdict not in ("未夠數", "未有判決") and not str(verdict).startswith("➡️"))  # 中期「繼續」唔係終判
+    has_verdict = bool(verdict and verdict not in ("未夠數", "未有判決", "樣本不足，未能判決") and not str(verdict).startswith("➡️"))  # 中期「繼續」唔係終判
     status = "decided" if has_verdict else ("ready" if item.get("ready") else "collecting")
     if item.get("holm_pending"):
         status = "error" if item.get("latest_error") else "ready"
