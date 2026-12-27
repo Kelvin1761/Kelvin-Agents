@@ -76,7 +76,8 @@ def _days(analysis):
         if not decision.is_file() and not path.is_file() and _rest_day(base, day):
             continue
         if not decision.is_file() or not path.is_file():
-            return result, {'date': day, 'reason': 'missing_decision_or_result'}
+            return result, {'date': day, 'reason': 'missing_decision_or_result',
+                            'has_decision': decision.is_file(), 'has_result': path.is_file()}
         raw = decision.read_bytes()
         decision_data = json.loads(raw)
         data = json.loads(path.read_text())

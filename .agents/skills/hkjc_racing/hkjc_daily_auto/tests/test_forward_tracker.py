@@ -1191,6 +1191,27 @@ def test_benter_judges_and_notifies_once(tmp_path, monkeypatch):
     assert state[tracker.STATE_KEY]['judged'][t.key]['verdict'] == 'PASS'
 
 
+def _place_record(**extra):
+    """完整、可以重算嘅 Benter 入位判決（共用凍結核心要求）。"""
+    days = [f'd{i:02d}' for i in range(60)]
+    return {'count': 60, 'evidence': {d: [str(i)] for i, d in enumerate(days)}, 'days': days, 'mean': .1,
+            'lower_95': .01, 'bootstrap': 2000, 'seed': 20261216, 'verdict': 'PASS', **extra}
+
+
+def test_benter_place_hollow_or_legacy_judgement_is_flagged_not_pass_or_rejudged(tmp_path, monkeypatch):
+    """覆核低第 10 項：60 個日期但全部摘要空 list；舊格式缺欄。唔當 PASS、唔撤回、唔重判、唔改 state。"""
+    import hkjc_benter_place_forward as forward
+    t = _test('benter_place')
+    monkeypatch.setattr(forward, 'evaluate', lambda *a: pytest.fail('殘缺判決唔准重判'))
+    for old in (_place_record(line='舊', decided_at='x', evidence={d: [] for d in _place_record()['days']}),
+                {'verdict': 'PASS', 'line': '舊判決', 'evidence': {'day': ['x']}}):
+        state, sent = {'judged': {t.key: dict(old)}}, []
+        tracker._judge_benter_place(t, state, tmp_path, lambda: 'now', lambda m: sent.append(m) or True, None)
+        item = tracker.progress(t, root=tmp_path, ledger=None, state={tracker.STATE_KEY: state})
+        assert state['judged'][t.key] == old and not state.get('benter_place_revoked')
+        assert item['status'] == 'error' and not item.get('verdict') and len(sent) == 1
+
+
 def test_benter_place_revokes_missing_evidence_and_alerts(tmp_path, monkeypatch):
     import hkjc_benter_place_forward as forward
     t = _test('benter_place')
@@ -1200,9 +1221,8 @@ def test_benter_place_revokes_missing_evidence_and_alerts(tmp_path, monkeypatch)
         def row(self, *args, **kwargs): return kwargs
         def publish(self, *args): pass
     monkeypatch.setattr(tracker, '_forward_board', lambda: Board())
-    evidence = {f'day{i}': [str(i)] for i in range(60)}
-    value = {'count': 60, 'evidence': evidence, 'days': list(evidence), 'rejected_evidence': [],
-             'mean': .1, 'lower_95': .01, 'verdict': 'PASS'}
+    value = {**_place_record(), 'rejected_evidence': []}
+    evidence = value['evidence']
     monkeypatch.setattr(forward, 'evaluate', lambda *a: dict(value))
     state, messages = {}, []
     def run():
@@ -1230,7 +1250,7 @@ def test_benter_place_alert_is_resent_until_delivered(tmp_path, monkeypatch, bro
             raise ValueError('broken')
         return {'count': 0, 'evidence': {}, 'rejected_evidence': []}
     monkeypatch.setattr(forward, 'evaluate', evaluate)
-    old = {'verdict': 'PASS', 'line': '舊判決', 'evidence': {'day': ['x']}}
+    old = _place_record(line='舊判決', decided_at='x')
     state = {tracker.STATE_KEY: {'judged': {t.key: old}}}
     tries, delivered, saved = [], [], []
     def notify(text):
@@ -1262,7 +1282,7 @@ def test_benter_place_save_failure_after_delivery_is_not_an_evaluation_error(tmp
     import hkjc_benter_place_forward as forward
     t = _test('benter_place')
     monkeypatch.setattr(forward, 'evaluate', lambda *a: {'count': 0, 'evidence': {}, 'rejected_evidence': []})
-    state = {'judged': {t.key: {'verdict': 'PASS', 'evidence': {'day': ['x']}}}}
+    state = {'judged': {t.key: _place_record(line='舊判決', decided_at='x')}}
     sent = []
     def persist():
         if sent:

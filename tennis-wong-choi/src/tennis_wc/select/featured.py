@@ -605,6 +605,73 @@ def forward_verdict(perf: dict) -> str | None:
     return "CONTINUE_TO_600"
 
 
+FIRST_TERMINAL = frozenset({"REJECT", "ELIGIBLE_FOR_RELEASE_REVIEW"})
+
+
+def frozen_core():
+    """共用凍結判決核心（.agents/skills/shared_wong_choi/frozen_verdict.py）。"""
+    import sys
+    from pathlib import Path
+    shared = str(Path(__file__).resolve().parents[4] / ".agents" / "skills" / "shared_wong_choi")
+    if shared not in sys.path:
+        sys.path.insert(0, shared)
+    import frozen_verdict
+    return frozen_verdict
+
+
+def shadow_spec(milestone: int):
+    """shadow arm 250／600 凍結判決：樣本數三方一致，判決由凍結表現重算吻合。"""
+    fv = frozen_core()
+
+    def again(r):
+        fv.need(r["settled"] == r["performance"]["settled"] == len(r["sample"]), "凍結樣本數唔一致")
+        fv.need(all(isinstance(x, list) and len(x) == 3 and x[0] is not None and
+                    x[1] in ("WON", "LOST") and type(x[2]) in (int, float) and math.isfinite(x[2])
+                    for x in r["sample"]), "凍結樣本內容唔啱")
+        fv.need(r["performance"]["ci_low"] <= r["performance"]["ci_high"], "CI 次序倒轉")
+        fv.need(len({str(x[0]) for x in r["sample"]}) == len(r["sample"]), "樣本 ID 重複")
+        fv.need(all((x[1] == "LOST" and x[2] == -1) or (x[1] == "WON" and x[2] > 0)
+                    for x in r["sample"]), "賽果同盈虧唔一致")
+        calculated = performance([{"result_status": x[1], "unit_profit": x[2]} for x in r["sample"]])
+        for field in ("wins", "pnl", "roi", "ci_low", "ci_high"):
+            fv.need(field in r["performance"] and math.isclose(r["performance"][field], calculated[field], rel_tol=1e-9, abs_tol=1e-9),
+                    f"{field} 同樣本唔一致")
+        return forward_verdict(r["performance"])
+    return fv.Spec(f"tennis-shadow-{milestone}-v1", (
+        ("verdict", "str"), ("settled", "int"), ("sample", "list"), ("message", "str"),
+        ("performance.settled", "int"), ("performance.ci_low", "num"), ("performance.ci_high", "num")),
+        again, minimum=(("settled", milestone),))
+
+
+def cap3_spec():
+    """EXP-20261212-03 cap3 300 注凍結判決：CI 上限 < 0 = 建議撤回，否則保留。"""
+    fv = frozen_core()
+
+    def again(r):
+        fv.need(r["comparison"]["live_settled"] == r["settled"], "凍結樣本數唔一致")
+        fv.need(r["comparison"]["ci_low"] <= r["comparison"]["ci_high"], "CI 次序倒轉")
+        return "建議撤回 cap3（等 Kelvin）" if r["comparison"]["ci_high"] < 0 else "保留"
+    return fv.Spec("tennis-cap3-300-v1", (
+        ("verdict", "str"), ("settled", "int"), ("message", "str"), ("comparison.live_settled", "int"),
+        ("comparison.ci_low", "num"), ("comparison.ci_high", "num")), again, minimum=(("settled", ODDS_CAP_VERDICT),))
+
+
+def frozen_arm_reading(state: dict | None, arm: str):
+    """shadow arm 凍結判決經共用核心驗：250 終判優先，否則 600 先過 250；冇就「未判」。"""
+    fv = frozen_core()
+    first, final = ((state or {}).get(f"{arm}:{n}") for n in (FORWARD_FIRST_VERDICT, FORWARD_FINAL_VERDICT))
+    one = fv.check(first, shadow_spec(FORWARD_FIRST_VERDICT)) if first is not None else fv.Reading(fv.UNJUDGED)
+    if final is None or (arm == "cap3" and one.valid and one.result["verdict"] in FIRST_TERMINAL):
+        return one
+    return fv.check(final, shadow_spec(FORWARD_FINAL_VERDICT))
+
+
+def frozen_arm_verdict(state: dict | None, arm: str) -> dict:
+    """總板同 dashboard 共用：只回「有效」嘅凍結判決；殘缺／舊格式一律當冇。"""
+    reading = frozen_arm_reading(state, arm)
+    return reading.result if reading.valid else {}
+
+
 def display_verdict(perf: dict, state: dict | None) -> str | None:
     """Card／總板顯示嘅判決：已凍結嘅里程碑一律用 state 入面嗰個（唔重算），未凍結先用即時重算。
 

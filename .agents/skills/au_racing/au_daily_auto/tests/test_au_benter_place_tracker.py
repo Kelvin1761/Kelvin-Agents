@@ -215,7 +215,8 @@ def test_frozen_verdict_evidence_removed_alerts(tmp_path, monkeypatch, remaining
     write(tmp_path, pred[:remaining], res[:remaining])
     monkeypatch.setattr(tracker, '_forward_board', lambda: type('B', (), {
         'row': staticmethod(lambda *a, **kw: kw), 'publish': staticmethod(lambda *a, **kw: None)})())
-    test = next(t for t in tracker.FORWARD_TESTS if t.key == 'benter_place_sb_early_v2')
+    import dataclasses   # 凍結嗰陣係 2 日，登記嘅 minimum 都要一致先核對到證據
+    test = dataclasses.replace(next(t for t in tracker.FORWARD_TESTS if t.key == 'benter_place_sb_early_v2'), minimum=2)
     pushed = []
     push = lambda msg: (pushed.append(msg), True)[1]
     got = tracker.check(work_dir=tmp_path, push=push, tests=(test,))[test.key]
@@ -346,18 +347,18 @@ def test_concurrent_verdict_creation_is_not_missing_evidence(tmp_path, monkeypat
     verdict = next(tmp_path.glob('*-verdict.json'))
     saved = verdict.read_bytes()
     verdict.unlink()
-    original = Path.open
+    import os
+    original = os.link   # 共用核心用 os.link 寫檔：啱啱寫之前畀另一個 run 搶先
 
-    def concurrent(path, mode='r', *args, **kwargs):
-        if mode == 'x' and path == verdict:
-            path.write_bytes(saved)
-            raise FileExistsError(path)
-        return original(path, mode, *args, **kwargs)
+    def concurrent(src, dst, *args, **kwargs):
+        if Path(dst) == verdict:
+            verdict.write_bytes(saved)
+        return original(src, dst, *args, **kwargs)
 
-    monkeypatch.setattr(Path, 'open', concurrent)
+    monkeypatch.setattr(os, 'link', concurrent)
     got = run()
     assert got['error'] == 'verdict_conflict' and not got['done']
-    monkeypatch.setattr(Path, 'open', original)
+    monkeypatch.setattr(os, 'link', original)
     again = run()
     assert again['done'] and not again['error'] and again['verdict'] == expected['verdict']
 
@@ -388,4 +389,5 @@ def test_win_frozen_evidence_rejects_empty_hash_list(tmp_path, monkeypatch):
     data['evidence'][pred[0]['day']] = []
     verdict.write_text(json.dumps(data))
     write(tmp_path, [], [])
-    assert tracker._benter_progress(tmp_path, 1, 'bf_t10')['error'] == 'evidence_missing'
+    got = tracker._benter_progress(tmp_path, 1, 'bf_t10')
+    assert got['error'] == 'frozen_invalid' and not got['done'] and got['verdict'] is None   # 空摘要 = 凍結檔殘缺
