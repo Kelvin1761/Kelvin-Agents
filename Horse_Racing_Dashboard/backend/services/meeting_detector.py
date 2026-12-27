@@ -351,7 +351,7 @@ def load_meeting_races(meeting: Meeting) -> dict[str, list[RaceAnalysis]]:
             # 退出馬唔可以做首選：只剔走首選，排名同分數照舊。
             scratched = _latest_scratched(folder)
             for race in races:
-                out = scratched.get(str(race.race_number))
+                out = (scratched.get(str(race.race_number)) or (None, None))[1]
                 if not out:
                     continue
                 def keep(picks):
