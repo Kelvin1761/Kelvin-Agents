@@ -63,6 +63,7 @@ for _p in (str(PROJECT_ROOT), str(AU_SKILL)):
         sys.path.insert(0, _p)
 
 from wongchoi_paths import (  # noqa: E402
+    is_snapshot_staging_dir,
     prediction_snapshot_dir,
     AU_RACING,
     AU_RACING_MIRROR,
@@ -1230,6 +1231,22 @@ def save_mapping(mapping: dict) -> dict:
     payload = json.dumps(existing, ensure_ascii=False, separators=(",", ":"))
     atomic_write_text(mapping_write_path(), payload, encoding="utf-8")
     return merged
+
+
+def repair_postponed_mapping(meeting_id: str) -> dict:
+    """抽價前清走舊改期重複（清理只喺 save_mapping 做；覆核／已配對路徑唔會行 ensure_mapping）。
+
+    身份檢查見到持久表同一 meeting ID 有兩條就拒絕抽價，所以要喺 `race_page_plan` 之前清。
+    """
+    mapping = load_mapping()
+    matches = [v for v in mapping.values() if isinstance(v, dict)
+               and str(v.get("meetingId")) == str(meeting_id)]
+    if len(matches) <= 1:
+        return mapping
+    try:
+        return save_mapping({})
+    except OSError as exc:
+        raise TemporaryFailure(f"對應表改期清理寫入失敗：{exc}") from exc
 
 
 def ensure_mapping(runlog: RunLog, key: str, day: str, slug: str,
@@ -3542,6 +3559,7 @@ def analyse_one_meeting(runlog: RunLog, day: str, plan: dict, *, force_reanalyse
     else:
         folder = existing if existing is not None \
             else AU_RACING / meeting_key(day, venue, expected)
+        repair_postponed_mapping(plan["meetingId"])
         with _timed(runlog, f"{day} {venue}", "race_pages"), race_page_plan(day, plan):
             ready = warm_race_pages(runlog, plan["meetingId"], races, f"{day} {venue}",
                                     **({"force": True} if stale_prewarm else {}))
@@ -3957,10 +3975,12 @@ def _check_refresh_cutoffs(runlog: RunLog) -> bool:
 def _sealed_official(folder: Path, race: int) -> str | None:
     """最新一個涵蓋呢場嘅封存快照，正式排名用緊邊份收據（sha256）；純引擎 = None。"""
     root = prediction_snapshot_dir(folder)
-    if not any(root.glob(f"*/{blend_receipt.receipt_name(race)}")):
+    if not any(not is_snapshot_staging_dir(p.parent) for p in root.glob(f"*/{blend_receipt.receipt_name(race)}")):
         return None
     for manifest_path in sorted(root.glob("*/manifest.json"), reverse=True):
         snapshot = manifest_path.parent
+        if is_snapshot_staging_dir(snapshot):
+            continue
         try:
             names = {item["name"] for item in json.loads(bounded_regular_read(manifest_path))["files"]}
             if "Race_Snapshot_Scope.json" in names:
@@ -4023,7 +4043,8 @@ def _ensure_blend_receipts_sealed(runlog: RunLog, folders) -> bool:
 
 def _has_meeting_seal(folder: Path) -> bool:
     """呢個場次封過全場快照未（逐場快照帶 `Race_Snapshot_Scope.json`，唔計）。"""
-    return any(not (manifest.parent / "Race_Snapshot_Scope.json").exists()
+    return any(not is_snapshot_staging_dir(manifest.parent)
+               and not (manifest.parent / "Race_Snapshot_Scope.json").exists()
                for manifest in prediction_snapshot_dir(folder).glob("*/manifest.json"))
 
 
@@ -4417,7 +4438,10 @@ def live_race_state(runlog: RunLog, folder: Path) -> tuple[dict[int, dict], str]
             "個站今次 run 已經拒絕，唔再敲門攞最新頁面",
             "本機網絡今輪未恢復，冷卻後再攞最新頁面",
         ))
-    meta = load_mapping().get(key)
+    mapping = load_mapping()
+    meta = mapping.get(key)
+    if meta is not None:
+        meta = repair_postponed_mapping(meta.get("meetingId")).get(key)
     if meta is None:
         raise TemporaryFailure(f"對應表已移除舊場次：{key}")
     state: dict[int, dict] = {}

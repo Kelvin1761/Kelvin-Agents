@@ -380,6 +380,45 @@ def test_win_frozen_evidence_allows_late_race_but_detects_loss(tmp_path, monkeyp
     assert tracker._benter_progress(tmp_path, 1, 'bf_t10')['error'] == 'evidence_missing'
 
 
+@pytest.mark.parametrize('late', ['valid_same_day', 'rejected_new_row'])
+def test_place_frozen_evidence_allows_late_rows_but_detects_loss(tmp_path, monkeypatch, late):
+    """同獨贏一樣：只核對原本入選證據仲喺度；凍結後遲到嘅資料唔推翻判決，另外註明。"""
+    pred, res = fixture_rows(tmp_path, monkeypatch, 2)
+    write(tmp_path, pred, res)
+    first = tracker._benter_place_progress(tmp_path, 2, 'sb_place_early')
+    assert first['done'] and first['verdict'] and not first['error']
+    verdict = tmp_path / 'au-benter-place-sb_place_early-v2-verdict.json'
+    frozen = verdict.read_bytes()
+    extra = {**pred[0], 'meeting': pred[0]['meeting'] + ' Late'}   # 同一入選日另一個馬場
+    if late == 'rejected_new_row':
+        extra['source'] = {**extra['source'], 'odds_sha256': '0' * 64}
+    pred.append(extra)
+    res.append({**res[0], 'meeting': extra['meeting']})
+    write(tmp_path, pred, res)
+    for _ in range(2):
+        got = tracker._benter_place_progress(tmp_path, 2, 'sb_place_early')
+        assert got['done'] and got['verdict'] == first['verdict'] and not got['error']
+        assert got['ready'] and verdict.read_bytes() == frozen
+        if late == 'valid_same_day':
+            assert got['late_evidence'] == 1 and got['rejected_evidence'] == 0
+        else:
+            assert got['late_issues'] == 1 and got['late_evidence'] == 0
+    write(tmp_path, pred[1:], res[1:])
+    got = tracker._benter_place_progress(tmp_path, 2, 'sb_place_early')
+    assert got['error'] == 'evidence_missing' and not got['done'] and got['verdict'] is None
+
+
+def test_win_frozen_late_same_day_row_is_noted(tmp_path, monkeypatch):
+    pred, res = _win_fixture(tmp_path, monkeypatch, 1)
+    write(tmp_path, pred, res)
+    assert tracker._benter_progress(tmp_path, 1, 'bf_t10')['late_evidence'] == 0
+    pred.append({**pred[0], 'race': 2})
+    res.append({**res[0], 'race': 2})
+    write(tmp_path, pred, res)
+    got = tracker._benter_progress(tmp_path, 1, 'bf_t10')
+    assert got['done'] and not got['error'] and got['late_evidence'] == 1
+
+
 def test_win_frozen_evidence_rejects_empty_hash_list(tmp_path, monkeypatch):
     pred, res = _win_fixture(tmp_path, monkeypatch, 1)
     write(tmp_path, pred, res)

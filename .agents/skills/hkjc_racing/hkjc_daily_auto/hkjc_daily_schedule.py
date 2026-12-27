@@ -72,6 +72,7 @@ from wongchoi_paths import (  # noqa: E402
     HK_RACING,
     HK_RACING_MIRROR,
     is_materialized_file,
+    is_snapshot_staging_dir,
     snapshot_offload_marker,
 )
 
@@ -882,7 +883,8 @@ def _create_prediction_snapshot_once(meeting_dir: Path, *, at: datetime | None =
     # Preserve the original decision clock when all timetable inputs are unchanged.
     reuse_files = None
     reuse_signature = None
-    manifests = sorted((meeting_dir / "Prediction_Snapshots").glob("*/manifest.json"), reverse=True)
+    manifests = sorted((p for p in (meeting_dir / "Prediction_Snapshots").glob("*/manifest.json")
+                        if not is_snapshot_staging_dir(p.parent)), reverse=True)
     if manifests:
         try:
             previous = manifests[0].parent / "Race_Start_Times.sealed.json"

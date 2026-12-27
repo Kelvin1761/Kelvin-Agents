@@ -128,7 +128,7 @@ def collect_meeting(arm, meeting_dir, core=None, observation_root=None, snapshot
     import learning_sealed_extract as sealed
     from immutable_snapshot import bounded_regular_read
     from learning_snapshot_observer import WitnessOffline
-    from wongchoi_paths import SnapshotArchiveOffline, prediction_snapshot_dir
+    from wongchoi_paths import SnapshotArchiveOffline, is_snapshot_staging_dir, prediction_snapshot_dir
 
     if core is None:
         reflector = _RACING.parent / 'race_reflector' / 'scripts'
@@ -150,6 +150,8 @@ def collect_meeting(arm, meeting_dir, core=None, observation_root=None, snapshot
             snapshot = created = None
             for name in ('Prediction_Snapshots', '_prediction_snapshots'):
                 for candidate in prediction_snapshot_dir(meeting_dir, name).glob('*/manifest.json'):
+                    if is_snapshot_staging_dir(candidate.parent):
+                        continue
                     try:
                         raw = bounded_regular_read(candidate)
                         if hashlib.sha256(raw).hexdigest() != snapshot_sha256:

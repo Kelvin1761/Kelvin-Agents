@@ -652,6 +652,7 @@ def _benter_progress(work_dir: Path, minimum: int, arm: str = "bf_t10") -> dict:
     fv, specs = _frozen_core()
     reading = fv.read(path, specs.au(arm, minimum))   # 未判／有效／殘缺／版本唔同；舊格式缺摘要 = 殘缺，唔改檔、唔重判
     evaluation, frozen_verdict, broken, offline, late_issues, write_error = None, None, False, False, 0, ""
+    late_evidence = 0
     if reading.valid:
         # 只核對當日入選嗰批；截點之後嘅壞資料另外報，唔會推翻已凍結判決。
         saved = reading.result["evidence"]
@@ -663,6 +664,7 @@ def _benter_progress(work_dir: Path, minimum: int, arm: str = "bf_t10") -> dict:
         else:
             evaluation, count = reading.result, len(reading.result["days"])
             late_issues, settle_errors = max(rejected_evidence, settle_errors), 0
+            late_evidence = sum(row not in kept for day, kept in saved.items() for row in evidence.get(day, []))
     elif reading.state == fv.UNJUDGED and count >= minimum and not rejected_evidence and not unverifiable_days and not settle_errors:
         chosen = sorted(days)[:minimum]
         groups = [days[d] for d in chosen]
@@ -686,7 +688,7 @@ def _benter_progress(work_dir: Path, minimum: int, arm: str = "bf_t10") -> dict:
             "done": evaluation is not None, "verdict": evaluation.get("verdict") if evaluation else None,
             "rejected_evidence": rejected_evidence, "unverifiable": sorted(unverifiable_days), "error": error,
             "frozen_verdict": frozen_verdict, "frozen_note": reading.note(), "evidence_broken": broken,
-            "late_issues": late_issues}
+            "late_issues": late_issues, "late_evidence": late_evidence}
 
 
 def _benter_place_progress(work_dir: Path, minimum: int, arm: str) -> dict:
@@ -857,13 +859,19 @@ def _benter_place_progress(work_dir: Path, minimum: int, arm: str) -> dict:
     PASS_MARGIN = 1e-9
     fv, specs = _frozen_core()
     reading = fv.read(path, specs.au(arm, minimum))   # 殘缺／版本唔同：唔當判決、唔重判、唔改檔
+    late_issues = late_evidence = 0
     if reading.state != fv.UNJUDGED:
         evaluation = reading.result if reading.valid else None
         if not reading.valid:
             error = "frozen_invalid"
-        elif any(sorted(evidence.get(day, [])) != sorted(hashes) for day, hashes in evaluation["evidence"].items()):
-            error = "evidence_missing"
-        if error or rejected_evidence or unverifiable_days:
+        else:
+            # 同獨贏一樣：只核對原本入選嗰批仲喺度；凍結後遲到嘅資料另外報，唔推翻已凍結判決。
+            saved = evaluation["evidence"]
+            error = "evidence_missing" if any(h not in evidence.get(day, []) for day, hashes in saved.items()
+                                              for h in hashes) else ""
+            late_issues = max(rejected_evidence, settle_errors)
+            late_evidence = sum(h not in hashes for day, hashes in saved.items() for h in evidence.get(day, []))
+        if error:
             evaluation = None
     elif count >= minimum and not rejected_evidence and not unverifiable_days and not error:
         chosen = sorted(days)[:minimum]
@@ -880,10 +888,11 @@ def _benter_place_progress(work_dir: Path, minimum: int, arm: str) -> dict:
                       "days": chosen, "bootstrap": 2000, "seed": 20261216,
                       "evidence": {d: sorted(evidence[d]) for d in chosen}}
         reading, evaluation, error = _freeze(fv, path, specs.au(arm, minimum), evaluation)
-    return {"count": count, "minimum": minimum, "ready": count >= minimum and not rejected_evidence and not unverifiable_days and not error,
+    return {"count": count, "minimum": minimum,
+            "ready": evaluation is not None or (count >= minimum and not rejected_evidence and not unverifiable_days and not error),
             "done": evaluation is not None, "verdict": evaluation.get("verdict") if evaluation else None,
             "rejected_evidence": rejected_evidence, "unverifiable": sorted(unverifiable_days), "error": error,
-            "frozen_note": reading.note()}
+            "frozen_note": reading.note(), "late_issues": late_issues, "late_evidence": late_evidence}
 
 
 def _board_note(test, item):
@@ -898,7 +907,8 @@ def _board_note(test, item):
     if item.get("rejected_evidence"):
         return f"拒絕來源證據 {item['rejected_evidence']} 行"
     verdict = f"判決：{item['verdict']}" if test.key in ("refund_fav_v1", "au_tabicl_paper", "model_blend_live") and item.get("verdict") else ""
-    parts = [item.get("day_note"), verdict,
+    late = f"判決後入選日新增有效資料 {item['late_evidence']} 行，唔計入已凍結判決" if item.get("late_evidence") else ""
+    parts = [item.get("day_note"), verdict, late,
              test.action if item["ready"] and item.get("verdict") != "STOP" else ""]
     return "，".join(filter(None, parts))
 

@@ -436,9 +436,12 @@ def compute_stage2(arm, meeting, race, cutoff):
 def scoring_candidates(snapshot_root, *, as_of=None, reject_conflicts=True):
     """Return verified T-10 candidates, excluding races with conflicting post times."""
     from learning_racing_time import sealed_race_times
+    from wongchoi_paths import is_snapshot_staging_dir
 
     candidates = {}
     for manifest_path in sorted(snapshot_root.glob('*/manifest.json')) if snapshot_root else []:
+        if is_snapshot_staging_dir(manifest_path.parent):
+            continue
         try:
             manifest = json.loads(manifest_path.read_bytes())
             if manifest.get('immutable_prediction_snapshot') is not True:

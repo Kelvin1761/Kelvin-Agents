@@ -412,6 +412,28 @@ def test_missing_venue_index_respects_overdue(tmp_path, monkeypatch, index, day,
     assert settlement.called == archived
 
 
+def test_live_refetch_repairs_legacy_postponed_duplicate_before_fetch(tmp_path, monkeypatch):
+    """舊 cache 已有新舊兩日（清理功能上線前寫低）：覆核唔經 ensure_mapping，抽價前要先清，否則身份檢查因重複 meeting ID 拒絕。"""
+    path = tmp_path / 'mapping.json'
+    monkeypatch.setattr(S, 'MEETING_IDS', path)
+    old = {'date': '2026-12-26', 'slug': 'test', 'meetingId': '459900', 'races': ['1', '2']}
+    new = {**old, 'date': '2026-12-27'}
+    folder = tmp_path / '2026-12-27 Test Race 1-2'
+    path.write_text(json.dumps({'2026-12-26 Test Race 1-2': old, folder.name: new}))
+    seen = []
+
+    def fake_fetch(runlog, url, **kwargs):
+        fetcher = H.HttpFetcher(delay=0, session=object(), mapping_path=path)
+        seen.append(fetcher._race_mapping('459900', url.rstrip('/').rsplit('/', 1)[1]))
+        return None   # 停喺第一場，只睇身份核對
+
+    monkeypatch.setattr(S, 'fetch_page', fake_fetch)
+    with pytest.raises(S.TemporaryFailure):
+        S.live_race_state(mock.MagicMock(site_refusing=False), folder)
+    assert len(seen) == 1 and seen[0] is not None and seen[0]['date'] == '2026-12-27'
+    assert json.loads(path.read_text()) == {folder.name: new}
+
+
 def test_removed_rederived_mapping_does_not_log_success(tmp_path, monkeypatch):
     path = tmp_path / 'mapping.json'
     monkeypatch.setattr(S, 'MEETING_IDS', path)
@@ -424,3 +446,40 @@ def test_removed_rederived_mapping_does_not_log_success(tmp_path, monkeypatch):
     with pytest.raises(S.TemporaryFailure):
         S.live_race_state(log, folder)
     assert not any(call.args[:2] in [('mapping-update', 'ok'), ('mapping-rederived', 'ok')] for call in log.step.call_args_list)
+
+
+def test_unrelated_postponed_mapping_write_failure_does_not_block_live_refetch(tmp_path, monkeypatch):
+    path = tmp_path / 'mapping.json'
+    monkeypatch.setattr(S, 'MEETING_IDS', path)
+    folder = tmp_path / '2026-12-27 Hobart Race 1-1'
+    current = {'date': '2026-12-27', 'slug': 'hobart', 'meetingId': '1', 'races': ['10']}
+    old = {'date': '2026-12-26', 'slug': 'newcastle', 'meetingId': '2', 'races': ['20']}
+    path.write_text(json.dumps({folder.name: current, 'old': old, 'new': {**old, 'date': '2026-12-27'}}))
+    monkeypatch.setattr(S, 'atomic_write_text', mock.Mock(side_effect=OSError('disk failure')))
+    fetch = mock.Mock(return_value=None)
+    monkeypatch.setattr(S, 'fetch_page', fetch)
+    with pytest.raises(S.TemporaryFailure):
+        S.live_race_state(mock.MagicMock(site_refusing=False), folder)
+    assert fetch.call_count == 1
+    assert json.loads(path.read_text())[folder.name] == current
+
+
+@pytest.mark.parametrize('days,races', [(1, ['10']), (14, ['10']), (15, ['10']), (1, ['other'])])
+def test_target_duplicate_write_failure_or_ambiguous_identity_stays_blocked(tmp_path, monkeypatch, days, races):
+    from datetime import date, timedelta
+
+    path = tmp_path / 'mapping.json'
+    monkeypatch.setattr(S, 'MEETING_IDS', path)
+    day = date(2026, 12, 27)
+    old = {'date': (day - timedelta(days=days)).isoformat(), 'slug': 'test', 'meetingId': '1', 'races': ['10']}
+    new = {**old, 'date': day.isoformat(), 'races': races}
+    path.write_text(json.dumps({'old': old, 'new': new}))
+    monkeypatch.setattr(S, 'atomic_write_text', mock.Mock(side_effect=OSError('disk failure')))
+    if days <= 14 and races == ['10']:
+        with pytest.raises(S.TemporaryFailure, match='清理寫入失敗'):
+            S.repair_postponed_mapping('1')
+    else:
+        S.repair_postponed_mapping('1')
+        fetcher = H.HttpFetcher(delay=0, session=object(), mapping_path=path)
+        assert fetcher._race_mapping('1') is None
+    assert len(json.loads(path.read_text())) == 2
