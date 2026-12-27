@@ -72,8 +72,8 @@ def _sealed(candidates, number):
         return None
 
 
-def _positions_and_starters(result):
-    positions = {str(r['horse_no']): str(r['pos']).strip().upper() for r in result['results']}
+def _positions_and_starters(logic, result):
+    positions = forward._positions(result['results'], logic['horses'])
     withdrawn = {n for n, p in positions.items() if p in {'退出', 'W'} or p.startswith(('WV', 'WX'))}
     return positions, set(positions) - withdrawn
 
@@ -81,7 +81,7 @@ def _positions_and_starters(result):
 def _outcome(logic, result):
     # _race owns completeness, withdrawal, dead heat and scoring definitions.
     paired = forward._race(logic, result)
-    positions, starters = _positions_and_starters(result)
+    positions, starters = _positions_and_starters(logic, result)
     numeric = {n: p for n in starters if (p := forward.result_position(positions[n])) is not None}
     picks = sorted(starters, key=lambda n: (-float(logic['horses'][n]['python_auto']['model_blend_p']), _number(n)))
     m = forward.race_metrics(picks, [n for n, pos in numeric.items() if pos <= 3], actual_pos=numeric)
@@ -125,7 +125,7 @@ def meeting_feed(meeting, today=None):
                         metrics = _outcome(sealed, results[number])
                         # 場次顯示必須同賽果採用同一個完整排名；累計仍計封存結果。
                         row['_sealed_metrics'] = metrics
-                        _, starters = _positions_and_starters(results[number])
+                        _, starters = _positions_and_starters(sealed, results[number])
                         if (starters == {h['no'] for h in rank['horses']} and all([(h['no'], h['name']) for h in sorted(rank['horses'], key=lambda h: h['rank_' + arm])]
                                == [(h['no'], h['name']) for h in sorted(sealed_rank['horses'], key=lambda h: h['rank_' + arm])]
                                for arm in ARMS)):

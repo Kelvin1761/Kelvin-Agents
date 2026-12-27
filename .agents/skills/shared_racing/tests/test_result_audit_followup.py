@@ -149,6 +149,21 @@ def test_followup_replay_keeps_joint_third():
     assert len(stats.actual_top3) == 4
 
 
+def test_reflector_stats_keeps_dead_heat_rows_and_both_winners(tmp_path):
+    import json
+    sys.path.insert(0, str(ROOT / '.agents/skills/hkjc_racing/hkjc_reflector/scripts'))
+    from reflector_auto_stats import compute_race_stats, parse_results_file
+    rows = [{'horse_no': n, 'horse_name': str(n), 'pos': pos} for n, pos in [(1, '1 平頭馬'), (2, '1 平頭馬'), (3, '3 DH'), (4, '4'), (5, '退出')]]
+    path = tmp_path / 'results.json'
+    path.write_text(json.dumps({'1': {'results': rows}}))
+    parsed = parse_results_file(str(path))[1]
+    assert [(p, n) for p, n, _ in parsed] == [(1, 1), (1, 2), (3, 3), (4, 4)]      # 平頭馬唔再被丟，退出馬照舊唔入
+    # 第 2 匹（平頭頭馬）係第一選：以前只認第一行，champion_hit 會 False
+    picks = [(1, 2, '2'), (2, 4, '4'), (3, 5, '5')]
+    stats = compute_race_stats(picks, parsed, {})
+    assert stats.champion_hit and stats.top3_has_champ
+
+
 def test_fallback_picks_must_match_result_identity():
     picks = [(1, 2, '原馬'), (2, 1, '甲'), (3, 3, '丙')]
     rows = [{'horse_no': n, 'horse_name': name, 'placing': p} for n, name, p in [(1, '甲', 1), (2, '後備', 1), (3, '丙', 3)]]

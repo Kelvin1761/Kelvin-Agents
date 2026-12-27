@@ -1364,9 +1364,8 @@ def _run_orchestrator_refresh(
     waiting: set[str] = set()
     for command in commands:
         tag = command[-1] if "--game" in command else "all"
-        # K221：明確悉尼鐘，唔跟主機時區。同一 tzinfo 相減係牆鐘差，同舊 naive 寫法喺悉尼主機一樣
-        # （包括夏令時嗰個鐘都一樣差 3600s；只影響下面慢警告，見 docs/plans/2026-12-26-k221-nbatime.md）。
-        started = now_sydney()
+        # 量耗時用單調鐘：牆鐘相減遇夏令時轉換嗰晚會錯一個鐘（只影響下面慢警告）。時間戳照用悉尼牆鐘。
+        started = _time.monotonic()
         try:
             result = _run(command)
         except subprocess.TimeoutExpired as exc:
@@ -1377,7 +1376,7 @@ def _run_orchestrator_refresh(
                      games_with_reports=done)
             raise TemporaryFailure(
                 f"orchestrator_timeout:{tag}:{len(done)}_reports_cached") from exc
-        elapsed = (now_sydney() - started).total_seconds()
+        elapsed = _time.monotonic() - started
         if elapsed > ORCHESTRATOR_BUDGET_WARN * RUN_TIMEOUT:
             # 預警：用咗超過一半預算，下一個大 slate 就會逾時。
             log.step("orchestrator_slow", "warning", game=tag, elapsed_seconds=round(elapsed),
