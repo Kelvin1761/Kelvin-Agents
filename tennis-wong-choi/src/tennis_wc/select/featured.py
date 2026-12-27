@@ -28,6 +28,18 @@ from datetime import datetime, timezone
 
 from tennis_wc.model import match
 
+def frozen_market_probability(evidence_json):
+    """Return the market probability sealed with the pick, never a later price."""
+    try:
+        value = json.loads(evidence_json or "{}")["prop"]["market_prob_fair"]
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return None
+        value = float(value)
+        return value if math.isfinite(value) and 0 <= value <= 1 else None
+    except (ValueError, TypeError, KeyError, OverflowError):
+        return None
+
+
 # Score-settled families only (Kelvin 2026-11-05). Aces, double faults, match
 # aces and exact set score are paused: thin samples, and stat-settled.
 FAMILIES = frozenset({
@@ -314,6 +326,7 @@ def candidates(conn, match_date: str, now: datetime, *, pending_only: bool = Tru
         (match_date, 1 if pending_only else 0),
     ).fetchall()
     out: list[Candidate] = []
+    has_captures = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='market_captures'").fetchone()
     for r in rows:
         if pending_only:
             start, fixture_status = _utc(r["start_time_utc"]), r["fixture_status"]
@@ -330,8 +343,14 @@ def candidates(conn, match_date: str, now: datetime, *, pending_only: bool = Tru
             continue
         if start is None or priced is None or not (priced < start) or now >= start:
             continue
-        if fixture_status == "DISPUTED" or r["source_provider"] == "mock":
+        if (fixture_status != "ACTIVE" if pending_only else fixture_status == "DISPUTED") or r["source_provider"] == "mock":
             continue
+        if pending_only and has_captures:
+            cap = conn.execute("""SELECT * FROM market_captures WHERE match_id=?
+                AND source_provider IN ('sportsbet','sportsbet_scrape')
+                AND target_table='market_odds_snapshots' ORDER BY id DESC LIMIT 1""", (r["match_id"],)).fetchone()
+            if cap and not cap["listed"]:
+                continue
         if family_for_market(r["market_key"] or "") not in FAMILIES:
             continue
         if not meets_formal_profile(

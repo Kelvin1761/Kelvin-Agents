@@ -107,3 +107,15 @@ class CalibrationBoardTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_tennis_featured_market_uses_sealed_value(tmp_path):
+    db = tmp_path / 'tennis.db'
+    with sqlite3.connect(db) as conn:
+        conn.execute('CREATE TABLE prop_tracker (id INTEGER, model_prob_raw REAL, market_prob_fair REAL, result_status TEXT)')
+        conn.execute('CREATE TABLE featured_picks (prop_id INTEGER, model_prob REAL, frozen_evidence_json TEXT)')
+        conn.execute("INSERT INTO prop_tracker VALUES (1, 0.62, 0.628, 'LOST')")
+        conn.execute('INSERT INTO featured_picks VALUES (1, 0.62, ?)',
+                     (json.dumps({'prop': {'market_prob_fair': 0.5}}),))
+    out = CB.tennis_domain(db)
+    assert out['featured']['market']['logloss_market'] == CB.logloss([(0.5, 0)])
