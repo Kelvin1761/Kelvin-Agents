@@ -182,7 +182,8 @@ def main():
         return 1
     dest = dest_dir / "Race_Results_Reflector.md"
     dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_text(render(venue, meta["date"], races), encoding="utf-8")
+    from wongchoi_paths import atomic_write_text  # noqa: PLC0415
+    atomic_write_text(dest, render(venue, meta["date"], races), encoding="utf-8")
     print(f"✅ {len(races)} 場賽果 → {dest}")
     if warn:
         print(f"   ⚠️ {warn}")

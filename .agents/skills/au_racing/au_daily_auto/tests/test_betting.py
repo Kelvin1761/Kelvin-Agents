@@ -104,7 +104,7 @@ class BettingMessageTests(unittest.TestCase):
                                (12, "Watch Horse", 1.9)],
                      "bets": [(7, "Lucky Horse", 3.5)],
                      "watch": [(12, "Watch Horse", 1.9)]}]
-            with unittest.mock.patch.object(B, "_folders", lambda day: [folder]), \
+            with unittest.mock.patch.object(B, "_folders", lambda day, problems=None: [folder]), \
                  unittest.mock.patch.object(
                      B, "meeting_bets",
                      lambda folder, which: (rows, [], ["morning-rebuild"])):
@@ -169,7 +169,7 @@ class SettlementTests(unittest.TestCase):
                 (folder / "odds_history.json").write_text(json.dumps(odds), encoding="utf-8")
             rows = [{"race": race, "picks": [], "bets": picks, "watch": []}
                     for race, picks in bets]
-            with unittest.mock.patch.object(B, "_folders", lambda day: [folder]), \
+            with unittest.mock.patch.object(B, "_folders", lambda day, problems=None: [folder]), \
                  unittest.mock.patch.object(
                      B, "meeting_bets",
                      lambda f, which: (rows, [], list(tags))), \
@@ -242,12 +242,12 @@ class SnapshotTagTests(unittest.TestCase):
             folder = Path(tmp) / "2026-08-27 Seymour Race 1-1"
             folder.mkdir()
             (folder / "Race_1_Auto_Analysis.md").write_text("scored")
-            with unittest.mock.patch.object(B, "_folders", lambda day: [folder]), \
+            with unittest.mock.patch.object(B, "_folders", lambda day, problems=None: [folder]), \
                  unittest.mock.patch.object(
                      B, "meeting_bets",
                      lambda f, which: (rows, ["2026-08-26 23:06"], ["analysis"])):
                 stale = B.bet_list("2026-08-27", "last")
-            with unittest.mock.patch.object(B, "_folders", lambda day: [folder]), \
+            with unittest.mock.patch.object(B, "_folders", lambda day, problems=None: [folder]), \
                  unittest.mock.patch.object(
                      B, "meeting_bets",
                      lambda f, which: (rows, ["2026-08-27 10:04"],

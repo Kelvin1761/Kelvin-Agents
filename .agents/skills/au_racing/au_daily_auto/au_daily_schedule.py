@@ -7134,8 +7134,16 @@ def push_reflection(runlog: RunLog) -> None:
                         detail=f"{type(exc).__name__}: {exc}")
 
 
-def push_betting(runlog: RunLog, day: str, mode: str) -> None:
+def _seal_morning_day(day: str, args) -> bool:
+    """只准真正賽日嘅正式早更封存。"""
+    return not args.skip_deploy and not getattr(args, "today", None) and day == local_today().isoformat()
+
+
+def push_betting(runlog: RunLog, day: str, mode: str, *, seal: bool = False) -> None:
     """落注相關嘅三條訊息。`mode` = list / update / settle。
+
+    `seal=True` 只由早更正式出單傳入（AU-2）：逐場次第一次出單就封存注單，同日再出照封存版；
+    `--no-notify`／預覽唔會行到呢度，所以唔會封。封存出錯會 warn，該場唔出單。
 
     ⚠️ 實測 7 日 487 注：贏注 ≥2 ROI −23.3%、位注 ≥1.5 −12.1%，最好嗰個變體
     （位注 ≥1.5 剔走飛起 >25%）都係 −8.3%。差距係抽水。所以每條訊息都會帶住
@@ -7155,11 +7163,16 @@ def push_betting(runlog: RunLog, day: str, mode: str) -> None:
             _failed_meeting_names(runlog) | set(runlog.data.get("unplanned_excluded_meetings") or ())
             if mode == "list" else set()
         )
+        problems: list[str] = []
         if mode == "list" and excluded:
             text = au_betting.bet_list(day, "first", exclude_meetings=excluded)
+        elif mode == "update" and seal:
+            text = au_betting.bet_list(day, "last", seal=True, problems=problems)
         else:
             text = ({"list": lambda d: au_betting.bet_list(d, "first"),
                      "update": lambda d: au_betting.bet_list(d, "last")}[mode])(day)
+        for problem in problems:
+            runlog.warn(f"AU 注單封存：{problem}")
         if not text:
             return
         # 落注單同觀察名單係內容 —— heison 一齊收。
@@ -7183,8 +7196,16 @@ def push_roi_board(runlog: RunLog, day: str) -> None:
         import wongchoi_roi
 
         entry = au_betting.record_roi(day)
-        if not (entry.get("latest") or {}).get("bets"):
-            runlog.step("roi-board", "skipped", day=day, detail="當日冇已結算注")
+        pending = entry.get("pending") or {}
+        if pending:   # 未結算嗰注冇寫入 ROI（唔當 0），要見到
+            items = [f"{d} {m[11:]} {f'R{r} ' if r else ''}{h}：{w}"
+                     for d, rows in sorted(pending.items()) for m, r, h, w in rows]
+            runlog.warn(f"AU ROI：{len(pending)} 日 {len(items)} 項未結算問題，未完成部分未寫入 ROI，下次再試："
+                        + "；".join(items[:6]) + ("…" if len(items) > 6 else ""))
+        latest = entry.get("latest") or {}
+        if not latest.get("bets") or (day in pending and not entry.get("target_written", False)):
+            runlog.step("roi-board", "skipped", day=day,
+                        detail="當日有注未結算" if day in pending else "當日冇已結算注")
             return
         result = wongchoi_roi.publish("au")
         runlog.step("roi-board", "ok" if result.get("ok") else "failed", day=day,
@@ -7998,7 +8019,8 @@ def run_morning(runlog: RunLog, args, today: date) -> int:
         step_mirror_reports(runlog, updated)
         push_run_summary(runlog, "morning")
     if updated and publishable:
-        push_betting(runlog, sorted({f.name[:10] for f in updated})[0], "update")
+        push_betting(runlog, sorted({f.name[:10] for f in updated})[0], "update",
+                     seal=_seal_morning_day(sorted({f.name[:10] for f in updated})[0], args))
     return finish_run(runlog, ok, temporary)
 
 
