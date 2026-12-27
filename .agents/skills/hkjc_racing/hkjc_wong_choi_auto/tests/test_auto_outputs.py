@@ -32,7 +32,7 @@ from hkjc_racing_engine.features.trainer import TrainerScorer
 
 def _logic() -> dict:
     return {
-        "race_analysis": {"race_number": 1, "race_class": "第五班", "distance": "1650"},
+        "race_analysis": {"race_date": "2023-12-26", "race_number": 1, "race_class": "第五班", "distance": "1650"},
         "horses": {
             "1": {
                 "horse_name": "測試甲",
@@ -132,6 +132,7 @@ class AutoOutputTests(unittest.TestCase):
                     "incident_reliability",
                     "weight_refit_t02",
                     "race_shape_legacy_unbounded",
+                    "distance_suitability_v2",
                 },
                 set(horse["python_auto"]["shadow_profiles"]),
             )
@@ -140,6 +141,7 @@ class AutoOutputTests(unittest.TestCase):
                     "incident_reliability",
                     "weight_refit_t02",
                     "race_shape_legacy_unbounded",
+                    "distance_suitability_v2",
                 },
                 set(updated["python_auto_shadow_verdicts"]),
             )
@@ -819,7 +821,7 @@ class AutoOutputTests(unittest.TestCase):
             folder = Path(tmp)
             logic_path = folder / "Race_4_Logic.json"
             logic = _logic()
-            logic["race_analysis"] = {"race_number": 4, "race_class": "第四班", "distance": "1650", "venue": "跑馬地"}
+            logic["race_analysis"] = {"race_date": "2023-12-26", "race_number": 4, "race_class": "第四班", "distance": "1650", "venue": "跑馬地"}
 
             logic["horses"]["1"]["jockey"] = "普通騎師"
             logic["horses"]["1"]["trainer"] = "普通練馬師"

@@ -34,9 +34,10 @@ def surface_of(venue_track) -> str | None:
 
 
 def today_surface(race_context: dict) -> str | None:
-    venue = str((race_context or {}).get("venue") or "")
+    from .venue_names import canonical_venue
+    venue = canonical_venue((race_context or {}).get("venue"))
     track = str((race_context or {}).get("track") or (race_context or {}).get("surface") or "")
-    if "全天候" in track or "AWT" in track.upper() or "泥" in track:
+    if any(token in (track + " " + venue).upper() for token in ("全天候", "AWT", "ALL WEATHER", "泥")):
         return "泥地"
     if "跑馬地" in venue:
         return "谷草"
