@@ -112,8 +112,8 @@ def _racecard(runners):
     )
 
 
-def _formguide(runners, date="22/11/2026"):
-    head = (f"#### 賽事概覽 (Race Overview)\n- 賽事日期 / 場次 / 跑道及場地狀況: {date} / 第5場 / 沙田\n\n"
+def _formguide(runners, date="22/11/2026", race=5, venue="沙田"):
+    head = (f"#### 賽事概覽 (Race Overview)\n- 賽事日期 / 場次 / 跑道及場地狀況: {date} / 第{race}場 / {venue}\n\n"
             "#### 全場馬匹分析 (Full Field Analysis)\n")
     return head + "\n".join(
         f"馬號: {n}\n馬名: {name}\n檔位: {dr}\n騎師: {jk}\n負磅: {wt}\n排位體重: 1200\n\n往績紀錄:\n"
@@ -227,6 +227,81 @@ def test_apprentice_claim_and_scratched_runner_do_not_break_the_match(tmp_path: 
         assert batch._kept_formguide_matches_racecard(rc, fg, "2026/11/22")[0] is expect
 
 
+# ── 審計 #1：fresh 同 kept 共用日期／場地／場次／馬名核對 ─────────────────────
+
+def _fake_fetch(rc_text, fg_text):
+    def run(args, **kwargs):
+        out = rc_text if args[1] == batch.RACECARD_SCRIPT else fg_text
+        return batch.subprocess.CompletedProcess(args=args, returncode=0, stdout=out, stderr="")
+    return run
+
+
+ST_1019 = "https://racing.hkjc.com/zh-hk/local/information/racecard?racedate=2026/10/19&Racecourse=ST&RaceNo=1"
+
+
+def test_fresh_formguide_from_another_meeting_is_rejected(tmp_path, monkeypatch) -> None:
+    # 10-19 沙田 R1 抽返嚟嘅賽績檔實際係 10-21 跑馬地：舊 fresh 檢查只睇格式，照寫照收。
+    wrong = _formguide([(1, "太子", "3", "艾兆禮", "135"), (2, "偵探傳奇", "7", "潘頓", "133")],
+                       date="21/10/2026", race=1, venue="跑馬地")
+    rc = _racecard([(1, "禾道威", "3", "艾兆禮", "135"), (2, "偵探傳奇", "7", "潘頓", "133")])
+    monkeypatch.setattr(batch.subprocess, "run", _fake_fetch(rc, wrong))
+    row = batch.extract_single_race(1, ST_1019, str(tmp_path), "10-19")
+    assert row["racecard_ok"] is True
+    assert row["formguide_ok"] is False
+    assert row["formguide_state"] == "missing"
+    assert "賽事日期" in row["formguide_identity_error"]
+    assert not (tmp_path / "10-19 Race 1 賽績.md").exists()       # 冇寫入
+
+
+def test_fresh_formguide_with_wrong_meeting_never_replaces_last_good_file(tmp_path, monkeypatch) -> None:
+    runners = [(1, "禾道威", "3", "艾兆禮", "135"), (2, "偵探傳奇", "7", "潘頓", "133")]
+    good = _formguide(runners, date="19/10/2026", race=1)
+    path = tmp_path / "10-19 Race 1 賽績.md"
+    path.write_text(good, encoding="utf-8")
+    wrong = _formguide(runners, date="21/10/2026", race=1, venue="跑馬地")
+    monkeypatch.setattr(batch.subprocess, "run", _fake_fetch(_racecard(runners), wrong))
+    row = batch.extract_single_race(1, ST_1019, str(tmp_path), "10-19")
+    assert row["formguide_ok"] is False and row["formguide_state"] == "kept"
+    assert path.read_text(encoding="utf-8") == good
+
+
+@pytest.mark.parametrize("kw, fragment", [
+    ({"race": 2}, "場次"),
+    ({"venue": "跑馬地"}, "場地"),
+])
+def test_fresh_formguide_wrong_race_or_venue_is_rejected(tmp_path, monkeypatch, kw, fragment) -> None:
+    runners = [(1, "禾道威", "3", "艾兆禮", "135")]
+    fg = _formguide(runners, date="19/10/2026", **{"race": 1, **kw})
+    monkeypatch.setattr(batch.subprocess, "run", _fake_fetch(_racecard(runners), fg))
+    row = batch.extract_single_race(1, ST_1019, str(tmp_path), "10-19")
+    assert row["formguide_ok"] is False and fragment in row["formguide_identity_error"]
+
+
+def test_fresh_formguide_with_other_horses_under_same_numbers_is_rejected(tmp_path, monkeypatch) -> None:
+    # 日期啱但同一馬號係另一匹馬：只按馬號配對就會將太子嘅往績當禾道威。
+    fg = _formguide([(1, "太子", "3", "艾兆禮", "135")], date="19/10/2026", race=1)
+    rc = _racecard([(1, "禾道威", "3", "艾兆禮", "135")])
+    monkeypatch.setattr(batch.subprocess, "run", _fake_fetch(rc, fg))
+    row = batch.extract_single_race(1, ST_1019, str(tmp_path), "10-19")
+    assert row["formguide_ok"] is False and "馬名" in row["formguide_identity_error"]
+
+
+def test_fresh_formguide_for_this_race_is_still_fresh(tmp_path, monkeypatch) -> None:
+    runners = [(1, "禾道威", "3", "艾兆禮", "135"), (2, "偵探傳奇", "7", "潘頓", "133")]
+    fg = _formguide(runners, date="19/10/2026", race=1)
+    monkeypatch.setattr(batch.subprocess, "run", _fake_fetch(_racecard(runners), fg))
+    row = batch.extract_single_race(1, ST_1019, str(tmp_path), "10-19")
+    assert row["formguide_ok"] is True and row["formguide_state"] == "fresh"
+    assert "formguide_identity_error" not in row
+
+
+@pytest.mark.parametrize("kw, fragment", [({"race": 4}, "場次"), ({"venue": "跑馬地"}, "場地")])
+def test_kept_formguide_wrong_race_or_venue_does_not_count(tmp_path, kw, fragment) -> None:
+    ok, why = batch._kept_formguide_matches_racecard(
+        *_pair(tmp_path, RUNNERS, RUNNERS, **kw), "2026/11/22", race_no=5, course="ST")
+    assert not ok and fragment in why
+
+
 def test_failed_race_details_remain_visible():
     import importlib.util
     spec = importlib.util.spec_from_file_location('batch_details', SCRIPT)
@@ -268,3 +343,31 @@ def test_orchestrator_tail_keeps_first_failure(tmp_path, monkeypatch, capsys):
     with pytest.raises(SystemExit):
         helpers.trigger_extractor('url', str(tmp_path))
     assert 'R1 reason' in capsys.readouterr().out[-300:]
+
+
+def test_failed_card_refresh_does_not_replace_good_formguide_with_other_horse(tmp_path, monkeypatch):
+    runners = [(1, '禾道威', '3', '艾兆禮', '135')]
+    (tmp_path / '10-19 Race 1 排位表.md').write_text(_racecard(runners), encoding='utf-8')
+    path = tmp_path / '10-19 Race 1 賽績.md'
+    good = _formguide(runners, date='19/10/2026', race=1)
+    path.write_text(good, encoding='utf-8')
+    wrong = _formguide([(1, '太子', '3', '艾兆禮', '135')], date='19/10/2026', race=1)
+    def run(args, **kwargs):
+        if args[1] == batch.RACECARD_SCRIPT:
+            return batch.subprocess.CompletedProcess(args, 1, '', 'failed')
+        return batch.subprocess.CompletedProcess(args, 0, wrong, '')
+    monkeypatch.setattr(batch.subprocess, 'run', run)
+    row = batch.extract_single_race(1, ST_1019, str(tmp_path), '10-19')
+    assert row['formguide_state'] == 'kept'
+    assert path.read_text(encoding='utf-8') == good
+
+
+def test_rejected_kept_formguide_is_not_counted_valid(tmp_path, monkeypatch):
+    _pair(tmp_path, RUNNERS, RUNNERS, date='21/11/2026')
+    with pytest.raises(SystemExit):
+        _run_main(tmp_path, monkeypatch, {'race': 5, 'racecard_ok': True,
+            'formguide_ok': False, 'racecard_state': 'fresh',
+            'formguide_state': 'kept', 'errors': []})
+    readiness = json.loads((tmp_path / 'Extraction_Readiness.json').read_text())
+    assert readiness['formguides_valid'] == 0
+    assert readiness['formguides_usable'] == 0
