@@ -457,6 +457,18 @@ def read_snapshot_offload_marker(marker: Path) -> dict:
             os.close(fd)
 
 
+def snapshot_offload_relative_path(marker: Path) -> Path:
+    """Validate and return the relative archive path in an offload marker."""
+    try:
+        relpath = read_snapshot_offload_marker(marker)["archive_relpath"]
+        rel = Path(relpath)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise SnapshotArchiveOffline(f"unreadable offload marker {marker}: {exc}") from exc
+    if rel.is_absolute() or ".." in rel.parts or not rel.parts:
+        raise SnapshotArchiveOffline(f"unsafe archive path in {marker}: {relpath!r}")
+    return rel
+
+
 def prediction_snapshot_dir(
     meeting_dir: Path,
     name: str = "_prediction_snapshots",
@@ -475,13 +487,7 @@ def prediction_snapshot_dir(
     _validate_offload_marker_path(marker)
     if local.is_dir() or not marker.is_file():
         return local
-    try:
-        relpath = read_snapshot_offload_marker(marker)["archive_relpath"]
-        rel = Path(relpath)
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        raise SnapshotArchiveOffline(f"unreadable offload marker {marker}: {exc}") from exc
-    if rel.is_absolute() or ".." in rel.parts or not rel.parts:
-        raise SnapshotArchiveOffline(f"unsafe archive path in {marker}: {relpath!r}")
+    rel = snapshot_offload_relative_path(marker)
     target = Path(archive_root or SNAPSHOT_ARCHIVE_ROOT) / rel
     if not target.is_dir():
         raise SnapshotArchiveOffline(

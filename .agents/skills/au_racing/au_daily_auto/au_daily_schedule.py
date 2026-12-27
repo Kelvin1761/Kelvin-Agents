@@ -3002,6 +3002,7 @@ def step_analyse_next_day(runlog: RunLog, review_day: date, *,
                           target_day: str | None = None,
                           on_complete=None,
                           force_reanalyse: bool = False,
+                          quarantine_unplanned: bool = False,
                           only_venues: set[str] | None = None,
                           discovered: dict | None = None,
                           force_index: bool = False) -> list[Path]:
@@ -3019,7 +3020,7 @@ def step_analyse_next_day(runlog: RunLog, review_day: date, *,
         )
     target = discovered["target"]
     full_planned = list(discovered["planned"])
-    if force_reanalyse and only_venues is None:
+    if (force_reanalyse or quarantine_unplanned) and only_venues is None:
         _quarantine_unplanned_meetings(runlog, target, full_planned)
     planned = list(full_planned)
     first_starts = discovered["first_starts"]
@@ -7854,6 +7855,7 @@ def _evening_card(runlog: RunLog, args, review_day: date) -> tuple[bool, bool]:
                     "rounds": args.rounds,
                     "round_gap": args.round_gap,
                     "force_reanalyse": True,
+                    "quarantine_unplanned": True,
                     "force_index": True,
                 }
                 if publisher is not None:
@@ -8301,6 +8303,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="evening：唔做覆盤／歸檔")
     parser.add_argument("--skip-analysis", action="store_true",
                         help="evening：唔分析下一個賽日")
+    parser.add_argument("--retry-incomplete", action="store_true",
+                        help="evening：補跑並重新核對場次資料")
     parser.add_argument("--skip-results-ingest", action="store_true",
                         help="evening：唔將新賽果摺返 AU_Historical_Raw_Race_Results.csv")
     parser.add_argument("--skip-speed-shadow", action="store_true",
