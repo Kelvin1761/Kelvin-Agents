@@ -2997,8 +2997,38 @@ test("AU overlay is shown beside the dimension it belongs to (EXP-20261113-21)",
       overlays: [{ key: "wet_form", label: "濕地往績調整", dimension: "場地與地況適性", value: 4.64 }],
     },
   });
-  assert.match(html, /連濕地往績調整 \+4\.6 ＝ 合計 \+6\.0/);
-  assert.doesNotMatch(html.split("騎練訊號")[1].split("dim-row")[0], /連濕地/);
+  assert.match(html, /dim-row__brief">合計 \+6\.02（維度 \+1\.38，濕地往績調整 \+4\.64）</);
+  assert.doesNotMatch(html.split('data-dim="騎練訊號"')[1].split('class="dim-item ')[0], /濕地往績/);
+});
+
+test("AU overlay rows agree with the engine's own per-dimension totals (I394)", () => {
+  const { renderDimensionStrip } = loadTemplateFunctions();
+  const html = renderDimensionStrip({
+    dimension_details: [
+      { name: "騎練訊號", score: 56.8, coefficient: 0.8417, contribution: -2.75, ranking_weighted: true },
+      { name: "近績穩定性", score: 63, coefficient: 0.3357, contribution: 1.01, ranking_weighted: true },
+      { name: "檔位形勢", score: 62.2, ranking_weighted: false },
+      { name: "賽績線", score: 100, ranking_weighted: false },
+    ],
+    score_overlays: {
+      pure_7d_score: 58.26, ability_score: 63.47,
+      overlays: [
+        { key: "draw", label: "大場次檔位", dimension: "檔位形勢", value: 2.21 },
+        { key: "trainer_residual", label: "練馬師剩餘表現", dimension: "騎練訊號", value: 3 },
+      ],
+    },
+  });
+  const row = name => html.split(`data-dim="${name}"`)[1].split('class="dim-item ')[0];
+  // 引擎寫低嘅貢獻 −2.75，唔係由 56.8 分再乘返嘅 −2.69。
+  assert.match(row("騎練訊號"), /合計 \+0\.25（維度 -2\.75，練馬師剩餘表現 \+3\.00）/);
+  // 長說明唔可以返入右邊嗰格（手機會將維度名擠走）。
+  assert.doesNotMatch(row("騎練訊號").match(/dim-row__meta">(.*?)<\/span>/)[1], /合計|剩餘/);
+  assert.match(row("檔位形勢"), /大場次檔位 \+2\.21 直接計入總分/);
+  assert.doesNotMatch(row("檔位形勢"), /不入排名/);
+  assert.match(row("賽績線"), /參考 · 不入排名/);
+  assert.match(html, /主要推力 <b>檔位形勢 \+2\.2</);
+  assert.doesNotMatch(html, /主要拖累/);
+  assert.match(html, /＝ 2維 58\.26/);
 });
 
 test('NBA 精選：今晚 21:00 已出 SGM 但精選 0 注，顯示冇好注，唔照出上一晚已結算嘅注',()=>{
