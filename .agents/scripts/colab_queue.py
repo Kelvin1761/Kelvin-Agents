@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Bounded, file-backed Colab queue; all execution goes through colab_job."""
 import argparse
+import ast
 import gzip
 import csv
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
@@ -80,7 +81,16 @@ def process_start(pid):
         raise RuntimeError('cannot inspect process start time') from exc
 
 
+def redact_errors(value):
+    if isinstance(value, dict):
+        return {k: colab_job.redact(v) if isinstance(v, str) and (k == 'error' or k.endswith('_error')) else redact_errors(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [redact_errors(v) for v in value]
+    return value
+
+
 def atomic(path, obj):
+    obj = redact_errors(obj)
     tmp = path.with_name('.' + path.name + '.' + uuid.uuid4().hex)
     try:
         with tmp.open('x', encoding='utf-8') as f:
@@ -350,6 +360,33 @@ def validate_domain_csv(path, domain, cutoff, blocked):
             raise ValueError('domain CSV is empty')
 
 
+def check_declared_outputs(script, outputs):
+    """Only reject when the complete script is one literal write; otherwise warn."""
+    try:
+        tree = ast.parse(Path(script).read_text(encoding='utf-8'))
+        expr, = tree.body
+        call = expr.value
+        op = call.func.value
+        if not (isinstance(expr, ast.Expr) and isinstance(call, ast.Call)
+                and isinstance(call.func, ast.Attribute) and call.func.attr == 'write'
+                and isinstance(op, ast.Call) and isinstance(op.func, ast.Name)
+                and op.func.id == 'open' and len(op.args) == 2
+                and all(isinstance(x, ast.Constant) and isinstance(x.value, str) for x in op.args)
+                and op.args[1].value in ('w', 'wt') and not op.keywords
+                and len(call.args) == 1 and isinstance(call.args[0], ast.Constant)
+                and isinstance(call.args[0].value, str) and not call.keywords):
+            raise ValueError
+        written = op.args[0].value
+        if not written.startswith('/content/') or '..' in Path(written).parts:
+            raise ValueError
+    except (OSError, UnicodeError, SyntaxError, ValueError, AttributeError, TypeError):
+        if outputs:
+            print('提示：未能靜態核實 output，請人手核對', file=sys.stderr)
+        return
+    if any(remote != written for remote in outputs):
+        raise ValueError('output includes a file the script does not write')
+
+
 def validate_job(args, title, priority, est_cu, max_attempts, *, clock=None, scan_directories=True):
     if (not isinstance(args, dict) or not isinstance(title, str) or not title.strip()
             or type(priority) is not int or type(max_attempts) is not int or max_attempts < 1
@@ -384,6 +421,7 @@ def validate_job(args, title, priority, est_cu, max_attempts, *, clock=None, sca
         names.append(colab_job.output_key(p.name))
     if len(names) != len(set(names)):
         raise ValueError('duplicate output filename')
+    check_declared_outputs(args['script'], args['output'])
     if args['repo_commit'] and not re.fullmatch(r'[0-9a-f]{40}', args['repo_commit']):
         raise ValueError('repo_commit must be a full lowercase SHA-1')
     if args['repo_bundle']:
@@ -747,7 +785,7 @@ class Queue:
             code = self.job_runner(args)
             error = getattr(args, 'result_record', {}).get('error') or ''
         except Exception as exc:
-            code, error = 1, f'{type(exc).__name__}: {exc}'
+            code, error = 1, colab_job.redact(f'{type(exc).__name__}: {exc}')
         return code, error, time.monotonic() - start, args.gpu, getattr(args, 'result_record', {})
 
     def run_once(self, limit=2, only=None, deadline=None):
@@ -1269,10 +1307,10 @@ def main(argv=None):
         else:
             with q.add_lock():
                 data = {s: [j for _, j in q.items(s)] for s in STATES}
-            print(json.dumps(data if a.command == 'list' else {'day': today(), 'cu': q.total(snapshot=data), 'counts': {k: len(v) for k, v in data.items()}}, ensure_ascii=False))
+            print(json.dumps(redact_errors(data) if a.command == 'list' else {'day': today(), 'cu': q.total(snapshot=data), 'counts': {k: len(v) for k, v in data.items()}}, ensure_ascii=False))
         return 0
     except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
-        print(f'queue error: {exc}')
+        print(f'queue error: {colab_job.redact(str(exc))}')
         return 1
 
 

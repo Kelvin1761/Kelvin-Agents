@@ -2397,3 +2397,35 @@ def test_upload_error_redacted_before_record(tmp_path, monkeypatch):
     q.run_once()
     assert 'supersecret123' not in (tmp_path / 'colab_jobs.jsonl').read_text()
     assert 'supersecret123' not in json.dumps([item for _, item in q.items('pending')])
+
+
+def test_queue_error_persistence_redacts(tmp_path):
+    path = tmp_path / 'job.json'
+    secret = 'synthetic_password_123'
+    cq.atomic(path, {'error': 'token=' + secret, 'title': 'ordinary'})
+    assert secret not in path.read_text()
+    assert json.loads(path.read_text())['title'] == 'ordinary'
+
+
+def test_output_declaration_detects_provable_extra(env):
+    q, _, script, _ = env
+    script.write_text("open('/content/result.json', 'w').write('{}')\n")
+    with pytest.raises(ValueError, match='output'):
+        q.add({'script': str(script), 'output': ['/content/result.json', '/content/extra.json']}, 'test', 0, 1, 2)
+
+
+def test_output_check_normal_unknown_and_repeat(env, capsys):
+    q, _, script, _ = env
+    script.write_text("open('/content/result.json', 'w').write('{}')\n")
+    for ident in ('first', 'second'):
+        q.add({'script': str(script), 'output': ['/content/result.json']}, 'test', 0, 1, 2, ident)
+    script.write_text("name = '/content/result.json'\nopen(name, 'w').write('{}')\n")
+    q.add({'script': str(script), 'output': ['/content/result.json', '/content/extra.json']}, 'test', 0, 1, 2, 'unknown')
+    assert '未能靜態核實' in capsys.readouterr().err
+
+
+def test_queue_error_redacts_cookie_and_proxy(tmp_path):
+    path = tmp_path / 'job.json'
+    secret = 'synthetic_password_123'
+    cq.atomic(path, {'error': 'Cookie: session=' + secret + '\nproxy=http://user:' + secret + '@host:80'})
+    assert secret not in path.read_text()
