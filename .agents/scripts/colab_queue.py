@@ -4,7 +4,7 @@ import argparse
 import gzip
 import csv
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import date, datetime, timedelta
 import fcntl
 import hashlib
@@ -570,35 +570,39 @@ class Queue:
             os.replace(path, self.root / state / path.name)
             return True
 
-    def add(self, args, title, priority, est_cu, max_attempts, ident=None, expected_members=None):
-        args = with_defaults(args)
-        pin_head = ''
-        if args['repo_bundle'] and not args['repo_commit']:
-            pin_head = colab_job.git(Path.cwd(), 'rev-parse', 'HEAD').decode().strip()
-        before = hashes(args)
-        if expected_members is not None and [x for x in before if 'input_dir' in x] != expected_members:
-            raise ValueError('corpus changed since replay validation')
-        args, est_cu = validate_job(args, title, priority, est_cu, max_attempts, clock=self.clock)
-        if before != hashes(args):
-            raise ValueError('input changed during validation')
-        if args['repo_bundle'] and not args['repo_commit']:
-            repo = Path(colab_job.git(Path.cwd(), 'rev-parse', '--show-toplevel').decode().strip())
-            if colab_job.git(repo, 'rev-parse', 'HEAD').decode().strip() != pin_head:
-                raise ValueError('HEAD changed during validation')
-            args['repo_commit'] = pin_head
-            # Check paths again after resolving HEAD, so a concurrent checkout fails closed.
-            validate_job(args, title, priority, est_cu, max_attempts, clock=self.clock, scan_directories=False)
-        if args['repo_bundle']:
-            repo = Path(colab_job.git(Path.cwd(), 'rev-parse', '--show-toplevel').decode().strip())
-            with tempfile.TemporaryDirectory(prefix='wc-bundle-preflight-') as tmp:
-                archive = Path(tmp) / 'repo.tar.gz'
-                colab_job.build_bundle(repo, args['repo_bundle'], archive, False, args['repo_commit'],
-                                       hkjc_static_metadata=args['hkjc_static_metadata'])
-                forbidden = frozenset(date.fromisoformat(x) for item in args['holdout_dates'] for x in item.split(','))
-                colab_job.check_tar(archive, colab_job.BUNDLE_MAX, date.fromisoformat(args['holdout_after']),
-                                    hkjc_static_metadata=args['hkjc_static_metadata'],
-                                    scan_all_values=args['hkjc_static_metadata'], forbidden_dates=forbidden,
-                                    strict_formats=True)
+    def add(self, args, title, priority, est_cu, max_attempts, ident=None, expected_members=None, *, _add_locked=False, _prepared=None):
+        if _prepared is not None:
+            args, est_cu, before = _prepared
+        else:
+            args = with_defaults(args)
+        if _prepared is None:
+            pin_head = ''
+            if args['repo_bundle'] and not args['repo_commit']:
+                pin_head = colab_job.git(Path.cwd(), 'rev-parse', 'HEAD').decode().strip()
+            before = hashes(args)
+            if expected_members is not None and [x for x in before if 'input_dir' in x] != expected_members:
+                raise ValueError('corpus changed since replay validation')
+            args, est_cu = validate_job(args, title, priority, est_cu, max_attempts, clock=self.clock)
+            if before != hashes(args):
+                raise ValueError('input changed during validation')
+            if args['repo_bundle'] and not args['repo_commit']:
+                repo = Path(colab_job.git(Path.cwd(), 'rev-parse', '--show-toplevel').decode().strip())
+                if colab_job.git(repo, 'rev-parse', 'HEAD').decode().strip() != pin_head:
+                    raise ValueError('HEAD changed during validation')
+                args['repo_commit'] = pin_head
+                # Check paths again after resolving HEAD, so a concurrent checkout fails closed.
+                validate_job(args, title, priority, est_cu, max_attempts, clock=self.clock, scan_directories=False)
+            if args['repo_bundle']:
+                repo = Path(colab_job.git(Path.cwd(), 'rev-parse', '--show-toplevel').decode().strip())
+                with tempfile.TemporaryDirectory(prefix='wc-bundle-preflight-') as tmp:
+                    archive = Path(tmp) / 'repo.tar.gz'
+                    colab_job.build_bundle(repo, args['repo_bundle'], archive, False, args['repo_commit'],
+                                           hkjc_static_metadata=args['hkjc_static_metadata'])
+                    forbidden = frozenset(date.fromisoformat(x) for item in args['holdout_dates'] for x in item.split(','))
+                    colab_job.check_tar(archive, colab_job.BUNDLE_MAX, date.fromisoformat(args['holdout_after']),
+                                        hkjc_static_metadata=args['hkjc_static_metadata'],
+                                        scan_all_values=args['hkjc_static_metadata'], forbidden_dates=forbidden,
+                                        strict_formats=True)
         ident = ident or uuid.uuid4().hex
         if not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', ident):
             raise ValueError('invalid id')
@@ -625,7 +629,7 @@ class Queue:
                     dir_manifest=dict(sha256=digest, count=len(members), bytes=sum(x['bytes'] for x in members)), charges=[],
                     attempt_outputs=[remote + ':' + str(self.root / 'results' / ident / 'attempt-1' / Path(remote).name)
                                      for remote in args['output']])
-        with self.add_lock():
+        with nullcontext() if _add_locked else self.add_lock():
             if any((self.root / state / (ident + '.json')).exists() for state in STATES):
                 raise ValueError('duplicate id')
             atomic(self.root / 'pending' / (ident + '.json'), item)
@@ -786,6 +790,9 @@ class Queue:
                         fresh = not (signature and seen and seen[:2] == (signature, json.dumps(job, sort_keys=True)))
                         before = json.dumps(job, sort_keys=True)
                         try:
+                            if fresh and any(not Path(p).exists() for p in [job['args'].get('script', ''), *job['args'].get('input', [])]):
+                                import research_supply
+                                research_supply.restore_for_job(self.root, job['id'])
                             job['args'], job['est_cu'] = seen[2:] if not fresh else validate_job(job['args'], job['title'], job['priority'], job['est_cu'], job['max_attempts'], clock=self.clock, scan_directories=False)
                         except Exception as exc:
                             if code_version() != version:      # 可能只係舊規則唔識新單，留返下一轉
