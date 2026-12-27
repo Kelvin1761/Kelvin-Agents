@@ -31,6 +31,7 @@ import json
 import re
 import shutil
 import sys
+import tempfile
 from datetime import date
 from pathlib import Path
 
@@ -55,6 +56,14 @@ BASE_COLUMNS = (
 )
 TRAINER_RECENCY_HALF_LIFE_DAYS = 90
 TRAINER_RECENCY_RELATIVE_PATH = Path("experimental") / "trainer_recency_90d_stats.csv"
+# 每季統計最後一個賽果日。live_priors 用佢擋「同日賽後重評食到自己場賽果」。
+STATS_META_NAME = "stats_meta.json"
+
+
+class BuiltStats(dict):
+    """{相對路徑: DataFrame}，另帶 ``latest_result_date``（冇賽果時係 None）。"""
+
+    latest_result_date: str | None = None
 
 
 def season_key_from_results_dir(name: str) -> str | None:
@@ -423,7 +432,10 @@ def build_all(season_key: str, extend: bool = True):
         dist_rows = dist_rows[dist_rows["Distance"].notna()]
         dist_rows["Distance"] = dist_rows["Distance"].round().astype(int)
 
-    out = {}
+    out = BuiltStats()
+    dates = pd.to_datetime(base["Date"].astype(str).str[:10], errors="coerce") if not base.empty else None
+    if dates is not None and dates.notna().any():
+        out.latest_result_date = dates.max().date().isoformat()
     m = agg(base, ["Jockey"], with_profit=True)
     out["jockey_master_stats.csv"] = m[["Jockey", "Wins", "Starts", "Places", "Profit", "WinRate", "PlaceRate", "ROI"]]
     t = agg(base, ["Trainer"], with_profit=True)
@@ -573,6 +585,29 @@ def check_against_existing(season_key: str, built: dict) -> None:
 
 def write_out(season_key: str, built: dict) -> None:
     root = STATS_ROOT / season_key
+    root.mkdir(parents=True, exist_ok=True)
+    meta_path = root / STATS_META_NAME
+    latest = getattr(built, "latest_result_date", None)
+    previous = json.loads(meta_path.read_text(encoding="utf-8"))["latest_result_date"] if meta_path.exists() else None
+    for value in (latest, previous):
+        if value is not None:
+            date.fromisoformat(value)
+
+    def write_meta(value):
+        name = None
+        try:
+            with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=root, delete=False) as f:
+                name = f.name
+                json.dump({"latest_result_date": value}, f, ensure_ascii=False)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(name, meta_path)
+        finally:
+            if name and os.path.exists(name):
+                os.unlink(name)
+
+    # 過渡期間保守採用較新日期，避免舊 CSV 配較舊日期而放行。
+    write_meta(max((v for v in (latest, previous) if v is not None), default=None))
     for rel, new_df in built.items():
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -580,6 +615,8 @@ def write_out(season_key: str, built: dict) -> None:
             shutil.copy2(path, path.with_suffix(path.suffix + ".bak"))
         new_df.to_csv(path, index=False, encoding="utf-8-sig")
         print(f"  ✅ 寫入 {rel}（{len(new_df)} rows，舊檔備份 .bak）")
+    if latest != previous and previous is not None and (latest is None or previous > latest):
+        write_meta(latest)
 
 
 def main() -> int:

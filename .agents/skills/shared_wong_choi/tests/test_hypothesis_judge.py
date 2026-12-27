@@ -290,3 +290,43 @@ def test_supported_ci_keeps_precision_at_decision_boundary(monkeypatch):
     result = J.judge(H, _rows(30, 120, .4))
     assert result['state'] == 'supported'
     assert result['result']['ci_pp'][0] > result['result']['effect_pp']
+
+
+import pytest  # noqa: E402
+
+
+@pytest.mark.parametrize("reply", [
+    {"ok": False, "status": "request_failed", "sent_parts": 0},
+    {"ok": False, "status": "not_configured", "sent_parts": 0},
+    {"ok": True, "status": "disabled", "sent_parts": 0},
+    None,
+])
+def test_unsent_judgement_telegram_is_reported_not_swallowed(tmp_path, monkeypatch, capsys, reply):
+    """Regression（審計 htele #2）：judged_at 已寫、唔會補發，未送出一定要講出嚟。"""
+    import racing_telegram as T
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
+    led = tmp_path / "learning" / "hypotheses.jsonl"
+    led.parent.mkdir(parents=True)
+    led.write_text(json.dumps(dict(H, id="H-unsent", title="未送出", born="2026-09-30"), ensure_ascii=False) + "\n",
+                   encoding="utf-8")
+    monkeypatch.setattr(T, "send_message", lambda msg, **kw: reply)
+    rows = [r for r in _rows(40, 70, 0.45, start="2026-10-01") if "2026-09-30" < r["date"] <= "2026-11-15"]
+    out = J.run("2026-11-15", telegram=True, rows_fn=lambda *a: rows)
+    assert [h["id"] for h in out["judged"]] == ["H-unsent"]
+    assert out["telegram_status"] not in (None, "sent")
+    err = capsys.readouterr().err
+    assert "Telegram 未送出" in err and "H-unsent" in err
+
+
+def test_sent_judgement_telegram_reports_sent(tmp_path, monkeypatch, capsys):
+    import racing_telegram as T
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
+    led = tmp_path / "learning" / "hypotheses.jsonl"
+    led.parent.mkdir(parents=True)
+    led.write_text(json.dumps(dict(H, id="H-sent", born="2026-09-30"), ensure_ascii=False) + "\n", encoding="utf-8")
+    monkeypatch.setattr(T, "send_message", lambda msg, **kw: {"ok": True, "status": "sent", "sent_parts": 1,
+                                                              "total_parts": 1, "sent_targets": 1})
+    rows = [r for r in _rows(40, 70, 0.45, start="2026-10-01") if "2026-09-30" < r["date"] <= "2026-11-15"]
+    out = J.run("2026-11-15", telegram=True, rows_fn=lambda *a: rows)
+    assert out["telegram_status"] == "sent"
+    assert "Telegram 未送出" not in capsys.readouterr().err

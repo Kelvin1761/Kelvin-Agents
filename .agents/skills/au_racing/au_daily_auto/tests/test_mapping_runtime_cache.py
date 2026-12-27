@@ -251,3 +251,176 @@ def test_mapping_cache_read_error_never_overwrites(tmp_data_root, monkeypatch, c
     assert wongchoi_paths.sb_archive_meeting_ids_read_path() == wongchoi_paths.SB_ARCHIVE_MEETING_IDS_SEED
     assert cache.read_bytes() == original
     assert '⚠️' in capsys.readouterr().out
+
+@pytest.mark.parametrize('old_day,new_day,old_races,new_races,replaced', [
+    ('2026-12-26', '2026-12-27', ['1', '2'], ['1', '2'], True),
+    ('2026-12-01', '2026-12-15', ['1'], ['1'], True),
+    ('2026-12-01', '2026-12-16', ['1'], ['1'], False),
+    ('2026-12-26', '2026-12-27', ['1'], ['2'], False),
+    ('2026-12-26', '2026-12-27', [], [], False),
+    ('2026-12-27', '2026-12-27', ['1'], ['1'], False),
+    ('invalid', '2026-12-27', ['1'], ['1'], False),
+])
+def test_postponed_mapping_preserves_conflicts(tmp_path, monkeypatch, old_day, new_day, old_races, new_races, replaced):
+    path = tmp_path / 'mapping.json'
+    monkeypatch.setattr(S, 'MEETING_IDS', path)
+    old = {'date': old_day, 'slug': 'test', 'meetingId': '459900', 'races': old_races}
+    path.write_text(json.dumps({'old': old}))
+    S.ensure_mapping(mock.MagicMock(), 'new', new_day, 'test', '459900', new_races)
+    data = json.loads(path.read_text())
+    assert ('old' not in data) == replaced
+    fetcher = H.HttpFetcher(delay=0, session=object(), mapping_path=path)
+    assert (fetcher._race_mapping('459900') is not None) == replaced
+    before = path.read_bytes()
+    S.ensure_mapping(mock.MagicMock(), 'new', new_day, 'test', '459900', new_races)
+    assert path.read_bytes() == before
+
+
+def test_postponed_seed_entry_not_restored(tmp_data_root, tmp_path, monkeypatch):
+    seed = tmp_path / 'seed.json'
+    old = {'date': '2026-12-26', 'slug': 'test', 'meetingId': '459900', 'races': ['1']}
+    seed.write_text(json.dumps({'old': old}))
+    monkeypatch.setattr(wongchoi_paths, 'SB_ARCHIVE_MEETING_IDS_SEED', seed)
+    monkeypatch.setattr(S, '_DEFAULT_MEETING_IDS', seed)
+    monkeypatch.setattr(S, 'MEETING_IDS', seed)
+    S.ensure_mapping(mock.MagicMock(), 'new', '2026-12-27', 'test', '459900', ['1'])
+    assert set(S.load_mapping()) == {'new'}
+    assert set(S.load_mapping()) == {'new'}
+
+
+def test_existing_duplicate_is_repaired_on_repeat(tmp_path, monkeypatch):
+    path = tmp_path / 'mapping.json'
+    monkeypatch.setattr(S, 'MEETING_IDS', path)
+    old = {'date': '2026-12-26', 'slug': 'test', 'meetingId': '459900', 'races': ['1']}
+    new = {**old, 'date': '2026-12-27'}
+    path.write_text(json.dumps({'old': old, 'new': new}))
+    S.ensure_mapping(mock.MagicMock(), 'new', '2026-12-27', 'test', '459900', ['1'])
+    assert json.loads(path.read_text()) == {'new': new}
+
+
+def test_valid_cache_with_postponed_entries_is_read_without_writing(tmp_data_root, tmp_path, monkeypatch, capsys):
+    seed = tmp_path / 'seed.json'
+    old = {'date': '2026-12-26', 'slug': 'test', 'meetingId': '459900', 'races': ['1']}
+    new = {**old, 'date': '2026-12-27'}
+    seed.write_text(json.dumps({'old': old}))
+    cache = wongchoi_paths.sb_archive_meeting_ids_cache_path()
+    cache.parent.mkdir(parents=True)
+    cache.write_text(json.dumps({'old': old, 'new': new}))
+    monkeypatch.setattr(wongchoi_paths, 'SB_ARCHIVE_MEETING_IDS_SEED', seed)
+    with mock.patch.object(wongchoi_paths, 'atomic_write_text', side_effect=AssertionError('read wrote cache')):
+        assert wongchoi_paths.sb_archive_meeting_ids_read_path() == cache
+    assert json.loads(cache.read_text()) == {'old': old, 'new': new}
+    assert capsys.readouterr().out == ''
+
+
+def test_postponed_old_meeting_can_refresh_for_void(tmp_path, monkeypatch):
+    from datetime import date
+
+    path = tmp_path / 'mapping.json'
+    monkeypatch.setattr(S, 'MEETING_IDS', path)
+    new_day = '2026-12-27'
+    meta = {'date': new_day, 'slug': 'test', 'meetingId': '459900', 'races': ['1']}
+    path.write_text(json.dumps({'new': meta}))
+    folder = tmp_path / '2026-12-26 Test Race 1-1'
+    folder.mkdir()
+    monkeypatch.setattr(S, 'race_numbers', lambda _: [1])
+    monkeypatch.setattr(S, 'fetch_date_index', lambda *_: {'test': meta})
+    monkeypatch.setattr(S, 'index_slug_for', lambda *_: 'test')
+    monkeypatch.setattr(S, 'fetch_page', lambda *a, **kw: 'page')
+    monkeypatch.setattr(S, 'build_results_file', lambda *a: {'ok': False, 'empty_cache': True})
+    monkeypatch.setattr(S, 'date_has_results_elsewhere', lambda *a: True)
+    log = mock.MagicMock()
+    log.site_refusing = False
+    S.review_one_meeting(log, folder, today=date(2026, 12, 27), no_archive=True)
+    assert log.meeting.call_args.args[1] == 'meeting_abandoned'
+    assert set(json.loads(path.read_text())) == {'new'}
+
+
+def test_results_use_original_meeting_date(tmp_path, monkeypatch):
+    import sb_results
+    import sb_backfill_archive
+
+    meta = {'date': '2026-12-27', 'slug': 'test', 'meetingId': '459900', 'races': ['1']}
+    monkeypatch.setattr(sb_backfill_archive, 'load_meeting_ids', lambda: {'new': meta})
+    collect = mock.Mock(return_value=({}, None))
+    monkeypatch.setattr(sb_results, 'collect', collect)
+    monkeypatch.setattr(sys, 'argv', ['sb_results.py', '--meeting', 'new', '--meeting-dir', str(tmp_path), '--date', '2026-12-26'])
+    assert sb_results.main() == 1
+    assert collect.call_args.args[1]['new']['date'] == '2026-12-26'
+    assert meta['date'] == '2026-12-27'
+
+
+def test_repeat_mapping_skips_write_but_repairs_duplicates(tmp_path, monkeypatch):
+    path = tmp_path / 'mapping.json'
+    monkeypatch.setattr(S, 'MEETING_IDS', path)
+    meta = {'date': '2026-12-27', 'slug': 'test', 'meetingId': '459900', 'races': ['1']}
+    path.write_text(json.dumps({'new': meta}))
+    with mock.patch.object(S, 'atomic_write_text', side_effect=OSError('disk failure')):
+        S.ensure_mapping(mock.MagicMock(), 'new', '2026-12-27', 'test', '459900', ['1'])
+    path.write_text(json.dumps({'old': {**meta, 'date': '2026-12-26'}, 'new': meta}))
+    S.ensure_mapping(mock.MagicMock(), 'new', '2026-12-27', 'test', '459900', ['1'])
+    assert json.loads(path.read_text()) == {'new': meta}
+
+
+@pytest.mark.parametrize('day,archived', [(28, False), (29, True)])
+def test_missing_mapping_index_failure_respects_overdue(tmp_path, monkeypatch, day, archived):
+    from datetime import date
+    folder = tmp_path / '2026-12-26 Test Race 1-1'
+    folder.mkdir()
+    monkeypatch.setattr(S, 'mapping_key_for', lambda _: None)
+    monkeypatch.setattr(S, 'race_numbers', lambda _: [1])
+    monkeypatch.setattr(S, 'fetch_date_index', mock.Mock(side_effect=S.TemporaryFailure('offline')))
+    settlement = mock.Mock()
+    monkeypatch.setattr(S, 'write_non_result_settlement', settlement)
+    archive = mock.Mock(return_value={'archived': True})
+    monkeypatch.setattr(S, 'archive_meeting', archive)
+    S.review_one_meeting(mock.MagicMock(), folder, today=date(2026, 12, day))
+    assert archive.called == archived
+    if archived:
+        assert settlement.call_args.kwargs['settlement_state'] == S.SettlementState.UNVERIFIED
+
+
+def test_live_rederived_old_key_is_deferred(tmp_path, monkeypatch):
+    path = tmp_path / 'mapping.json'
+    monkeypatch.setattr(S, 'MEETING_IDS', path)
+    meta = {'date': '2026-12-27', 'slug': 'test', 'meetingId': '459900', 'races': ['1']}
+    path.write_text(json.dumps({'new': meta}))
+    folder = tmp_path / '2026-12-26 Test Race 1-1'
+    monkeypatch.setattr(S, 'fetch_date_index', lambda *_: {'test': meta})
+    monkeypatch.setattr(S, 'index_slug_for', lambda *_: 'test')
+    log = mock.MagicMock(site_refusing=False)
+    with pytest.raises(S.TemporaryFailure):
+        S.live_race_state(log, folder)
+
+
+@pytest.mark.parametrize('index', [{}, {'other': {'meetingId': '2', 'races': ['2']}}])
+@pytest.mark.parametrize('day,archived', [(28, False), (29, True)])
+def test_missing_venue_index_respects_overdue(tmp_path, monkeypatch, index, day, archived):
+    from datetime import date
+    folder = tmp_path / '2026-12-26 Test Race 1-1'
+    folder.mkdir()
+    monkeypatch.setattr(S, 'mapping_key_for', lambda _: None)
+    monkeypatch.setattr(S, 'race_numbers', lambda _: [1])
+    monkeypatch.setattr(S, 'fetch_date_index', lambda *_: index)
+    monkeypatch.setattr(S, 'index_slug_for', lambda *_: None)
+    settlement = mock.Mock()
+    monkeypatch.setattr(S, 'write_non_result_settlement', settlement)
+    archive = mock.Mock(return_value={'archived': True})
+    monkeypatch.setattr(S, 'archive_meeting', archive)
+    S.review_one_meeting(mock.MagicMock(), folder, today=date(2026, 12, day))
+    assert archive.called == archived
+    assert settlement.called == archived
+
+
+def test_removed_rederived_mapping_does_not_log_success(tmp_path, monkeypatch):
+    path = tmp_path / 'mapping.json'
+    monkeypatch.setattr(S, 'MEETING_IDS', path)
+    meta = {'date': '2026-12-27', 'slug': 'test', 'meetingId': '459900', 'races': ['1']}
+    path.write_text(json.dumps({'new': meta}))
+    folder = tmp_path / '2026-12-26 Test Race 1-1'
+    monkeypatch.setattr(S, 'fetch_date_index', lambda *_: {'test': meta})
+    monkeypatch.setattr(S, 'index_slug_for', lambda *_: 'test')
+    log = mock.MagicMock(site_refusing=False)
+    with pytest.raises(S.TemporaryFailure):
+        S.live_race_state(log, folder)
+    assert not any(call.args[:2] in [('mapping-update', 'ok'), ('mapping-rederived', 'ok')] for call in log.step.call_args_list)

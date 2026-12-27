@@ -401,7 +401,7 @@ def test_step_au_tabicl_paper_failure_never_breaks_schedule(tmp_path, monkeypatc
     assert any("AU TabICL" in w["message"] for w in runlog2.data.get("warnings", []))
 
 
-def test_forward_tracker_registers_au_tabicl_and_pushes_once(tmp_path, monkeypatch):
+def test_forward_tracker_registers_au_tabicl_and_pushes_once(tmp_path, monkeypatch, capsys):
     test = next(t for t in tracker.FORWARD_TESTS if t.key == "au_tabicl_paper")
     assert test.experiment == "EXP-20261222-43"
     assert test.minimum == 2000
@@ -412,10 +412,11 @@ def test_forward_tracker_registers_au_tabicl_and_pushes_once(tmp_path, monkeypat
         "evaluation": {"verdict": "PASS"},
     })
     monkeypatch.setattr(tracker, "_forward_board", lambda: type("Board", (), {
-        "row": staticmethod(lambda *a, **kw: {}), "publish": staticmethod(lambda *a: None)})())
+        "row": staticmethod(lambda *a, **kw: {}), "publish": staticmethod(lambda *a, **kw: None)})())
     tracker.check(work_dir=tmp_path, push=lambda text: (calls.append(text), True)[1], tests=(test,))
     tracker.check(work_dir=tmp_path, push=lambda text: (calls.append(text), True)[1], tests=(test,))
     assert len(calls) == 1 and "EXP-20261222-43" in calls[0]
+    assert "forward 總板寫唔到" not in capsys.readouterr().err
 
 
 def test_freeze_strips_sp_and_matches_evaluate_weights(tmp_path):
@@ -1054,3 +1055,51 @@ def test_trial_feed_keeps_every_meeting_of_latest_two_days(tmp_path):
     feed = trial_feed.build(tmp_path)
     assert [sum(m["date"] == d for m in feed["meetings"]) for d in ("2026-12-24", "2026-12-25", "2026-12-26")] == [0, 10, 10]
     assert feed["progress"]["races_sealed"] == 30
+
+
+def test_tracker_offline_work_dir_isolates_paper_and_status(tmp_path, monkeypatch):
+    test = next(t for t in tracker.FORWARD_TESTS if t.key == "au_tabicl_paper")
+    seen = []
+    monkeypatch.setattr(paper, "settle", lambda root, status_out: (seen.append((root, status_out)) or {}))
+    tracker.progress(test, work_dir=tmp_path)
+    assert seen == [(tmp_path / "au_tabicl_paper", tmp_path / test.status_file)]
+
+
+def test_tracker_offline_check_does_not_overwrite_official_board(tmp_path, monkeypatch):
+    test = next(t for t in tracker.FORWARD_TESTS if t.key == "au_tabicl_paper")
+    official = tmp_path / "official"
+    official.mkdir()
+    board = official / "au.json"
+    board.write_text('{"tests": [{"key": "au_tabicl_paper", "count": 129}]}')
+    before = board.read_bytes()
+    monkeypatch.setenv("WC_FORWARD_BOARD_ROOT", str(official))
+    monkeypatch.setattr(paper, "settle", lambda root, status_out: {})
+    offline = tmp_path / "offline"
+    for _ in range(2):
+        report = tracker.check(work_dir=offline, push=lambda text: False, tests=(test,))
+        assert report[test.key]["count"] == 0
+        assert board.read_bytes() == before
+    assert json.loads((offline / "forward_tests" / "au.json").read_text())["tests"][0]["count"] == 0
+
+
+def test_tracker_scheduler_check_publishes_to_configured_board(tmp_path, monkeypatch):
+    import codex_delegate
+    test = next(t for t in tracker.FORWARD_TESTS if t.key == "au_tabicl_paper")
+    board = tracker._forward_board()
+    monkeypatch.setattr(tracker, "_forward_board", lambda: board)
+    monkeypatch.setattr(tracker, "__file__", str(tmp_path / "scheduler" / "au_forward_tracker.py"))
+    monkeypatch.setattr(codex_delegate, "control_root", lambda: tmp_path / "control")
+    monkeypatch.setenv("WC_FORWARD_BOARD_ROOT", str(tmp_path / "board"))
+    monkeypatch.setattr(paper, "settle", lambda root, status_out: {"races_collected": 129})
+    tracker.check(work_dir=tmp_path / "scheduler" / "work", push=lambda text: False, tests=(test,))
+    assert json.loads((tmp_path / "board" / "au.json").read_text())["tests"][0]["count"] == 129
+
+
+def test_tracker_scheduler_work_dir_keeps_control_root(tmp_path, monkeypatch):
+    import codex_delegate
+    test = next(t for t in tracker.FORWARD_TESTS if t.key == "au_tabicl_paper")
+    monkeypatch.setattr(codex_delegate, "control_root", lambda: tmp_path)
+    seen = []
+    monkeypatch.setattr(paper, "settle", lambda root, status_out: (seen.append((root, status_out)) or {}))
+    tracker.progress(test, work_dir=Path(tracker.__file__).resolve().parent / "work")
+    assert seen == [(tmp_path / "au_tabicl_paper", tmp_path / test.status_file)]

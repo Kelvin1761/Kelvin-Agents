@@ -1013,7 +1013,7 @@ def main(argv=None) -> int:
     if a.telegram and n and not marker.exists():
         import racing_telegram as T
         res = T.send_message(telegram_text(rv), audience="content")
-        if isinstance(res, dict) and res.get("ok"):
+        if T.delivered(res):                         # disabled／dry_run 唔算發咗
             PR._atomic(marker, datetime.now(timezone.utc).isoformat())
     if a.telegram and n:   # 排程先開 AI 解讀（L2，背景）
         import review_ai

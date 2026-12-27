@@ -46,7 +46,6 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
-import os
 import re
 import sys
 from collections import Counter
@@ -57,6 +56,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "race_reflector" / "scripts"))
 import unified_reflector_core as core  # noqa: E402
 from sealed_snapshot import SealedSnapshot, SnapshotCorrupt  # noqa: E402
+import ledger_io  # noqa: E402
 
 BUCKETS = ("input_anomaly", "crowded", "market_wrong", "model_wrong")
 MARKET_CHAOS_MAX = 1   # 市場（SP 頭三熱門）最多中幾多隻頭三先算「市場都估唔中」；預先定，冇用賽果調
@@ -387,8 +387,16 @@ def autopsy_meeting(platform: str, meeting_dir: Path) -> dict:
 def render_markdown(result: dict) -> str:
     summary = result.get("summary") or {}
     lines = [REPORT_BEGIN, "", "## 失手體檢（只做診斷，唔准用嚟調權重）", ""]
-    if result.get("status") != "ok":
-        lines += ["未有賽果，跳過。", "", REPORT_END]
+    status = result.get("status")
+    if status != "ok":
+        if status == "unverifiable":
+            reason = f"（{result['reason']}）" if result.get("reason") else ""
+            message = f"核唔到賽前版本{reason}，跳過。"
+        elif status == "excluded":
+            message = "場次喺 live record 排除名單，跳過。"
+        else:
+            message = "未有賽果，跳過。"
+        lines += [message, "", REPORT_END]
         return "\n".join(lines)
     buckets = summary.get("buckets") or {}
     lines += [f"評估版本：{result.get('evaluated', '?')}", ""]
@@ -412,22 +420,12 @@ def append_report(report_path: Path, block: str) -> bool:
     text = report_path.read_text(encoding="utf-8")
     pattern = re.compile(re.escape(REPORT_BEGIN) + r".*?" + re.escape(REPORT_END), re.S)
     text = pattern.sub(lambda _m: block, text) if pattern.search(text) else text.rstrip() + "\n\n" + block + "\n"
-    report_path.write_text(text, encoding="utf-8")
+    ledger_io.atomic_write_text(report_path, text)
     return True
 
 
 def write_ledger(path: Path, result: dict) -> None:
-    """(meeting, race) 做 key；重跑同一個場次會覆蓋，唔會重複。"""
-    path = Path(path)
-    keep = []
-    if path.exists():
-        for line in path.read_text(encoding="utf-8").splitlines():
-            try:
-                row = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if row.get("meeting") != result["meeting"]:
-                keep.append(row)
+    """(meeting, race) 做 key；重跑同一個場次會覆蓋，唔會重複。揸鎖＋原子寫；壞行抄去 .corrupt（ledger_io）。"""
     match = re.search(r"(\d{4}-\d{2}-\d{2})", result["meeting"])
     date = match.group(1) if match else None
     week = None
@@ -442,14 +440,12 @@ def write_ledger(path: Path, result: dict) -> None:
         new_rows.append({"meeting": result["meeting"], "date": date, "week": week, "kind": "race",
                          "race": race["race"], "label": race["label"], "bucket": race["bucket"],
                          "rules": [t["rule"] for t in race["triggers"]]})
-    rows = keep + new_rows
-    rows.sort(key=lambda r: (r.get("date") or "", r.get("meeting") or "", r.get("kind") != "summary", r.get("race") or 0))
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as handle:
-        for row in rows:
-            handle.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
-    os.replace(tmp, path)
+
+    def build(old_rows):
+        rows = [row for row in old_rows if row.get("meeting") != result["meeting"]] + new_rows
+        rows.sort(key=lambda r: (r.get("date") or "", r.get("meeting") or "", r.get("kind") != "summary", r.get("race") or 0))
+        return rows
+    ledger_io.rewrite_jsonl(Path(path), build)
 
 
 def ledger_path(platform: str) -> Path | None:
@@ -461,8 +457,8 @@ def run(platform: str, meeting_dir: Path, *, write: bool = False, append: bool =
         ledger: Path | None = None) -> dict:
     result = autopsy_meeting(platform, meeting_dir)
     if write and result.get("status") == "ok":
-        (Path(meeting_dir) / "Miss_Autopsy.json").write_text(
-            json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        ledger_io.atomic_write_text(Path(meeting_dir) / "Miss_Autopsy.json",
+                                    json.dumps(result, ensure_ascii=False, indent=2) + "\n")
         target = ledger or ledger_path(platform)
         if target:
             write_ledger(target, result)

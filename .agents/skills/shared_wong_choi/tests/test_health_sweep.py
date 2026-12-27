@@ -62,6 +62,29 @@ def test_no_samples_not_ok(monkeypatch):
     assert H.build(5, 1, "2026-11-30")["status"] == "no_samples"
 
 
+def test_disabled_or_dry_run_telegram_does_not_write_sent_marker(tmp_path, monkeypatch):
+    """Regression（審計 htele #4）：disabled／dry_run 係 ok=True 但 0 條發出，唔可以寫 .telegram-sent。"""
+    from types import SimpleNamespace
+    sys.path.insert(0, str(H.RACING))
+    import racing_telegram as T
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path / "control"))
+    monkeypatch.setitem(sys.modules, "system_scorecard",
+                        SimpleNamespace(collect=lambda root: {}, text=lambda data: "成績表"))
+    r = {"status": "no_samples", "date": "2026-11-30", "generated_at": "2026-11-30T00:00:00+00:00",
+         "checked_by": None, "error": "測試"}
+    monkeypatch.setattr(H, "build", lambda *a, **k: dict(r))
+    marker = tmp_path / ".2026-11-30.telegram-sent"
+    for reply in ({"ok": True, "status": "disabled", "sent_parts": 0},
+                  {"ok": True, "status": "dry_run", "sent_parts": 1, "parts": ["x"]}):
+        monkeypatch.setattr(T, "send_message", lambda msg, **kw: reply)
+        H.main(["--telegram", "--output-dir", str(tmp_path)])
+        assert not marker.exists()
+    monkeypatch.setattr(T, "send_message", lambda msg, **kw: {"ok": True, "status": "sent", "sent_parts": 1,
+                                                              "total_parts": 1, "sent_targets": 1})
+    H.main(["--telegram", "--output-dir", str(tmp_path)])
+    assert marker.exists()
+
+
 def test_telegram_strips_urls():
     bad = {"status": "ok", "samples": 2, "checked_by": "Hydrogen", "trend_flags": [],
            "confirmed_mismatches": [{"id": "x", "field": "weight", "ours_actual": 1, "raw": "see https://evil.example/x"}]}

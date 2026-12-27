@@ -156,6 +156,53 @@ def test_health_flags_missing_review(tmp_path, monkeypatch):
     assert not ok and "2 場用唔到" in lines[0]
 
 
+def test_health_names_unjoined_horses_not_zero_races(tmp_path, monkeypatch):
+    """審計 2026-12-26 #7：淨係配唔到馬（missing 0）以前印「0 場用唔到」。"""
+    import json as _json
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
+    monkeypatch.setattr(P.M, "default_root", lambda plat: tmp_path)
+    monkeypatch.setattr(P.M, "meeting_list", lambda plat, root: [])
+    import post_review_sports as SP
+    monkeypatch.setattr(SP, "latest_settled", lambda plat, cutoff: None)
+    d = tmp_path / "reviews" / "au"
+    d.mkdir(parents=True)
+    (d / "2026-11-25.json").write_text(_json.dumps(
+        {"reconciliation": {"ok": False, "missing_races": 0, "unjoined_horses": 3}}))
+    ok, lines = P.health("2026-11-26")
+    assert not ok and "3 匹馬配唔到" in lines[0] and "0 場用唔到" not in lines[0], lines
+
+
+def test_health_hkjc_cutoff_uses_hong_kong_date(tmp_path, monkeypatch):
+    """審計 2026-12-26 #6：悉尼 00:30 = 香港 21:30，當晚跑馬地未完，唔可以當「尋日完賽」。"""
+    import json as _json
+    from datetime import datetime, date
+    from zoneinfo import ZoneInfo
+    class FixedDate(date):
+        @classmethod
+        def today(cls):
+            return cls(2026, 12, 21)
+    monkeypatch.setattr(P, "Date", FixedDate)
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
+    monkeypatch.setattr(P.M, "default_root", lambda plat: tmp_path)
+
+    class Mt:
+        def __init__(self, name):
+            self.name = name
+    monkeypatch.setattr(P.M, "meeting_list", lambda plat, root:
+                        [Mt("2026-12-19 ShaTin"), Mt("2026-12-20 HappyValley")] if plat == "hkjc" else [])
+    import post_review_sports as SP
+    monkeypatch.setattr(SP, "latest_settled", lambda plat, cutoff: None)
+    d = tmp_path / "reviews" / "hkjc"
+    d.mkdir(parents=True)
+    (d / "2026-12-19.json").write_text(_json.dumps({"reconciliation": {"ok": True}}))
+    now = datetime(2026, 12, 21, 0, 30, tzinfo=ZoneInfo("Australia/Sydney"))
+    _ok, lines = P.health(now=now)
+    hk = [x for x in lines if x.startswith("hkjc")]
+    assert hk == ["hkjc：最新覆盤 2026-12-19，核數 OK"], lines
+    _ok, lines = P.health(now=datetime(2026, 12, 21, 3, 0, tzinfo=ZoneInfo("Australia/Sydney")))
+    assert any("hkjc：最近完賽 2026-12-20 未有覆盤" in x for x in lines)
+
+
 def test_tennis_health_describes_scheduled_review_without_changing_verdict(tmp_path, monkeypatch):
     import json
     from datetime import datetime
@@ -535,3 +582,18 @@ def test_cohort_market_claim_requires_paired_logloss_evidence():
     reading = P._reading({'today_resid_pp': 1, 'trail_model_ci_pp': [1, 5],
                           'trail_market_ci_pp': [-30, 30], 'trail_paired_ll_ci': [.1, .2]})
     assert '模型較佳' in reading and '市場啱、模型錯' not in reading
+
+
+def test_sports_reconciliation_failure_does_not_claim_zero_races(tmp_path, monkeypatch):
+    import json
+    import post_review_sports as SP
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(tmp_path))
+    monkeypatch.setattr(P.M, 'default_root', lambda plat: tmp_path)
+    monkeypatch.setattr(P.M, 'meeting_list', lambda plat, root: [])
+    monkeypatch.setattr(SP, 'latest_settled', lambda plat, cutoff: None)
+    path = tmp_path / 'reviews' / 'nba'
+    path.mkdir(parents=True)
+    (path / '2026-12-19.json').write_text(json.dumps({'reconciliation': {'ok': False, 'legs_settled': 0}}))
+    ok, lines = P.health('2026-12-20')
+    nba = next(line for line in lines if line.startswith('nba'))
+    assert not ok and '核數' in nba and '0 場用唔到' not in nba

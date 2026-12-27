@@ -297,7 +297,8 @@ def test_trackwork_budget_scales_with_meeting_size(tmp_path, race_count, expecte
 
 
 def test_formguide_retries_empty_then_succeeds(tmp_path, monkeypatch):
-    valid = '馬號: 1\n馬名: 測試\n' + '內容' * 60
+    # 表頭要係今場（審計 #1）：fresh 賽績檔同樣要過日期／場次／場地核對。
+    valid = '- 賽事日期 / 場次 / 跑道及場地狀況: 07/12/2026 / 第1場 / 沙田 草地\n馬號: 1\n馬名: 測試\n' + '內容' * 60
     responses = iter([_completed(valid), _completed(''), _completed('沒有賽績紀錄'), _completed(valid)])
     monkeypatch.setattr(batch.subprocess, 'run', lambda *a, **kw: next(responses))
     monkeypatch.setattr(batch.time, 'sleep', lambda seconds: None)
@@ -410,7 +411,7 @@ def test_later_formguide_timeout_keeps_previous_result(tmp_path, monkeypatch):
     'Error: Page.goto: net::ERR_CONNECTION_RESET at https://invalid.example/?token=no',
 ])
 def test_formguide_navigation_retries_within_original_budget(tmp_path, monkeypatch, reason):
-    valid = '馬號: 1\n馬名: 測試\n' + '內容' * 60
+    valid = '- 賽事日期 / 場次 / 跑道及場地狀況: 07/12/2026 / 第1場 / 沙田 草地\n馬號: 1\n馬名: 測試\n' + '內容' * 60
     failure = _completed('partial')
     failure.returncode = 1
     failure.stderr = ('Traceback (most recent call last):\n' + '  File "/private/test"\n' * 20

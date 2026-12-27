@@ -24,12 +24,12 @@ import json
 import math
 import argparse
 from datetime import datetime, timedelta
-from zoneinfo import ZoneInfo
 from pathlib import Path
 
 NBA_SKILL_DIR = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(NBA_SKILL_DIR))
-from nba_schedule import SYDNEY, TEAM_ALIASES, canonical_team_abbr, canonical_game_tag, event_sydney_date
+from nba_schedule import (SYDNEY, TEAM_ALIASES, canonical_team_abbr, canonical_game_tag, event_sydney_date,
+                          history_cutoff_day)  # K221：歷史截止日唯一定義喺 nba_schedule
 from nba_data_contract import NBA_STATISTICS_CONTRACT, TRACKING_UNAVAILABLE, stat_source
 import nba_opportunities
 import nba_team_context
@@ -165,15 +165,6 @@ def statistics_season_for_game(date_value, game_info=None):
     season = nba_season_for_date(date_value)
     context = classify_nba_season(date_value, game_info)
     return previous_nba_season(season) if context["season_phase"] == "PRESEASON" else season
-
-
-def history_cutoff_day(date_value):
-    """NBA game logs use US game dates. Exclude the entire event's US day."""
-    text = str(date_value)
-    parsed = datetime.fromisoformat(text.replace('Z', '+00:00'))
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=ZoneInfo('Australia/Sydney'))
-    return parsed.astimezone(ZoneInfo('America/New_York')).date()
 
 
 def history_date_to(date_value):

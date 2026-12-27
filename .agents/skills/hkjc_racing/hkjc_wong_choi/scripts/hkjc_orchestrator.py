@@ -380,7 +380,7 @@ def _freeze_stats(source: Path, destination: Path) -> None:
     if not source.is_dir():
         raise RuntimeError("missing HKJC statistics")
     copied = 0
-    for path in source.rglob("*.csv"):
+    for path in (p for p in source.rglob("*") if p.name == "stats_meta.json" or p.suffix == ".csv"):
         relative = path.relative_to(source)
         if relative.parts[0] == "Full":
             continue
@@ -389,7 +389,8 @@ def _freeze_stats(source: Path, destination: Path) -> None:
         target = destination / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(path, target)
-        copied += 1
+        if path.suffix == ".csv":
+            copied += 1
     if not copied:
         raise RuntimeError("no HKJC statistics to freeze")
     (destination / ".complete").touch()

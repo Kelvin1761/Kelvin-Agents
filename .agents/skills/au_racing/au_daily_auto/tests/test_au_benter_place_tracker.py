@@ -94,11 +94,11 @@ def test_sb_rejects_forged_chronology_and_start(tmp_path, monkeypatch, fault):
     assert got['rejected_evidence'] == 1 and got['verdict'] is None
 
 
-def test_warmup_no_pass_and_idempotent_alert(tmp_path, monkeypatch):
+def test_warmup_no_pass_and_idempotent_alert(tmp_path, monkeypatch, capsys):
     pred, res = fixture_rows(tmp_path, monkeypatch)
     write(tmp_path, pred, res)
     monkeypatch.setattr(tracker, '_forward_board', lambda: type('B', (), {
-        'row': staticmethod(lambda *a, **kw: kw), 'publish': staticmethod(lambda *a: None)})())
+        'row': staticmethod(lambda *a, **kw: kw), 'publish': staticmethod(lambda *a, **kw: None)})())
     test = next(t for t in tracker.FORWARD_TESTS if t.key == 'benter_place_sb_early_v2')
     pushed = []
     push = lambda text: (pushed.append(text), True)[1]
@@ -108,6 +108,7 @@ def test_warmup_no_pass_and_idempotent_alert(tmp_path, monkeypatch):
     again = tracker.check(work_dir=tmp_path, push=push, tests=(test,))[test.key]
     assert got['count'] == 60 and got['verdict'] == 'FAIL'
     assert again['verdict'] == 'FAIL' and len(pushed) == 1 and verdict.read_bytes() == before
+    assert "forward 總板寫唔到" not in capsys.readouterr().err
 
 
 @pytest.mark.parametrize('fault', ['k', 'params_same_day', 'fit_same_day'])
@@ -201,7 +202,7 @@ def test_probability_mismatch_is_settle_error(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize('remaining', [0, 1])
-def test_frozen_verdict_evidence_removed_alerts(tmp_path, monkeypatch, remaining):
+def test_frozen_verdict_evidence_removed_alerts(tmp_path, monkeypatch, remaining, capsys):
     import au_benter_stage2 as stage2
     pred, res = fixture_rows(tmp_path, monkeypatch, 2)
     for row in pred:
@@ -213,13 +214,14 @@ def test_frozen_verdict_evidence_removed_alerts(tmp_path, monkeypatch, remaining
     assert tracker._benter_place_progress(tmp_path, 2, 'sb_place_early')['verdict'] == 'PASS'
     write(tmp_path, pred[:remaining], res[:remaining])
     monkeypatch.setattr(tracker, '_forward_board', lambda: type('B', (), {
-        'row': staticmethod(lambda *a, **kw: kw), 'publish': staticmethod(lambda *a: None)})())
+        'row': staticmethod(lambda *a, **kw: kw), 'publish': staticmethod(lambda *a, **kw: None)})())
     test = next(t for t in tracker.FORWARD_TESTS if t.key == 'benter_place_sb_early_v2')
     pushed = []
     push = lambda msg: (pushed.append(msg), True)[1]
     got = tracker.check(work_dir=tmp_path, push=push, tests=(test,))[test.key]
     tracker.check(work_dir=tmp_path, push=push, tests=(test,))
     assert got['error'] == 'evidence_missing' and got['verdict'] is None and len(pushed) == 1
+    assert "forward 總板寫唔到" not in capsys.readouterr().err
 
 
 
@@ -235,6 +237,86 @@ def test_missing_or_mixed_code_version(tmp_path, monkeypatch):
     write(other, pred, res)
     assert tracker._benter_place_progress(other, 2, 'sb_place_early')['count'] == 1
 
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
+    '審計 2026-12-26 第 1 項（docs/plans/2026-12-26-audit-haubenter.md）：入位 arm 驗證失敗嘅行靜靜唔計，'
+    '剩低嘅行照凍結判決。改動會郁 forward 判決規則，要 Kelvin 批先改；改咗之後呢條會轉綠，strict 會提你拆 xfail。'))
+def test_audit1_place_invalid_row_does_not_silently_freeze(tmp_path, monkeypatch):
+    pred, res = fixture_rows(tmp_path, monkeypatch, 2)
+    pred[0]['params']['fit_until'] = pred[0]['day']   # 同日訓練：壞行
+    write(tmp_path, pred, res)
+    got = tracker._benter_place_progress(tmp_path, 1, 'sb_place_early')
+    # 現狀：count=1、done=True、error=""、rejected_evidence=0 —— 壞行冇留低任何痕跡
+    assert got['error'] and not got['done']
+
+
+def _win_fixture(tmp_path, monkeypatch, count):
+    import wongchoi_paths
+    monkeypatch.setattr(wongchoi_paths, 'AU_RACING', tmp_path)
+    evidence = tmp_path / 'evidence'
+    evidence.write_bytes(b'evidence')
+    digest = hashlib.sha256(b'evidence').hexdigest()
+    pred, res = [], []
+    for i in range(count):
+        day = datetime.date(2026, 12, 18) + datetime.timedelta(days=i)
+        snap = tmp_path / f'win-snapshot-{day}'
+        snap.mkdir()
+        (snap / 'manifest.json').write_bytes(b'evidence')
+        start = datetime.datetime.fromisoformat(f'{day}T14:00:00+11:00')
+        key = {'day': day.isoformat(), 'meeting': str(day), 'race': 1}
+        pi = {'a': .5, 'b': .5}
+        pred.append({**key, 'arm': 'bf_t10', 'f': dict(pi), 'pi': pi, 'p': dict(pi),
+                     'coefficients': {'alpha': 0, 'beta': 1, 'version': 'warmup'},
+                     'snapshot': str(snap), 'snapshot_sha256': {'manifest.json': digest},
+                     'snapshot_created_at': f'{day}T09:00:00+11:00',
+                     'source': {'snapshots_path': str(evidence), 'snapshots_bytes': 8, 'snapshots_sha256': digest,
+                                'catalogue_path': str(evidence), 'catalogue_bytes': 8, 'catalogue_sha256': digest,
+                                'start': start.isoformat(),
+                                'ts': (start - datetime.timedelta(minutes=10)).timestamp() * 1000}})
+        res.append({**key, 'status': 'matched', 'winner': 'a'})
+    return pred, res
+
+
+def test_audit4_win_fixture_freezes(tmp_path, monkeypatch):
+    """前提：WIN fixture 本身有效（唔係 xfail，確保下面嗰條紅係因為缺證據核對，唔係 fixture 壞）。"""
+    pred, res = _win_fixture(tmp_path, monkeypatch, 2)
+    write(tmp_path, pred, res)
+    got = tracker._benter_progress(tmp_path, 2, 'bf_t10')
+    assert got['count'] == 2 and got['done'] and not got['error'] and got['rejected_evidence'] == 0
+
+
+@pytest.mark.parametrize('change', ['removed', 'winner'])
+def test_audit4_win_frozen_verdict_detects_removed_evidence(tmp_path, monkeypatch, change):
+    pred, res = _win_fixture(tmp_path, monkeypatch, 2)
+    write(tmp_path, pred, res)
+    assert tracker._benter_progress(tmp_path, 2, 'bf_t10')['done']
+    assert tracker._benter_progress(tmp_path, 2, 'bf_t10')['done']
+    if change == 'removed':
+        write(tmp_path, pred[:1], res[:1])
+    else:
+        res[0]['winner'] = 'b'
+        write(tmp_path, pred, res)
+    got = tracker._benter_progress(tmp_path, 2, 'bf_t10')
+    assert got['error'] == 'evidence_missing' and got['verdict'] is None
+
+
+def test_win_missing_evidence_does_not_send_ready_after_failed_notification(tmp_path, monkeypatch):
+    from dataclasses import replace
+    test = replace(next(t for t in tracker.FORWARD_TESTS if t.kind == 'benter_stage2'), minimum=2)
+    pred, res = _win_fixture(tmp_path, monkeypatch, 2)
+    write(tmp_path, pred, res)
+    assert tracker.check(work_dir=tmp_path, push=lambda text: False, tests=(test,))[test.key]['ready']
+    res[0]['winner'] = 'b'
+    write(tmp_path, pred, res)
+    pushed = []
+    got = tracker.check(work_dir=tmp_path, push=lambda text: (pushed.append(text) or True), tests=(test,))[test.key]
+    assert got['error'] == 'evidence_missing' and not got['ready'] and not got['done']
+    assert len(pushed) == 1 and '證據缺失' in pushed[0]
+    res[0]['winner'] = 'a'
+    write(tmp_path, pred, res)
+    got = tracker.check(work_dir=tmp_path, push=lambda text: (pushed.append(text) or True), tests=(test,))[test.key]
+    assert got['ready'] and got['done'] and len(pushed) == 2 and '測試夠數' in pushed[-1]
+
+
 @pytest.mark.parametrize('fault', ['file', 'captured_at', 'price', 'snapshot_hash'])
 def test_sb_v2_rechecks_original_quote(tmp_path, monkeypatch, fault):
     pred, res = fixture_rows(tmp_path, monkeypatch, 1)
@@ -249,3 +331,61 @@ def test_sb_v2_rechecks_original_quote(tmp_path, monkeypatch, fault):
     write(tmp_path, pred, res)
     got = tracker._benter_place_progress(tmp_path, 1, 'sb_place_early')
     assert got['error'] == 'settle_error' and got['count'] == 0 and not got['done']
+
+@pytest.mark.parametrize('kind', ['win', 'place'])
+def test_concurrent_verdict_creation_is_not_missing_evidence(tmp_path, monkeypatch, kind):
+    if kind == 'win':
+        pred, res = _win_fixture(tmp_path, monkeypatch, 2)
+        run = lambda: tracker._benter_progress(tmp_path, 2, 'bf_t10')
+    else:
+        pred, res = fixture_rows(tmp_path, monkeypatch, 2)
+        run = lambda: tracker._benter_place_progress(tmp_path, 2, 'sb_place_early')
+    write(tmp_path, pred, res)
+    expected = run()
+    assert expected['done'] and not expected['error']
+    verdict = next(tmp_path.glob('*-verdict.json'))
+    saved = verdict.read_bytes()
+    verdict.unlink()
+    original = Path.open
+
+    def concurrent(path, mode='r', *args, **kwargs):
+        if mode == 'x' and path == verdict:
+            path.write_bytes(saved)
+            raise FileExistsError(path)
+        return original(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'open', concurrent)
+    got = run()
+    assert got['error'] == 'verdict_conflict' and not got['done']
+    monkeypatch.setattr(Path, 'open', original)
+    again = run()
+    assert again['done'] and not again['error'] and again['verdict'] == expected['verdict']
+
+
+def test_win_frozen_evidence_allows_late_race_but_detects_loss(tmp_path, monkeypatch):
+    pred, res = _win_fixture(tmp_path, monkeypatch, 1)
+    write(tmp_path, pred, res)
+    first = tracker._benter_progress(tmp_path, 1, 'bf_t10')
+    verdict = tmp_path / 'au-benter-stage2-bf_t10-verdict.json'
+    frozen = verdict.read_bytes()
+    pred.append({**pred[0], 'race': 2})
+    res.append({**res[0], 'race': 2})
+    write(tmp_path, pred, res)
+    for _ in range(2):
+        got = tracker._benter_progress(tmp_path, 1, 'bf_t10')
+        assert got['done'] and got['verdict'] == first['verdict'] and not got['error']
+        assert verdict.read_bytes() == frozen
+    write(tmp_path, pred[1:], res[1:])
+    assert tracker._benter_progress(tmp_path, 1, 'bf_t10')['error'] == 'evidence_missing'
+
+
+def test_win_frozen_evidence_rejects_empty_hash_list(tmp_path, monkeypatch):
+    pred, res = _win_fixture(tmp_path, monkeypatch, 1)
+    write(tmp_path, pred, res)
+    assert tracker._benter_progress(tmp_path, 1, 'bf_t10')['done']
+    verdict = tmp_path / 'au-benter-stage2-bf_t10-verdict.json'
+    data = json.loads(verdict.read_text())
+    data['evidence'][pred[0]['day']] = []
+    verdict.write_text(json.dumps(data))
+    write(tmp_path, [], [])
+    assert tracker._benter_progress(tmp_path, 1, 'bf_t10')['error'] == 'evidence_missing'

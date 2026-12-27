@@ -1355,7 +1355,9 @@ def _run_orchestrator_refresh(
     waiting: set[str] = set()
     for command in commands:
         tag = command[-1] if "--game" in command else "all"
-        started = datetime.now()
+        # K221：明確悉尼鐘，唔跟主機時區。同一 tzinfo 相減係牆鐘差，同舊 naive 寫法喺悉尼主機一樣
+        # （包括夏令時嗰個鐘都一樣差 3600s；只影響下面慢警告，見 docs/plans/2026-12-26-k221-nbatime.md）。
+        started = now_sydney()
         try:
             result = _run(command)
         except subprocess.TimeoutExpired as exc:
@@ -1366,7 +1368,7 @@ def _run_orchestrator_refresh(
                      games_with_reports=done)
             raise TemporaryFailure(
                 f"orchestrator_timeout:{tag}:{len(done)}_reports_cached") from exc
-        elapsed = (datetime.now() - started).total_seconds()
+        elapsed = (now_sydney() - started).total_seconds()
         if elapsed > ORCHESTRATOR_BUDGET_WARN * RUN_TIMEOUT:
             # 預警：用咗超過一半預算，下一個大 slate 就會逾時。
             log.step("orchestrator_slow", "warning", game=tag, elapsed_seconds=round(elapsed),
@@ -2210,7 +2212,13 @@ def _record_settlement_evidence(archive: Path, target_date: str, log: RunLog) ->
 def _roi_board_text(log: RunLog) -> str | None:
     try:
         import wongchoi_roi
-        return wongchoi_roi.render(updated="nba", today=date.today().isoformat())
+        # K221：用明確悉尼日期，唔再跟主機時區。主機時區唔係悉尼（日期唔同）就出聲。
+        today = now_sydney().date()
+        host_today = datetime.now(timezone.utc).astimezone().date()
+        if host_today != today:
+            log.step("telegram_roi_board", "host_timezone_mismatch",
+                     host_date=host_today.isoformat(), sydney_date=today.isoformat())
+        return wongchoi_roi.render(updated="nba", today=today.isoformat())
     except Exception as exc:  # noqa: BLE001 — a reporting add-on must not fail postgame
         log.step("telegram_roi_board", "failed", error=f"{type(exc).__name__}: {exc}")
         return None

@@ -9,6 +9,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import racing_telegram as rt  # noqa: E402
 
 
+def test_delivered_only_for_real_send(monkeypatch):
+    monkeypatch.setenv("WC_TELEGRAM_DISABLE", "1")
+    assert rt.send_message("x")["ok"] is True and not rt.delivered(rt.send_message("x"))
+    assert not rt.delivered(rt.send_message("x", dry_run=True))
+    assert not rt.delivered({"ok": False, "status": "request_failed"})
+    assert not rt.delivered(None) and not rt.delivered({"ok": 1, "status": "sent"})
+    assert rt.delivered({"ok": True, "status": "sent", "sent_parts": 1})
+
+
 class _Resp:
     def __init__(self, body):
         self._b = json.dumps(body).encode()

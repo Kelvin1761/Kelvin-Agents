@@ -874,6 +874,9 @@ def _align_runner_headers(logic_path, race_context, horses):
         _load_header_anchor_map(logic_path, race_context),
     )
 
+    for horse in horses.values():
+        if isinstance(horse, dict) and isinstance(horse.get("_data"), dict):
+            horse["_data"].pop("racecard_carried_weight", None)
     racecard_path = _racecard_path_for_logic(logic_path, race_context.get("race_number"))
     if racecard_path and racecard_path.exists():
         rc_text = racecard_path.read_text(encoding="utf-8")
@@ -931,6 +934,9 @@ def _align_runner_headers(logic_path, race_context, horses):
                 horse_obj.setdefault("_data", {})["declared_weight"] = (
                     int(info["weight"]) + int(info.get("jockey_claim") or 0)
                 )
+                # 今仗實際負磅（已扣見習減磅）：段速 L400 負磅換算用呢個，唔用賽績檔頂部
+                # 嗰個（換騎後賽績檔仍係舊騎師負磅，審計 #5）。
+                horse_obj["_data"]["racecard_carried_weight"] = int(info["weight"])
             if info.get("rating") is not None:
                 data = horse_obj.setdefault("_data", {})
                 data["current_rating"] = info["rating"]

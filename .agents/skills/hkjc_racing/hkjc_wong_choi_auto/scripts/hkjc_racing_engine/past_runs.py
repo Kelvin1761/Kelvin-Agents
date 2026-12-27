@@ -3,7 +3,8 @@
 Logic 只有近仗字串（L400、名次、輸頭馬），冇逐仗負磅同分段時間；賽績檔（`*Race N 賽績.md`）有。
 呢個 module 喺評分前由 orchestrator 叫一次（`attach`），將以下寫入每匹馬 `_data`：
 
-* ``formguide_today_weight``：今仗實際負磅（賽績檔頂部 `負磅:`，已扣見習減磅）
+* ``formguide_today_weight``：今仗實際負磅（已扣見習減磅）。有排位表就用排位表解析後嘅
+  ``racecard_carried_weight``，冇先用賽績檔頂部 `負磅:`（2026-12-26 審計 #5；key 名照舊，下游唔使改）
 * ``l400_last_run``：上仗 {date, distance, weight, l400}
   —— 段速分「L400 絕對值」按負磅換算用（EXP-20261112-05／-13，入分）
 * ``std_pace``：近 6 仗對馬會標準分段嘅偏差（EXP-20261112-09 定義，**只顯示，唔入分**；forward shadow 見 EXP-20261112-13）
@@ -38,13 +39,62 @@ _CLASS_CODES = {"第一班": "C1", "第二班": "C2", "第三班": "C3", "第四
 _RECENT_CLASS = re.compile(r"第\d仗\((\d{2}/\d{2}/\d{4})\s+([^)]*?)\)")
 
 
+_FG_HEADER = re.compile(
+    r"賽事日期[^:\n]*:\s*(\d{2}/\d{2}/\d{4}|\d{4}-\d{2}-\d{2})\s*/\s*第\s*(\d+)\s*場\s*/\s*([^\n]*)")
+# 身份核對唔過嘅馬，呢幾個由賽績檔寫入嘅欄位要清走（唔可以留住舊 Logic 帶返嚟嘅值）。
+PAST_RUN_KEYS = ("formguide_today_weight", "l400_last_run", "std_pace", "sectional_ft")
+
+
+def venue_code(text) -> str | None:
+    t = re.sub(r"\s+", "", str(text or "")).lower()
+    if "跑馬地" in t or "happyvalley" in t or t == "hv":
+        return "HV"
+    if "沙田" in t or "shatin" in t or t == "st":
+        return "ST"
+    return None
+
+
+def formguide_header(text: str) -> dict | None:
+    """賽績檔表頭 {date, race_number, venue}；冇表頭返 None。"""
+    m = _FG_HEADER.search(str(text or "").split("#### 全場馬匹分析")[0])
+    if not m:
+        return None
+    raw = m.group(1)
+    try:
+        day = datetime.strptime(raw, "%d/%m/%Y" if "/" in raw else "%Y-%m-%d").date()
+    except ValueError:
+        return None
+    first = (m.group(3).split() or [""])[0]
+    return {"date": day, "race_number": int(m.group(2)), "venue": venue_code(first)}
+
+
+def identity_error(header: dict | None, race_context: dict, race_date: date) -> str | None:
+    """賽績檔係咪今場：日期一定要對；場次、場地喺 race_context 有先對（審計 #1：10-19 沙田收咗 10-21 跑馬地賽績）。"""
+    if header is None:
+        return "賽績檔冇賽事日期／場次表頭"
+    if header["date"] != race_date:
+        return f"賽績檔日期 {header['date'].isoformat()} 唔係賽日 {race_date.isoformat()}"
+    want_no = str(race_context.get("race_number") or "").strip()
+    if want_no.isdigit() and header["race_number"] != int(want_no):
+        return f"賽績檔係第{header['race_number']}場，唔係第{want_no}場"
+    want_venue = venue_code(race_context.get("venue"))
+    if want_venue and header["venue"] != want_venue:
+        return f"賽績檔場地 {header['venue']} 唔係 {want_venue}"
+    return None
+
+
+def _norm_name(value) -> str:
+    return re.sub(r"\s*\(退出\)\s*$", "", str(value or "")).strip()
+
+
 def parse_formguide(text: str) -> dict[int, dict]:
-    """{馬號: {"today_weight": int|None, "runs": [run, ...]}}，run 由新到舊（照檔案次序）。"""
+    """{馬號: {"name": str, "today_weight": int|None, "runs": [run, ...]}}，run 由新到舊（照檔案次序）。"""
     out: dict[int, dict] = {}
     for block in re.split(r"\n(?=馬號:\s*\d+)", str(text or "")):
         m = re.match(r"\s*馬號:\s*(\d+)", block)
         if not m:
             continue
+        name = re.search(r"^馬名:[ \t]*(.+?)[ \t]*$", block, re.M)
         today = re.search(r"^負磅:\s*(\d+)", block, re.M)
         runs, cur = [], None
         for line in block.splitlines():
@@ -73,7 +123,8 @@ def parse_formguide(text: str) -> dict[int, dict]:
             if not cur["splits"] and "分段時間:" in line:
                 s = _RUN_SPLITS.search(line)
                 cur["splits"] = [float(x) for x in re.findall(r"\d+\.\d+", s.group(1))] if s else []
-        out[int(m.group(1))] = {"today_weight": int(today.group(1)) if today else None, "runs": runs}
+        out[int(m.group(1))] = {"name": name.group(1) if name else "",
+                                "today_weight": int(today.group(1)) if today else None, "runs": runs}
     return out
 
 
@@ -131,8 +182,28 @@ def std_pace(runs: list[dict], today_weight: int | None, today_class: str | None
 
 
 def attach(formguide_text: str, horses: dict, race_context: dict, race_date: date | None) -> int:
-    """寫入 `_data`：formguide_today_weight、l400_last_run、std_pace。返回處理咗幾多匹。"""
+    """寫入 `_data`：formguide_today_weight、l400_last_run、std_pace、sectional_ft。返回處理咗幾多匹。
+
+    段速入口自己守身份（審計 #1）：賽績檔表頭日期／場次／場地要係今場，每匹馬名要同（排位表對齊後嘅）
+    `horse_name` 一樣，先寫；對唔上就清走嗰幾個欄位、記低原因，唔再淨係按馬號配對。
+    今仗負磅用排位表解析後嘅實際負磅（`_data.racecard_carried_weight`，已扣見習減磅）；
+    冇排位表先用賽績檔頂部負磅（審計 #5：換騎後賽績檔仍係舊騎師負磅）。
+    """
+    for horse in horses.values():
+        if isinstance(horse, dict) and isinstance(horse.get("_data"), dict):
+            for key in PAST_RUN_KEYS:
+                horse["_data"].pop(key, None)
+    race_context.pop("past_runs_rejected", None)
+    race_context.pop("past_runs_name_mismatch", None)
     if race_date is None:
+        return 0
+    problem = identity_error(formguide_header(formguide_text), race_context, race_date)
+    if problem:
+        for horse in horses.values():
+            if isinstance(horse, dict) and isinstance(horse.get("_data"), dict):
+                for key in PAST_RUN_KEYS:
+                    horse["_data"].pop(key, None)
+        race_context["past_runs_rejected"] = problem
         return 0
     parsed = parse_formguide(formguide_text)
     today_class = class_code(race_context.get("race_class"))
@@ -144,28 +215,43 @@ def attach(formguide_text: str, horses: dict, race_context: dict, race_date: dat
         if not entry:
             continue
         data = horse.setdefault("_data", {})
-        runs = [r for r in entry["runs"] if r["date"] < race_date and is_actual_start(r)]
-        runs.sort(key=lambda r: r["date"], reverse=True)
-        if entry["today_weight"] is not None:
-            data["formguide_today_weight"] = entry["today_weight"]
-        if runs and runs[0]["weight"] is not None and runs[0]["splits"]:
-            last = runs[0]
-            data["l400_last_run"] = {"date": last["date"].isoformat(), "distance": last["distance"],
-                                     "weight": last["weight"], "l400": last["splits"][-1]}
-        run_classes = {}
-        for d, cls in _RECENT_CLASS.findall(str(data.get("recent_6_detail") or "")):
-            try:
-                run_classes[datetime.strptime(d, "%d/%m/%Y").date()] = class_code(cls)
-            except ValueError:
-                continue
-        pace = std_pace(runs, entry["today_weight"], today_class, run_classes)
-        if pace:
-            data["std_pace"] = pace
-        ft = _sectional_ft(runs, race_date, today_class, run_classes)
-        if ft:
-            data["sectional_ft"] = ft
+        want = _norm_name(horse.get("horse_name"))
+        if not want or _norm_name(entry.get("name")) != want:
+            for key in PAST_RUN_KEYS:
+                data.pop(key, None)
+            race_context.setdefault("past_runs_name_mismatch", []).append(
+                {"horse_number": str(num), "horse_name": horse.get("horse_name") or "",
+                 "formguide_name": entry.get("name") or ""})
+            continue
+        carried = data.get("racecard_carried_weight")
+        today_weight = int(carried) if carried not in (None, "") else entry["today_weight"]
+        attach_entry(data, entry, race_date, today_class, today_weight)
         count += 1
     return count
+
+
+def attach_entry(data: dict, entry: dict, race_date: date, today_class: str | None, today_weight: int | None) -> None:
+    """一匹馬：由已核對身份嘅賽績 entry 寫入 `_data`（量度腳本亦用，同 live 同一段）。"""
+    runs = [r for r in entry["runs"] if r["date"] < race_date and is_actual_start(r)]
+    runs.sort(key=lambda r: r["date"], reverse=True)
+    if today_weight is not None:
+        data["formguide_today_weight"] = today_weight
+    if runs and runs[0]["weight"] is not None and runs[0]["splits"]:
+        last = runs[0]
+        data["l400_last_run"] = {"date": last["date"].isoformat(), "distance": last["distance"],
+                                 "weight": last["weight"], "l400": last["splits"][-1]}
+    run_classes = {}
+    for d, cls in _RECENT_CLASS.findall(str(data.get("recent_6_detail") or "")):
+        try:
+            run_classes[datetime.strptime(d, "%d/%m/%Y").date()] = class_code(cls)
+        except ValueError:
+            continue
+    pace = std_pace(runs, today_weight, today_class, run_classes)
+    if pace:
+        data["std_pace"] = pace
+    ft = _sectional_ft(runs, race_date, today_class, run_classes)
+    if ft:
+        data["sectional_ft"] = ft
 
 
 def _sectional_ft(runs: list[dict], race_date: date, today_class: str | None, run_classes: dict) -> dict | None:
