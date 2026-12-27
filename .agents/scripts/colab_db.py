@@ -100,6 +100,13 @@ def _update(control, path, rebuild=False):
         row['source_missing'] = True
         row['output_exists'] = output_exists(row.get('outputs'))
     queue = control / 'colab_queue'
+    judge_refs = {}
+    for state_path in sorted((queue / 'judges').glob('*/state.json')):
+        state = read(state_path)
+        args = state.get('args') if isinstance(state, dict) else None
+        if not state_path.parent.name.startswith('.') and isinstance(args, list) and all(isinstance(a, str) for a in args):
+            for ref in re.findall(r'\{result:([^{}]+)\}', ' '.join(args)):
+                judge_refs.setdefault(ref, state_path)
     next_data = read(control / 'learning/colab_next_steps.json') or {}
     items = next_data.get('items', []) if isinstance(next_data, dict) else []
     if not isinstance(items, list): items = []
@@ -135,6 +142,7 @@ def _update(control, path, rebuild=False):
             old = previous.get(ident, {})
             try:
                 judge_path = queue / 'judges' / ident / 'state.json'
+                if not judge_path.exists(): judge_path = judge_refs.get(ident, judge_path)
                 judge = read(judge_path) if judge_path.exists() else old.get('judge', {})
                 if not isinstance(judge, dict): judge = old.get('judge') or {}
                 text_path = judge_path.parent / 'output.txt'
@@ -148,7 +156,7 @@ def _update(control, path, rebuild=False):
                 status = judge.get('status')
                 dim = dims.get(ident) or old.get('dimension')
                 if job.get('superseded_by') or status == 'superseded': follow = '已被取代'
-                elif (state == 'failed' or job.get('cancelled') or job.get('status') == 'cancelled') and status == 'waiting': follow = '掛住'
+                elif status == 'waiting' and (state == 'failed' or job.get('cancelled') or job.get('status') == 'cancelled' or any((queue / 'failed' / f'{ref}.json').exists() for ref in [judge_path.parent.name, *re.findall(r'\{result:([^{}]+)\}', ' '.join(a for a in (judge.get('args') or []) if isinstance(a, str)))])): follow = '掛住'
                 elif status == 'judged': follow = '已判'
                 elif dim and dim.get('status') == 'failed': follow = '判唔到'
                 elif state == 'failed' or job.get('cancelled') or job.get('status') == 'cancelled': follow = '失敗未處理'
