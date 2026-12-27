@@ -67,6 +67,7 @@ from wongchoi_paths import (  # noqa: E402
     AU_RACING,
     AU_RACING_MIRROR,
     atomic_write_text,
+    collapse_postponed_sb_meetings,
     sb_archive_meeting_ids_cache_path,
     sb_archive_meeting_ids_read_path,
 )
@@ -1199,28 +1200,31 @@ def load_mapping() -> dict:
     return {}
 
 
-def save_mapping(mapping: dict) -> None:
+def save_mapping(mapping: dict) -> dict:
     """用 temp + rename 原子寫去資料根 runtime cache（唔再寫 repo 檔）。呢個檔係 `sb_results.py` 攞賽果嘅唯一索引，寫崩就冇覆盤。
 
     ⚠️ 保持原本嘅**單行 compact** 格式，方便檢查同對比。
     """
     existing = load_mapping()
-    existing.update(mapping)
+    merged = collapse_postponed_sb_meetings({**existing, **mapping})
+    if merged == existing:
+        return merged
+    existing = merged
     payload = json.dumps(existing, ensure_ascii=False, separators=(",", ":"))
     atomic_write_text(mapping_write_path(), payload, encoding="utf-8")
+    return merged
 
 
 def ensure_mapping(runlog: RunLog, key: str, day: str, slug: str,
-                   meeting_id: str, races: list[str]) -> None:
+                   meeting_id: str, races: list[str]) -> bool:
     """把場次寫入對應表。同名覆寫 = idempotent，唔會出重複 entry。"""
     mapping = load_mapping()
     entry = {"date": day, "slug": slug, "meetingId": str(meeting_id),
              "races": list(races)}
-    if mapping.get(key) == entry:
-        return
     mapping[key] = entry
-    save_mapping(mapping)
-    runlog.step("mapping-update", "ok", meeting=key, races=len(races))
+    retained = key in save_mapping(mapping)
+    runlog.step("mapping-update", "ok" if retained else "removed", meeting=key, races=len(races))
+    return retained
 
 
 def mapping_key_for(folder: Path) -> str | None:
@@ -1271,7 +1275,7 @@ def refresh_result_pages(runlog: RunLog, key: str) -> dict:
 def build_results_file(runlog: RunLog, folder: Path, key: str) -> dict:
     """跑 `sb_results.py`。⚠️ 一定要傳 `--meeting-dir`，唔傳會寫落 CWD。"""
     rc, out = run_cmd([sys.executable, SB_RESULTS, "--meeting", key,
-                       "--meeting-dir", str(folder)], timeout=1800)
+                       "--meeting-dir", str(folder), "--date", folder.name[:10]], timeout=1800)
     dest = folder / "Race_Results_Reflector.md"
     if rc != 0 or not dest.exists():
         return {"ok": False, "detail": error_excerpt(out, rc),
@@ -1656,17 +1660,32 @@ def review_one_meeting(runlog: RunLog, folder: Path, *,
         try:
             index = fetch_date_index(runlog, day)
         except TemporaryFailure as exc:
-            runlog.meeting(folder.name, "pending_results",
-                           reason=f"對應表冇 ID，索引頁又攞唔到：{exc}")
-            return {}
+            index = {}
+            reason = f"對應表冇 ID，索引頁又攞唔到：{exc}"
+        else:
+            reason = "索引頁搵唔到對應馬場"
         slug = index_slug_for(index, folder.name)
         if slug:
             key = folder.name
             ensure_mapping(runlog, key, day, slug, index[slug]["meetingId"],
                            index[slug]["races"])
+            mapping = load_mapping()
+            if key not in mapping:
+                entry = {"date": day, "slug": slug, "meetingId": str(index[slug]["meetingId"]), "races": list(index[slug]["races"])}
+                matches = [(candidate, meta) for candidate, meta in mapping.items()
+                           if str(meta.get("meetingId")) == entry["meetingId"]]
+                if len(matches) == 1 and key not in collapse_postponed_sb_meetings(
+                        {key: entry, matches[0][0]: matches[0][1]}, quiet=True):
+                    key = matches[0][0]
         if not key:
-            runlog.meeting(folder.name, "pending_results",
-                           reason="索引頁搵唔到對應馬場")
+            overdue = results_overdue(folder, today or local_today())
+            if overdue is not None and not (folder / f"{folder.name}_Reflector_Report.md").exists() and not (folder / "Race_Results_Reflector.md").exists():
+                runlog.meeting(folder.name, "archived_unresolved", days_overdue=overdue, expected_races=len(expected))
+                if no_archive:
+                    return {"races": expected}
+                write_non_result_settlement(folder, settlement_state=SettlementState.UNVERIFIED, reason="results_overdue_no_results", expected_races=expected, races_with_results=[])
+                return archive_meeting(runlog, folder, expected)
+            runlog.meeting(folder.name, "pending_results", reason=reason)
             return {}
 
     report = folder / f"{folder.name}_Reflector_Report.md"
@@ -4332,10 +4351,10 @@ def live_race_state(runlog: RunLog, folder: Path) -> tuple[dict[int, dict], str]
         slug = index_slug_for(index, folder.name)
         if slug:
             meta_i = index[slug]
-            ensure_mapping(runlog, folder.name, day, slug,
-                           meta_i["meetingId"], meta_i["races"])
+            retained = ensure_mapping(runlog, folder.name, day, slug,
+                                      meta_i["meetingId"], meta_i["races"])
             key = folder.name
-            runlog.step("mapping-rederived", "ok", meeting=folder.name,
+            runlog.step("mapping-rederived", "ok" if retained else "removed", meeting=folder.name,
                         slug=slug)
         else:
             raise TemporaryFailure(
@@ -4347,7 +4366,9 @@ def live_race_state(runlog: RunLog, folder: Path) -> tuple[dict[int, dict], str]
             "個站今次 run 已經拒絕，唔再敲門攞最新頁面",
             "本機網絡今輪未恢復，冷卻後再攞最新頁面",
         ))
-    meta = load_mapping()[key]
+    meta = load_mapping().get(key)
+    if meta is None:
+        raise TemporaryFailure(f"對應表已移除舊場次：{key}")
     state: dict[int, dict] = {}
     going_seen = ""
     for race_id in meta["races"]:

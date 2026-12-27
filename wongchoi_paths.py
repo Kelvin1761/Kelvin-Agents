@@ -52,6 +52,7 @@ Usage from any script:
 from __future__ import annotations
 
 import json
+from datetime import date
 import os
 import stat as stat_module
 import sys
@@ -320,6 +321,28 @@ def sb_archive_meeting_ids_cache_path() -> Path:
     return runtime_cache_path("sb_archive_meeting_ids.json")
 
 
+def collapse_postponed_sb_meetings(mapping: dict, *, quiet: bool = False) -> dict:
+    """只合併日期相近、同一 meeting 同完整 race 清單嘅改期。"""
+    result = dict(mapping)
+    groups = {}
+    for key, value in mapping.items():
+        if not isinstance(value, dict) or not value.get("meetingId") or not value.get("races"):
+            continue
+        try:
+            day = date.fromisoformat(value["date"])
+            identity = (str(value["meetingId"]), tuple(value["races"]))
+            groups.setdefault(identity, []).append((day, key))
+        except (KeyError, TypeError, ValueError):
+            continue
+    for entries in groups.values():
+        for (old_day, old), (new_day, new) in zip(sorted(entries), sorted(entries)[1:]):
+            if 0 < (new_day - old_day).days <= 14 and old in result:
+                del result[old]
+                if not quiet:
+                    print(f"Sportsbet 場次改期：{old} → {new}")
+    return result
+
+
 def sb_archive_meeting_ids_read_path(seed_path: Path | None = None) -> Path:
     """Validate the cache and repair incomplete entries against the repository seed."""
     seed = Path(seed_path or SB_ARCHIVE_MEETING_IDS_SEED)
@@ -330,7 +353,8 @@ def sb_archive_meeting_ids_read_path(seed_path: Path | None = None) -> Path:
     try:
         data = json.loads(cache.read_text(encoding="utf-8"))
         valid = isinstance(data, dict) and all(_valid_sb_entry(k, v) for k, v in data.items())
-        if valid and len(data) >= len(base) and base.keys() <= data.keys():
+        expected = collapse_postponed_sb_meetings({**base, **data}, quiet=True) if valid else {}
+        if valid and expected.keys() <= data.keys():
             return cache
         partial = {k: v for k, v in data.items() if _valid_sb_entry(k, v)} if isinstance(data, dict) else {}
     except (OSError, UnicodeError) as exc:
@@ -340,6 +364,7 @@ def sb_archive_meeting_ids_read_path(seed_path: Path | None = None) -> Path:
         partial = {}
     print(f"⚠️ Sportsbet mapping cache 不完整或損毀：{cache}；合併 repo seed")
     base.update(partial)
+    base = collapse_postponed_sb_meetings(base)
     try:
         atomic_write_text(cache, json.dumps(base, ensure_ascii=False, separators=(",", ":")))
         return cache

@@ -132,6 +132,7 @@ def resolve_dest_dir(key, meeting_dir_arg):
 def main():
     ap = argparse.ArgumentParser(description="由 cache 生成覆盤賽果檔")
     ap.add_argument("--meeting", help="對應表嘅 key，例如「2026-08-01 Flemington Race 1-9」")
+    ap.add_argument("--date", help="賽果日期（覆盤改期前場次）")
     ap.add_argument("--meeting-dir", help="寫落邊個目錄（預設用 --meeting 推）")
     ap.add_argument(
         "--top",
@@ -151,6 +152,8 @@ def main():
         print("❌ 要 --meeting 或 --meeting-dir")
         return 1
 
+    if args.date and key in ids:
+        ids[key] = {**ids[key], "date": args.date}
     races, warn = collect(key, ids)
     if races is None:
         print(f"❌ {warn}")
