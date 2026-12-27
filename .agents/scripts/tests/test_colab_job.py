@@ -1117,3 +1117,16 @@ def test_research_error_marker_survives_result_file_failure(tmp_path):
     wrapper.write_text('import runpy\n' + job.done_wrapper(str(script), 'abc', str(tmp_path / 'missing' / 'result.json')))
     proc = subprocess.run([sys.executable, str(wrapper)], capture_output=True, text=True)
     assert 'WC_DONE abc 1' in proc.stdout
+
+
+def test_preflight_failure_records_stage_and_error(tmp_path, monkeypatch):
+    """I248：開機前失敗都要留低原因，隊列先寫得入 latest.json。"""
+    script = tmp_path / 'study.py'
+    script.write_text('print(1)')
+    def no_space(*a, **kw):
+        raise OSError('disk full')
+    monkeypatch.setattr(job, 'copy_and_hash', no_space)
+    a = args(script)
+    assert job.run_job(a) == 2
+    assert a.result_record['error_stage'] == 'preflight'
+    assert 'OSError' in a.result_record['error'] and 'disk full' in a.result_record['error']
