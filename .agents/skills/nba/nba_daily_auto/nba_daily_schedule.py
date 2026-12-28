@@ -1661,7 +1661,8 @@ def _send_featured_card(target_date: str, snapshot: Path, log: Any) -> None:
                      unreadable=sorted(unreadable), picks=len(picks))
             return
         version = latest[0] if latest[1] == digest else latest[0] + 1
-        message = featured_card.card(target_date, picks)
+        from nba_engine import new_base
+        message = featured_card.card(target_date, picks, trial=new_base.enabled())
         if latest[1] and latest[1] != digest:
             message = "🔄 更新｜" + message
         result = notify_once(f"{prefix}{version}:{digest}", message, audience="content")
@@ -1809,7 +1810,7 @@ def _check_featured_availability(
                                             filename="Featured_Availability_Legacy.json")
         except Exception as exc:  # noqa: BLE001 — shadow must not block the live notice
             log.step("featured_availability_legacy", "failed", error=f"{type(exc).__name__}: {exc}")
-        tracking = export_tracking(PROJECT_ROOT, cards_only=True, target_date=target_date)
+        tracking = export_tracking(PROJECT_ROOT, cards_only=True, official_featured=True, target_date=target_date)
         _require_featured_availability(tracking)
         rows = [r for r in tracking.get("featured_records") or []
                 if r.get("day") == target_date and r.get("state") == "pending" and r.get("legs")]
@@ -1831,7 +1832,7 @@ def _check_featured_availability(
 def _featured_postgame_text(target_date: str, log: Any) -> str | None:
     try:
         from services.nba_tracking import export_tracking
-        tracking = export_tracking(PROJECT_ROOT, cards_only=True, target_date=target_date)
+        tracking = export_tracking(PROJECT_ROOT, cards_only=True, official_featured=True, target_date=target_date)
         _require_featured_availability(tracking)
     except Exception as exc:  # noqa: BLE001 — keep tracking failures distinct from verified zero picks
         log.step("featured_postgame", "failed", reason="tracking_read_failed", error=type(exc).__name__)
@@ -2423,7 +2424,7 @@ def _record_roi_board(target_date: str, log: RunLog) -> bool:
     try:
         import wongchoi_roi
         from services.nba_tracking import export_tracking
-        tracking = export_tracking(PROJECT_ROOT, cards_only=True)
+        tracking = export_tracking(PROJECT_ROOT, cards_only=True, official_featured=True)
         _require_featured_availability(tracking)
         log.step("bet_tracking", str(tracking.get("status")), records=len(tracking.get("records") or []))
         nba_combo_roi.require_board_coverage(tracking, target_date)

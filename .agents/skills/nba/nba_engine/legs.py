@@ -15,7 +15,7 @@ from nba_identity import player_name_key, roster_player_matches
 from nba_minutes import minutes_ratio, minutes_ratio_m2, minutes_ratio_m3
 from nba_schedule import canonical_team_abbr
 
-from . import model, three_point_shadow
+from . import model, new_base, three_point_shadow
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -69,6 +69,10 @@ class Leg:
     minutes_ratio_m3: float | None = None
     first_game_out_pool: float = 0.0
     returning_pool: float = 0.0
+    p_new_base: float | None = None
+    _p_official: float | None = None
+    official_source: str | None = None
+    official_reason: str | None = None
 
     @property
     def live_formula(self) -> str:
@@ -85,6 +89,23 @@ class Leg:
     def p_final(self) -> float | None:
         return {"m3": self.p_ms4, "m2": self.p_ms3, "v2": self.p_ms2,
                 "legacy": self.p_ms, "c": self.p_c}[self.live_formula]
+
+    @property
+    def p_official(self) -> float | None:
+        return self._p_official if self._p_official is not None else self.p_final
+
+    def official_fields(self, side="over", digits=None):
+        if self.official_source is None:
+            return {}
+        result = {"official_source": self.official_source, "official_reason": self.official_reason}
+        for key in ("p_new_base", "p_official"):
+            value = getattr(self, key)
+            if value is not None:
+                value = value if side == "over" else 1 - value
+                if digits is not None:
+                    value = round(value, digits)
+            result[key] = value
+        return result
 
     @property
     def p_legacy(self) -> float | None:
@@ -108,7 +129,11 @@ class Leg:
         return f"{self.player} ({self.team}) {self.label} {self.line:g}+"
 
     def to_dict(self) -> dict:
-        return {**asdict(self), "p_final": self.p_final, "p_legacy": self.p_legacy, "label": self.label, "desc": self.desc}
+        row = asdict(self)
+        for key in ("p_new_base", "_p_official", "official_source", "official_reason"):
+            del row[key]
+        return {**row, "p_final": self.p_final, "p_legacy": self.p_legacy, "label": self.label, "desc": self.desc,
+                **self.official_fields()}
 
 
 def _rate(values, line):
@@ -236,6 +261,30 @@ def _shadow_distribution(player, players, tip, fit, ratio):
         return None, "missing_projection"
     pmf, reason = three_point_shadow.probabilities(fit["mu"] * ratio, rate * fit["minutes"] * ratio)
     return pmf, reason or "ok"
+
+
+def _apply_official(legs, package):
+    """齊料先換成場嘅底。舊公式、舊欄同 SGM 一律照原本計。"""
+    # 冇盤或者已剔除嘅名單球員唔影響整場完整性；有計分盤口嘅球員全部都要齊料。
+    required = {leg.player_id: leg.team for leg in legs}
+    if any(required[leg.player_id] != leg.team for leg in legs):
+        distributions, reasons, reason = {}, {}, "conflicting_player_teams"
+    else:
+        distributions, reasons, reason, _ = new_base.game_probabilities(package, required=required)
+    tails = []
+    for leg in legs:
+        pmf = distributions.get(leg.player_id, {}).get(leg.stat)
+        tails.append(new_base.tail(pmf, leg.line) if pmf is not None else None)
+    incomplete = any(p is None for p in tails)
+    for leg, p in zip(legs, tails):
+        leg.official_source = "legacy"
+        if incomplete:
+            leg.official_reason = reasons.get(leg.player_id) or (
+                "game_missing_features" if distributions else reason)
+            continue
+        leg.p_new_base = p
+        leg._p_official = model.ms2_prob(leg.stat, leg.price, p)
+        leg.official_source = "new_base"
 
 
 def build_legs(odds: dict, package: dict) -> tuple[list[Leg], dict]:
@@ -370,4 +419,6 @@ def build_legs(odds: dict, package: dict) -> tuple[list[Leg], dict]:
                 # EXP-20261212-02 3PM_BB shadow：REJECT，Kelvin 2026-12-26 停（D13）→ 唔再每日計／寫 p_3pm_bb。
                 # _shadow_distribution 同 three_point_shadow 保留俾研究／凍結評估用。
                 legs.append(leg)
+    if legs and new_base.enabled():
+        _apply_official(legs, package)
     return legs, skipped

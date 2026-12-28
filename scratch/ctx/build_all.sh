@@ -1,0 +1,2 @@
+cd /tmp; export PYTHONDONTWRITEBYTECODE=1
+for y in $(seq 2005 2026); do echo $y; done | xargs -P 2 -I{} nice -n 10 "/Volumes/Kelvin Hardisk 1/WongChoi-Archive/scratch/nba-model-20261224/venv/bin/python" -I "/Volumes/Kelvin Hardisk 1/WongChoi-Archive/scratch/nba-model-20261224/code/build.py" "/Volumes/Kelvin Hardisk 1/WongChoi-Archive/research/nba-hoopr-20261224" "/Users/imac/wt/wc-rawgold" "/Volumes/Kelvin Hardisk 1/WongChoi-Archive/scratch/nba-model-20261224/table" {}

@@ -3,7 +3,7 @@
 The sidecar is the only machine contract: the dashboard, publication firewall, ledger, SGM
 summary and reflector read only it (bound to the report by ``report_sha256``). The Markdown
 is for people and free-form; nothing parses it.
-Every probability shown is ``Leg.p_final`` (MS2, falling back to MS then C).
+SGM and milestone probabilities use ``Leg.p_final``. The official featured card has its own probability.
 """
 from __future__ import annotations
 
@@ -81,19 +81,24 @@ def render(odds, package, legs, combo, quote, diagnostics, paused=None) -> str:
         out += ["", "固定 $1 平注。"]
     else:
         out += ["### 🛡️ 組合 1: NO BET", "", f"原因：{diagnostics.get('no_bet_reason', 'no_combo')}"]
-    pick = diagnostics.get("featured")
+    official = diagnostics.get("featured_official")
+    pick = (official["featured"] or official["featured_backfill"] or [None])[0] if official else diagnostics.get("featured")
     out += ["", "## ⭐ 大細盤精選（紙上盤，EXP-20261110-01）", "",
             "> 前向測試：未證實賺錢，唔好落真錢。每場一注、每日最多 10 注。", ""]
+    if official:
+        out += [f"> {official['label']}｜{official['tooltip']}", ""]
     if pick:
-        out += [f"**{_featured_desc(pick)} @{pick['price']:g}** — 模型 {_pct(pick['p_model'])}｜"
-                f"去水市場 {_pct(pick['p_fair'])}｜edge {100 * pick['edge']:+.1f}pp"]
-    elif diagnostics.get("featured_backfill"):
+        suffix = "（補位）" if official and not official["featured"] else ""
+        ev = f"｜模型 EV {100 * pick['ev']:+.1f}%" if official else ""
+        out += [f"**{_featured_desc(pick)} @{pick['price']:g}**{suffix} — 模型 {_pct(pick['p_model'])}｜"
+                f"去水市場 {_pct(pick['p_fair'])}｜edge {100 * pick['edge']:+.1f}pp{ev}"]
+    elif not official and diagnostics.get("featured_backfill"):
         pick = diagnostics["featured_backfill"]
         out += [f"**{_featured_desc(pick)} @{pick['price']:g}**（補位）— 模型 {_pct(pick['p_model'])}｜"
                 f"去水市場 {_pct(pick['p_fair'])}｜edge {100 * pick['edge']:+.1f}pp"]
     else:
         v3 = "featured_v3_exclusions" in diagnostics
-        exclusions = diagnostics.get("featured_v3_exclusions" if v3 else "featured_v2_exclusions") or []
+        exclusions = (official or diagnostics).get("featured_v3_exclusions" if v3 else "featured_v2_exclusions") or []
         reasons = {"signed_buffer_below_0.5": "緩衝不足", "signed_buffer_below_1.5": "得分緩衝不足 1.5", "median_direction_mismatch": "方向唔一致", "mean_direction_mismatch": "方向唔一致", "unknown": "輸入 unknown"}
         if exclusions:
             out += [("v3" if v3 else "v2") + " 剔除：" + "、".join(reasons.get(e.get("reason"), "輸入 unknown") for e in exclusions)]
@@ -143,6 +148,8 @@ def research_record(proposal, quote, verified, paused=None) -> dict:
 def sidecar(report_text, odds, package, legs, combo, quote, diagnostics) -> dict:
     diagnostics = dict(diagnostics)
     research = diagnostics.pop("research", None)
+    official = diagnostics.pop("featured_official", None)
+    by_leg = {(l.player, l.team, MARKET[l.stat], l.line): l for l in legs}
     meta = package.get("meta") or {}
     model_id = model.probability_model_id()
     picked = {(l.player, l.stat, l.line) for l in combo}
@@ -168,6 +175,7 @@ def sidecar(report_text, odds, package, legs, combo, quote, diagnostics) -> dict
         "two_way_legs": [{"player": c["player"], "team": c["team"], **leg_identity(c), "market": c["market"],
                           "line": c["ou_line"], "side": c["side"], "price": c["price"],
                           "p_final": c["p_model"], "engine": ENGINE_ID,
+                          **by_leg[c["player"], c["team"], c["market"], c["milestone_line"]].official_fields(c["side"], digits=4),
                           "probability_model_id": next((l.probability_model_id for l in legs if l.player == c["player"] and l.team == c["team"] and MARKET[l.stat] == c["market"] and l.line == c["milestone_line"]), model_id)}
                          for c in featured.candidates(odds, legs)],
         "sportsbet_event_id": odds.get("sportsbet_event_id"),
@@ -180,6 +188,7 @@ def sidecar(report_text, odds, package, legs, combo, quote, diagnostics) -> dict
                   "p_c": _round(l.p_c), "p_s": _round(l.p_s), "p_ms": _round(l.p_ms),
                   "p_s2": _round(l.p_s2), "p_ms2": _round(l.p_ms2), "p_legacy": _round(l.p_legacy), "minutes_ratio": l.minutes_ratio,
                   "p_s4": _round(l.p_s4), "p_ms4": _round(l.p_ms4), "p_ms2_m2": _round(l.p_ms2_m2), "minutes_ratio_m3": l.minutes_ratio_m3, "first_game_out_pool": l.first_game_out_pool, "returning_pool": l.returning_pool,
+                  **l.official_fields(digits=4),
                   "p_s3": _round(l.p_s3), "p_ms3": _round(l.p_ms3), "minutes_ratio_m2": l.minutes_ratio_m2, "pool_persist": l.pool_persist,
                   "p_l10_base_rate": l.hit_l10, "hit_l5": l.hit_l5, "cov": l.cov, "availability": l.availability,
                   "flags": l.flags, "engine": ENGINE_ID, "probability_model_id": l.probability_model_id, "legacy_probability_model_id": model.legacy_probability_model_id(),
@@ -192,6 +201,7 @@ def sidecar(report_text, odds, package, legs, combo, quote, diagnostics) -> dict
         "quote_attempts": {"1": quote} if quote else {},
         "review_candidates": [research] if research else [],
         "selection_diagnostics": diagnostics,
+        **({"featured_official": official} if official else {}),
         "featured": [diagnostics["featured"]] if diagnostics.get("featured") else [],
         **({"featured_v1_shadow": [diagnostics["featured_v1_shadow"]] if diagnostics.get("featured_v1_shadow") else [],
             "featured_v2_exclusions": diagnostics.get("featured_v2_exclusions", [])}
