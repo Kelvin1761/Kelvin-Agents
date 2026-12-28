@@ -144,6 +144,25 @@ def test_repo_correction_list_is_valid():
         ('2026-12-17', 'Pinjarra', 7, 'Agent Remington', 0.7991),
         ('2026-10-08', 'Orange', 7, 'Rule Of Faith', 0.4684),
         ('2026-12-16', 'Port Lincoln', 5, 'Equine Headline', 0.3333),
+        ('2026-08-24', 'Pakenham Synthetic', 9, 'Sunsets', 0.216),
+        ('2026-10-11', 'Coonamble', 4, 'Tralee', 0.1157),
+        ('2026-10-15', 'Ipswich', 4, 'Cantankerous', 0.2335),
+        ('2026-10-15', 'Warrnambool', 3, 'Paramount War', 0.0174),
+        ('2026-10-16', 'Bathurst', 8, 'Abstruse', 0.3728),
+        ('2026-10-24', 'Eagle Farm', 2, 'Artful Girl', 0.2576),
+        ('2026-10-31', 'Dubbo', 9, 'Quasimoto', 0.0278),
+        ('2026-11-05', 'Gosford', 6, 'Mission Strike', 0.3509),
+        ('2026-11-05', 'Ipswich', 4, 'Steady On', 0.4381),
+        ('2026-11-25', 'Launceston', 7, 'Gee Gees Me Boy', 0.9375),
+        ('2026-11-27', 'Cairns', 4, 'Diamond Lucy', 0.2431),
+        ('2026-12-04', 'Cranbourne', 6, 'La Belle Grande', 0.3107),
+        ('2026-12-04', 'Mudgee', 8, 'Mega Pixel', 0.1736),
+        ('2026-12-04', 'Port Lincoln', 1, 'Here She Is', 0.2595),
+        ('2026-12-06', 'Rockhampton', 5, 'Gotta Hero', 0.519),
+        ('2026-12-07', 'Tuncurry', 2, 'Fratianno', 0.0547),
+        ('2026-12-12', 'Stawell', 3, 'All Moonlite', 0.0314),
+        ('2026-12-26', 'Albany', 4, 'Flick The Switch', 0.2174),
+        ('2026-12-26', 'Warwick', 3, 'Flying Vision', 0.7051),
     ]
 
 
@@ -290,3 +309,35 @@ def test_verified_group_c_deductions_use_settlement_function():
         new = scratch_deduction(prices, dict.fromkeys(prices, 1), places)
         assert new == 0
         assert round((odds - 1) * (old - new), 4) == delta
+
+
+def test_d23_additional_verified_corrections():
+    expected = {
+        ('2026-08-24', 'Sunsets'): .2160, ('2026-10-11', 'Tralee'): .1157,
+        ('2026-10-15', 'Cantankerous'): .2335, ('2026-10-15', 'Paramount War'): .0174,
+        ('2026-10-16', 'Abstruse'): .3728, ('2026-10-24', 'Artful Girl'): .2576,
+        ('2026-10-31', 'Quasimoto'): .0278, ('2026-11-05', 'Mission Strike'): .3509,
+        ('2026-11-05', 'Steady On'): .4381, ('2026-11-25', 'Gee Gees Me Boy'): .9375,
+        ('2026-11-27', 'Diamond Lucy'): .2431, ('2026-12-04', 'La Belle Grande'): .3107,
+        ('2026-12-04', 'Mega Pixel'): .1736, ('2026-12-04', 'Here She Is'): .2595,
+        ('2026-12-06', 'Gotta Hero'): .5190, ('2026-12-07', 'Fratianno'): .0547,
+        ('2026-12-12', 'All Moonlite'): .0314, ('2026-12-26', 'Flick The Switch'): .2174,
+        ('2026-12-26', 'Flying Vision'): .7051,
+    }
+    rows = roi.load_corrections()
+    assert {(r['date'], r['horse']): r['d_pnl'] for r in rows if (r['date'], r['horse']) in expected} == expected
+
+
+def test_d23_true_withdrawal_retained():
+    import pytest
+    sys.path.insert(0, str(ROOT / '.agents' / 'skills' / 'au_racing' / 'au_daily_auto'))
+    from au_betting import scratch_deduction
+    # Ipswich #4 ran; #7 was withdrawn. Keep #7's original deduction.
+    prices = {4: [4.4, 1.57], 7: [4.0, 1.5]}
+    old = scratch_deduction(prices, {}, 3)
+    new = scratch_deduction(prices, {4: 1}, 3)
+    assert new == pytest.approx(1 / 1.5 / 3)
+    assert round(1.1 * (old - new), 4) == .2335
+    # Tuncurry #2 was already absent from the priced field; removing only #7
+    # leaves the existing treatment of #2 unchanged.
+    assert scratch_deduction({7: [126, 16.75]}, {7: 1}, 3) == 0
