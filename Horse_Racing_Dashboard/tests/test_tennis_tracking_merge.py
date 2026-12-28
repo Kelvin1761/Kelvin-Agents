@@ -52,3 +52,18 @@ def test_authoritative_native_actual_table_can_report_no_actual_bets():
     old = feed({"status": "valid", "records": [], "actual_bets": [{"id": "live"}]})
     new = feed({"status": "valid", "records": [], "actual_bets": [], "source_counts": {"prop_live_bets": 0}})
     assert _merge_sports_feed(old, new)["sports"]["tennis"]["tracking"]["actual_bets"] == []
+
+
+def test_stale_history_cannot_restore_a_withdrawn_trial_label():
+    old = feed({"status": "valid", "records": [{"id": "a", "day": "2026-12-28"}],
+                "ml_alone_trial": {"label": "試上線・forward 監察中"}})
+    for status in ("valid", "unavailable"):
+        new = feed({"status": status, "records": []})
+        result = _merge_sports_feed(old, new)["sports"]["tennis"]["tracking"]
+        assert result["records"] == old["sports"]["tennis"]["tracking"]["records"]
+        assert "ml_alone_trial" not in result
+    # 新匯出仍可核實模型開住，就算要沿用舊注，仍顯示今次嘅標籤。
+    new = feed({"status": "unavailable", "ml_alone_trial": {"label": "最新試行標籤"}})
+    result = _merge_sports_feed(old, new)["sports"]["tennis"]["tracking"]
+    assert result["status"] == "stale"
+    assert result["ml_alone_trial"] == new["sports"]["tennis"]["tracking"]["ml_alone_trial"]

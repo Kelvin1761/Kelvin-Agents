@@ -115,7 +115,7 @@ def test_postrace_settles_reverse_bias_into_separate_ledger(tmp_path: Path) -> N
         if "--ledger" in command:
             ledger = Path(command[command.index("--ledger") + 1])
             ledger.write_text('{"summary":{"active_races":0}}', encoding="utf-8")
-        return 0, "{}"
+        return 0, '{"status":"settled"}'
 
     with (
         mock.patch.dict(os.environ, {"WC_WARM_ARCHIVE_ROOT": str(warm)}),
@@ -124,9 +124,10 @@ def test_postrace_settles_reverse_bias_into_separate_ledger(tmp_path: Path) -> N
         mock.patch.object(schedule, "run_cmd", side_effect=fake_run) as run,
         mock.patch.object(schedule, "record_settlement_for_event", return_value={"ok": True}) as settle,
         mock.patch.object(schedule, "mirror_meeting", return_value={"status": "ok"}),
-        mock.patch.object(schedule, "store_meeting_results", return_value={"stored": 1}),
+        mock.patch.object(schedule, "store_meeting_results", return_value={"stored": {"status": "ok"}}),
         mock.patch.object(schedule, "refresh_dashboard_after_results", return_value=True),
         mock.patch.object(schedule, "notify"),
+        mock.patch.object(schedule, "notify_key", return_value="sent"),
         mock.patch.object(schedule, "log"),
     ):
         assert schedule.run_postrace(state, state_path) == schedule.EXIT_OK
@@ -172,7 +173,7 @@ def test_post_review_starts_when_dashboard_refresh_fails(tmp_path: Path) -> None
         mock.patch.object(schedule, "record_settlement_for_event", return_value={"ok": True}),
         mock.patch.object(schedule, "capture_postrace_artifacts", return_value=[]),
         mock.patch.object(schedule, "mirror_meeting", return_value={"status": "ok"}),
-        mock.patch.object(schedule, "store_meeting_results", return_value={"stored": 1}),
+        mock.patch.object(schedule, "store_meeting_results", return_value={"stored": {"status": "ok"}}),
         mock.patch.object(schedule, "refresh_dashboard_after_results", return_value=False),
         mock.patch.object(schedule, "update_post_review_async") as review,
         mock.patch.object(schedule, "notify"),

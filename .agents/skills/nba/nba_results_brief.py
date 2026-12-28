@@ -131,19 +131,27 @@ def observations(folder):
     return result
 
 
+def partial_index_marker(path):
+    """Blocks use of the current brief if a failed fetch cannot publish its partial flag."""
+    return Path(path).with_suffix('.index-partial')
+
+
 def write_results_brief(path, brief):
     path = Path(path)
     raw = json.dumps(brief, ensure_ascii=False, indent=2).encode('utf-8')
     # Serialize competing writers, including the old-version read.
     with (path.parent / '.results_brief.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        marker = partial_index_marker(path)
+        if brief.get('index_partial'):
+            marker.touch()
         if path.exists():
             old = path.read_bytes()
             if old != raw:
                 try:
                     _archive(path.parent, old)
                 except (OSError, ValueError) as exc:
-                    warnings.warn(f"NBA results archive failed: {exc}", RuntimeWarning)
+                    raise RuntimeError(f"Cannot archive previous NBA results brief {path}: {exc}") from exc
         try:
             _archive(path.parent, raw)
         except (OSError, ValueError) as exc:
@@ -155,6 +163,7 @@ def write_results_brief(path, brief):
                 f.flush()
                 os.fsync(f.fileno())
             os.replace(name, path)
+            marker.unlink(missing_ok=True)  # The published bytes now carry the index status.
             try:
                 _observe(path.parent, raw)
             except (OSError, ValueError) as exc:

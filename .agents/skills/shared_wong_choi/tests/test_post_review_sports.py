@@ -557,3 +557,34 @@ def test_tennis_frozen_market_overflow_is_unknown():
     from tennis_wc.select.featured import frozen_market_probability
     assert frozen_market_probability('{"prop":{"market_prob_fair":' + '9' * 400 + '}}') is None
     assert frozen_market_probability('{"prop":{"market_prob_fair":0.5}}') == 0.5
+
+
+def test_public_nba_recap_uses_published_card_and_keeps_learning_input(monkeypatch):
+    day = "2026-12-28"
+    def view(_=None, *, day=None, official_featured=False):
+        player = "Official" if official_featured else "Legacy"
+        return {"records": [], "featured_trial": {"day": day}, "featured_records": [
+            {"day": day, "state": "won" if official_featured else "lost",
+             "profit": 1 if official_featured else -1, "legs": [{"player": player}]}]}
+    monkeypatch.setattr(S, "_nba_tracking", view)
+    monkeypatch.setattr(S, "nba_rows", lambda *args: ([], {}))
+    rv = S.build("nba", day)
+    assert rv["featured"][0]["pick"].startswith("Legacy")
+    assert "Official" in S.render_md(rv) and "Legacy" not in S.render_md(rv)
+    assert "精選 1/1 中（+1.00u）" in S.telegram_text(rv)
+    assert all("AI 解讀嘅精選沿用舊底對照" in text for text in (S.telegram_text(rv), S.render_md(rv)))
+
+
+def test_public_recap_files_cannot_change_ai_input(tmp_path, monkeypatch):
+    day = "2026-12-28"
+    def view(_=None, *, day=None, official_featured=False):
+        rows = [] if official_featured else [{"day": day, "state": "won", "profit": 2,
+                                              "legs": [{"player": "Legacy"}]}]
+        return {"records": [], "featured_trial": {"day": day}, "featured_records": rows}
+    monkeypatch.setattr(S, "_nba_tracking", view)
+    monkeypatch.setattr(S, "nba_rows", lambda *args: ([], {}))
+    for _ in range(2):
+        assert S.main(["--domain", "nba", "--date", day, "--output-dir", str(tmp_path)]) == 0
+        ai = json.loads((tmp_path / f"{day}.json").read_bytes())
+        assert ai["featured"][0]["pick"].startswith("Legacy") and "official_featured" not in ai
+        assert "精選（紙上盤）：0/0 中" in (tmp_path / f"{day}.md").read_text()

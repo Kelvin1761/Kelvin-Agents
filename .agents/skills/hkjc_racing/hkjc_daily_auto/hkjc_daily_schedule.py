@@ -1199,22 +1199,19 @@ def capture_prerace_news_async() -> None:
         log(f"prerace-news: 開唔到：{exc}")
 
 
-def update_post_review_async(meeting_dirs) -> None:
-    """自動覆盤（自學循環 L1，2026-11-26）：每個完成嘅賽日喺背景出 `<WongChoiControl>/reviews/hkjc/<日>.json/.md`，
-    並發 content 摘要（Kelvin＋Heison）。只描述、唔改模型；失敗只寫 log，唔影響覆盤。"""
-    if os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("WC_DISABLE_POST_REVIEW"):
-        log("post-review: 測試／停用中，唔開")
-        return
-    days = sorted({Path(m).name[:10] for m in meeting_dirs})
-    try:
-        LOG_DIR.mkdir(parents=True, exist_ok=True)
-        with open(LOG_DIR / "post_review.log", "a", encoding="utf-8") as fh:
-            for day in days:
-                subprocess.Popen([sys.executable, str(POST_REVIEW), "--platform", "hkjc", "--date", day, "--telegram"],
-                                 cwd=str(PROJECT_ROOT), stdout=fh, stderr=subprocess.STDOUT, start_new_session=True)
-        log(f"post-review: 背景開始 {days}")
-    except Exception as exc:  # noqa: BLE001 —— 覆盤報告唔可以令覆盤失敗
-        log(f"post-review: 開唔到：{exc}")
+def update_post_review_async(meeting_dirs) -> bool:
+    """更新賽後覆盤；確認子程序完成後先清待辦。"""
+    if os.environ.get("WC_DISABLE_POST_REVIEW"):
+        log("post-review: 停用中，保留待辦")
+        return False
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return True
+    for day in sorted({Path(m).name[:10] for m in meeting_dirs}):
+        code, output = run_cmd([sys.executable, str(POST_REVIEW), "--platform", "hkjc", "--date", day, "--telegram"])
+        if code:
+            log(f"post-review pending {day}: {output[-600:]}")
+            return False
+    return True
 
 
 def results_database_digest(root: Path) -> str:
@@ -1679,11 +1676,14 @@ def run_lineup(
         set_control_outcome("ok", reason="lineup_already_applied", meeting=meeting["date"])
         return EXIT_OK
 
-    notify(
+    # 重跑失敗會清 last_lineup_signature 等下次再試；通知另外記，同一批變動只發一次。
+    if record.get("last_lineup_notified") != summary and notify(
         f"🔄 HKJC 出賽名單有變｜{meeting['date']} {meeting['venue']}\n"
         f"{summary}\n"
-        f"正在重跑受影響場次並更新板面。"
-    )
+        "正在重跑受影響場次並更新板面。",
+        require_complete=True,
+    ):
+        record["last_lineup_notified"] = summary
     record["last_lineup_signature"] = summary
     record["last_lineup_scan_changes"] = len(changes)
     save_state(state_path, state)
@@ -1695,6 +1695,13 @@ def run_lineup(
     if code != EXIT_OK:
         # 重跑失敗就唔可以當處理咗，下次掃描要再試。
         record.pop("last_lineup_signature", None)
+        if record.get("last_lineup_pending_notified") != summary and notify(
+            f"⏳ HKJC 名單變動未更新到板面｜{meeting['date']} {meeting['venue']}\n"
+            f"{summary}\n"
+            "下次掃描會自動重試。板面更新之前，唔好跟上面馬匹嘅分析。",
+            require_complete=True,
+        ):
+            record["last_lineup_pending_notified"] = summary
         save_state(state_path, state)
         return code
 
@@ -2295,7 +2302,7 @@ def run_intraday(
 
 
 def pending_postrace_meetings(*, today: date | None = None, state: dict | None = None) -> list[Path]:
-    """未有覆盤報告，或者有報告但賽果證據未入帳（`settlement_retry`）嘅賽日。"""
+    """未有覆盤報告，或者有報告但未做完（`settlement_retry` 證據未封／`results_store_pending` 未入庫）嘅賽日。"""
     meetings = (state or {}).get("meetings") or {}
     today = today or hk_today()
     pending = []
@@ -2313,9 +2320,10 @@ def pending_postrace_meetings(*, today: date | None = None, state: dict | None =
             continue
         if not list(path.glob("Race_*_Logic.json")):
             continue
+        owed = meetings.get(path.name) or {}
         if is_materialized_file(path / "HKJC_Reflection_Report.md") and not (
-            meetings.get(path.name) or {}
-        ).get("settlement_retry"):
+            owed.get("settlement_retry") or owed.get("results_store_pending")
+        ):
             continue
         pending.append(path)
     return sorted(pending, key=lambda path: path.name)
@@ -2425,10 +2433,74 @@ def log_incomplete_results() -> None:
             log(f"賽果未齊 {meeting.name}: {sorted(wanted - valid)}")
 
 
+SHADOW_RETRY_DAYS = 14   # 沿用 benter_retry_meetings 嘅十四日窗
+
+
+def _settle_shadow(kind: str, meeting_dir: Path, state_path: Path, record: dict) -> bool:
+    """跑一個影子帳結算，結果寫入 record[kind]；主流程同獨立重試共用。成功回 True。"""
+    if kind == "shadow_monitor":
+        ledger = state_path.parent / DEFAULT_SHADOW_LEDGER_NAME
+        cmd = [sys.executable, str(SHADOW_MONITOR), str(meeting_dir), "--ledger", str(ledger)]
+        label, failed, done = "prospective shadow", {"status": "pending"}, {"status": "settled", "ledger": str(ledger)}
+    else:
+        ledger = state_path.parent / DEFAULT_REVERSE_BIAS_LEDGER_NAME
+        cmd = [sys.executable, str(REVERSE_BIAS_SHADOW), str(meeting_dir), "--settle", "--ledger", str(ledger)]
+        label, failed = "reverse-bias shadow", {"status": "settlement_pending"}
+        done = {"status": "settled", "ledger": str(ledger), "live_score_changed": False}
+    code, output = run_cmd(cmd)
+    if kind == "reverse_bias_shadow" and code == 0:
+        try:
+            code = 0 if json.loads(output).get("status") == "settled" else 1
+        except (ValueError, AttributeError):
+            code = 1
+    if code != 0:
+        log(f"{label} settlement pending {meeting_dir.name}: {output[-600:]}")
+    record[kind] = {**(done if code == 0 else failed), "updated_at": stamp()}
+    return code == 0
+
+
+SHADOW_PENDING = (("shadow_monitor", "pending"), ("reverse_bias_shadow", "settlement_pending"))
+
+
+def retry_shadow_settlements(state: dict, state_path: Path, *, skip: set[str], today: date | None = None) -> int:
+    """影子帳結算失敗獨立重試：唔重跑覆盤、唔重封證據。過咗十四日窗停試，只報一次（送唔出下次再報）。"""
+    today = today or hk_today()
+    for key, record in sorted((state.get("meetings") or {}).items()):
+        if key in skip or not isinstance(record, dict):
+            continue
+        kinds = [kind for kind, status in SHADOW_PENDING if (record.get(kind) or {}).get("status") == status]
+        day = meeting_date_from_dir(HK_RACING / key)
+        if not kinds or day is None or day > today:
+            continue
+        if (today - day).days > SHADOW_RETRY_DAYS:
+            if notify_key(f"hkjc-shadow-expired:{key}", f"⚠️ HKJC 影子帳結算過咗 {SHADOW_RETRY_DAYS} 日仍未成功，停止重試｜{key}（{'、'.join(kinds)}）") == "sent":
+                for kind in kinds:
+                    record[kind] = {**record[kind], "status": "expired", "expired_at": stamp()}
+                save_state(state_path, state)
+            continue
+        for kind in kinds:
+            _settle_shadow(kind, HK_RACING / key, state_path, record)
+        save_state(state_path, state)
+    return EXIT_OK
+
+
+def _results_stored(outcome: dict) -> bool:
+    stored = outcome.get("stored") if isinstance(outcome, dict) else None
+    # 只有真失敗先值得再試；no_results／unparsable_date 重試幾多次都一樣，照舊只留日誌
+    stats = outcome.get("stats")
+    return (isinstance(stored, dict) and stored.get("status") not in {None, "failed"}
+            and (stats is None or (isinstance(stats, dict) and not stats.get("error") and stats.get("exit", 0) == 0)))
+
+
 def run_postrace(state: dict, state_path: Path) -> int:
     log_incomplete_results()
     step_benter_stage2(benter_retry_meetings())
     pending = pending_postrace_meetings(state=state)
+    meetings = state.get("meetings") or {}
+    rerun = {path.name for path in pending   # 成套重跑嘅賽日主流程會再結影子帳；只補入庫嗰啲唔會
+             if not (meetings.get(path.name) or {}).get("results_store_pending")
+             or (meetings.get(path.name) or {}).get("settlement_retry")}
+    retry_shadow_settlements(state, state_path, skip=rerun)
     retry_payload = state.get("pending_dashboard_refresh") or {}
     retry_dirs = [Path(path) for path in retry_payload.get("meeting_dirs", [])]
     if not pending and not retry_dirs and not state.get("postrace_followup"):
@@ -2441,6 +2513,21 @@ def run_postrace(state: dict, state_path: Path) -> int:
         meeting_date = meeting_date_from_dir(meeting_dir)
         if meeting_date is None:
             continue
+        key = meeting_dir.name
+        record = state.setdefault("meetings", {}).setdefault(key, {})
+        if record.get("results_store_pending") and not record.get("settlement_retry"):
+            # 證據已封、只係入庫失敗：只重試入庫，唔重跑覆盤，總帳變咗都唔重封
+            if _results_stored(store_meeting_results(meeting_dir)):
+                record.pop("results_store_pending", None)
+                step_exotic_shadow(meeting_dir, "postrace")
+                completed.append(meeting_dir)
+            else:
+                overall = max(overall, EXIT_TEMPORARY)
+            save_state(state_path, state)
+            continue
+        # 先記待辦：報告寫完到證據入帳之間斷咗，下次照補（以前有報告就當做完）
+        record["settlement_retry"] = True
+        save_state(state_path, state)
         code, output = run_cmd(
             [
                 sys.executable,
@@ -2451,7 +2538,6 @@ def run_postrace(state: dict, state_path: Path) -> int:
                 "--json",
             ]
         )
-        key = meeting_dir.name
         if code != 0:
             # Results not published yet is expected on the first morning poll.
             log(f"post-race pending {key}: exit={code}")
@@ -2482,53 +2568,9 @@ def run_postrace(state: dict, state_path: Path) -> int:
             }
         report = meeting_dir / "HKJC_Reflection_Report.md"
         shadow_ledger = state_path.parent / DEFAULT_SHADOW_LEDGER_NAME
-        shadow_code, shadow_output = run_cmd(
-            [
-                sys.executable,
-                str(SHADOW_MONITOR),
-                str(meeting_dir),
-                "--ledger",
-                str(shadow_ledger),
-            ]
-        )
-        if shadow_code != 0:
-            log(f"prospective shadow settlement pending {key}: {shadow_output[-600:]}")
-            overall = max(overall, EXIT_TEMPORARY)
-            state["meetings"].setdefault(key, {})["shadow_monitor"] = {
-                "status": "pending",
-                "updated_at": stamp(),
-            }
-        else:
-            state["meetings"].setdefault(key, {})["shadow_monitor"] = {
-                "status": "settled",
-                "ledger": str(shadow_ledger),
-                "updated_at": stamp(),
-            }
         reverse_bias_ledger = state_path.parent / DEFAULT_REVERSE_BIAS_LEDGER_NAME
-        reverse_code, reverse_output = run_cmd(
-            [
-                sys.executable,
-                str(REVERSE_BIAS_SHADOW),
-                str(meeting_dir),
-                "--settle",
-                "--ledger",
-                str(reverse_bias_ledger),
-            ]
-        )
-        if reverse_code != 0:
-            log(f"reverse-bias shadow settlement pending {key}: {reverse_output[-600:]}")
-            overall = max(overall, EXIT_TEMPORARY)
-            state["meetings"].setdefault(key, {})["reverse_bias_shadow"] = {
-                "status": "settlement_pending",
-                "updated_at": stamp(),
-            }
-        else:
-            state["meetings"].setdefault(key, {})["reverse_bias_shadow"] = {
-                "status": "settled",
-                "ledger": str(reverse_bias_ledger),
-                "live_score_changed": False,
-                "updated_at": stamp(),
-            }
+        for kind, _ in SHADOW_PENDING:   # 失敗留 pending，之後由 retry_shadow_settlements 獨立重試
+            _settle_shadow(kind, meeting_dir, state_path, record)
         try:
             event_id = f"{meeting_date.isoformat()}|{venue_from_meeting_dir(meeting_dir)}"
             settlement_artifacts = capture_postrace_artifacts(
@@ -2553,66 +2595,93 @@ def run_postrace(state: dict, state_path: Path) -> int:
         except Exception as exc:  # noqa: BLE001
             log(f"settlement evidence pending {key}: {type(exc).__name__}: {exc}")
             overall = max(overall, EXIT_TEMPORARY)
-            # 報告已經寫咗；唔記低嘅話下次會當做完，證據同入庫永遠漏咗。
-            state["meetings"].setdefault(key, {})["settlement_retry"] = True
-            save_state(state_path, state)
+            # settlement_retry 喺覆盤前已記低，下次會成套補做
             continue
-        state["meetings"].setdefault(key, {}).update(
+        record.update(
             {
                 "last_reflector_success": stamp(),
                 "report": str(report),
                 "settlement_evidence": settlement,
+                "postrace_review_updated": False,
+                "postrace_dashboard_updated": False,
+                "postrace_stats_started": False,
+                "results_store_pending": True,   # 入庫成功先清；失敗下次只重試入庫
             }
         )
-        state["meetings"][key].pop("settlement_retry", None)
+        record.pop("settlement_retry", None)
+        state["postrace_followup"] = sorted({*state.get("postrace_followup", []), str(meeting_dir)})
+        save_state(state_path, state)
         mirror = mirror_meeting(meeting_dir)
         results = store_meeting_results(meeting_dir)
         log(f"results-db {meeting_dir.name}: {results['stored']}")
-        state["meetings"][key]["last_mirror"] = mirror
+        if _results_stored(results):
+            record.pop("results_store_pending", None)
+            step_exotic_shadow(meeting_dir, "postrace")
+            completed.append(meeting_dir)
+        else:
+            overall = max(overall, EXIT_TEMPORARY)
+        record["last_mirror"] = mirror
         save_state(state_path, state)
-        step_exotic_shadow(meeting_dir, "postrace")
-        completed.append(meeting_dir)
 
-    # A dashboard deployment failure must not suppress the independent review.
+    all_owed = sorted({*state.get("postrace_followup", []), *(str(path) for path in completed)})
+    owed = [Path(path) for path in all_owed if not (state.get("meetings", {}).get(Path(path).name) or {}).get("results_store_pending")]
+    state["postrace_followup"] = all_owed
+    save_state(state_path, state)
+    # 段速同校準每批只啟動一次；用自己嘅標記，覆盤失敗重試唔會再開，中途斷咗就會補。
+    stats_owed = [path for path in owed if not state["meetings"].setdefault(path.name, {}).get("postrace_stats_started")]
+    if stats_owed:
+        update_pit_sections_async()
+        update_calibration_shadow_async()
+        for path in stats_owed:
+            state["meetings"][path.name]["postrace_stats_started"] = True
+        save_state(state_path, state)
+    for meeting_dir in owed:
+        record = state.setdefault("meetings", {}).setdefault(meeting_dir.name, {})
+        if not record.get("postrace_review_updated"):
+            if update_post_review_async([meeting_dir]) is False:
+                overall = max(overall, EXIT_TEMPORARY)
+                continue
+            record["postrace_review_updated"] = True
+            save_state(state_path, state)
     if completed:
-        update_post_review_async(completed)
         step_benter_stage2(completed)
         forward_tracker_remind(state, state_path)
-
-    dashboard_targets = sorted({*retry_dirs, *completed}, key=lambda path: str(path))
-    # 網站未更新成功就欠住收尾（完成通知、段速表、校準）；下次重試成功嗰刻先一次過補。
-    owed = sorted({*state.get("postrace_followup", []), *(str(path) for path in completed)})
-    state["postrace_followup"] = owed
-    save_state(state_path, state)
-    if dashboard_targets or owed:
-        refreshed = not dashboard_targets or refresh_dashboard_after_results(
-            state, state_path, meeting_dirs=dashboard_targets
-        )
-        if not refreshed:
-            # 補跑會密密重試：同一批賽日每個香港日只報一次。
+    dashboard_targets = sorted({*retry_dirs, *(path for path in owed if not state["meetings"][path.name].get("postrace_dashboard_updated"))}, key=str)
+    if dashboard_targets:
+        if not refresh_dashboard_after_results(state, state_path, meeting_dirs=dashboard_targets):
             alert = [hk_today().isoformat(), *(path.name for path in dashboard_targets)]
             if state.get("dashboard_refresh_alert") != alert:
-                sent = notify(
-                    "⚠️ HKJC 覆盤已完成，但 dashboard 更新失敗；"
-                    "排程會自動重試。\n"
-                    + "、".join(path.name for path in dashboard_targets)
-                )
-                if sent:
+                if notify("⚠️ HKJC 覆盤已完成，但 dashboard 更新失敗；排程會自動重試。\n" + "、".join(path.name for path in dashboard_targets)):
                     state["dashboard_refresh_alert"] = alert
                     save_state(state_path, state)
             set_control_outcome("partial", reason="dashboard_refresh_pending")
             return max(overall, EXIT_TEMPORARY)
-        for meeting_dir in map(Path, owed):
-            # 覆盤完成係內容 —— Kelvin + Heison（2026-11-05 Kelvin 定）。
-            notify(
-                f"🏁 HKJC 覆盤完成｜{meeting_dir.name}\n"
-                "正式賽果已對齊賽前預測；已由 Wong Choi dashboard 移除已完成賽日。",
-                audience="content",
-            )
-        if owed:
-            update_pit_sections_async()     # 全部賽日入咗庫先更新一次段速表
-            update_calibration_shadow_async()   # 校準機率 shadow（EXP-20261125-07）
-        # 做完先銷帳：中途斷咗下次會再做（寧願重覆一次通知，唔好永久漏）。
+        for path in dashboard_targets:
+            state.setdefault("meetings", {}).setdefault(path.name, {})["postrace_dashboard_updated"] = True
+        save_state(state_path, state)
+    for meeting_dir in owed:
+        if not state["meetings"][meeting_dir.name].get("postrace_review_updated"):
+            continue
+        if str(RESULTS_DB_SCRIPTS) not in sys.path:
+            sys.path.insert(0, str(RESULTS_DB_SCRIPTS))
+        from hkjc_results_db import load_full_day_results, valid_races
+        files = sorted(meeting_dir.glob("*全日賽果.json"))
+        gap = ""
+        if len(files) == 1:
+            try:
+                wanted = {p.stem.split("_")[1] for p in meeting_dir.glob("Race_*_Logic.json")}
+                missing = sorted(wanted - valid_races(load_full_day_results(files[0])), key=int)
+                gap = "\n" + "、".join(f"欠第 {n} 場賽果" for n in missing) if missing else ""
+            except (OSError, ValueError, AttributeError) as exc:
+                log(f"postrace gap check failed {meeting_dir.name}: {type(exc).__name__}: {exc}")
+                gap = "\n⚠️ 核對唔到有冇欠場。"
+        status = notify_key(f"hkjc-postrace:{meeting_dir.name}",
+            f"🏁 HKJC 覆盤完成｜{meeting_dir.name}\n正式賽果已對齊賽前預測。{gap}", audience="content")
+        if status != "sent":
+            continue
+        state["postrace_followup"].remove(str(meeting_dir))
+        save_state(state_path, state)
+    if not state.get("postrace_followup"):
         state.pop("postrace_followup", None)
         save_state(state_path, state)
     if overall == EXIT_TEMPORARY:

@@ -85,19 +85,40 @@ def test_combo_reads_each_leg_version(tmp_path, monkeypatch):
     assert [leg['status'] for leg in result['settlements'][0]['legs']] == ['won', 'won']
 
 
-def test_archive_failure_still_writes(tmp_path, monkeypatch):
-    import errno
+def test_old_archive_failure_preserves_exact_bytes_and_retries(tmp_path, monkeypatch):
     import pytest
     import nba_results_brief as helper
     path = tmp_path / 'Results_Brief_2026-12-01.json'
-    path.write_text('{"old": true}')
-    for code in (errno.ENOSPC, errno.EACCES):
+    old = b'{ "old": true }\r\n'
+    path.write_bytes(old)
+    with monkeypatch.context() as patch:
         def fail(*args):
-            raise OSError(code, 'archive failure')
-        monkeypatch.setattr(helper, '_archive', fail)
-        with pytest.warns(RuntimeWarning, match='archive failed'):
-            helper.write_results_brief(path, {'new': code})
-        assert json.loads(path.read_text()) == {'new': code}
+            raise PermissionError('archive denied')
+        patch.setattr(helper, '_archive', fail)
+        with pytest.raises(RuntimeError, match='previous.*archive|archive.*previous'):
+            write_results_brief(path, {'new': True})
+    assert path.read_bytes() == old
+    write_results_brief(path, {'new': True})
+    assert json.loads(path.read_bytes()) == {'new': True}
+    assert results_brief_by_sha(tmp_path, sha(old)).read_bytes() == old
+
+
+def test_only_new_archive_fails_after_previous_version_is_saved(tmp_path, monkeypatch):
+    import pytest
+    import nba_results_brief as helper
+    path = tmp_path / 'Results_Brief_2026-12-02.json'
+    old = b'{ "legacy": true }'
+    path.write_bytes(old)
+    archive = helper._archive
+    def archive_old_only(folder, raw):
+        if raw != old:
+            raise PermissionError('new version denied')
+        archive(folder, raw)
+    monkeypatch.setattr(helper, '_archive', archive_old_only)
+    with pytest.warns(RuntimeWarning, match='archive failed'):
+        write_results_brief(path, {'new': True})
+    assert json.loads(path.read_bytes()) == {'new': True}
+    assert results_brief_by_sha(tmp_path, sha(old)).read_bytes() == old
 
 
 def test_unarchived_history_and_atomic_read(tmp_path, monkeypatch):
@@ -116,6 +137,11 @@ def test_unarchived_history_and_atomic_read(tmp_path, monkeypatch):
     monkeypatch.setattr(exporter, 'export_nba_snapshot', lambda *a, **k: {'recommendations': [
         {'id': 'one', 'event_name': 'BOS @ NYK', 'bet_type': 'single',
          'settlement_contract': {'player': 'A', 'stat': 'PTS', 'line': 20}}]})
+    marker = helper.partial_index_marker(path)
+    marker.touch()
+    blocked = exporter.export_nba_settlements(folder)
+    assert not blocked['settlements'] and 'nba_results_index_partial' in blocked['warnings']
+    marker.unlink()
     baseline = exporter.export_nba_settlements(folder)
     ledger.append_rows(root, day, [{'row_type': 'settlement', 'game_tag': 'BOS_NYK', 'player': 'A',
         'market': 'pts', 'line': 20, 'side': 'over', 'results_sha256': old, 'settled_at': '2026-12-02T00:00:00Z'}])
@@ -166,8 +192,11 @@ def test_boundary_archive_failure_and_missing_partial_current(tmp_path, monkeypa
     monkeypatch.setattr(exporter, 'export_nba_snapshot', lambda *a, **k: {'recommendations': [
         {'id': 'one', 'event_name': 'BOS @ NYK', 'bet_type': 'single',
          'settlement_contract': {'player': 'A', 'stat': 'PTS', 'line': 20}}]})
-    with pytest.warns(RuntimeWarning):
+    with pytest.raises(RuntimeError, match='previous'):
         write_results_brief(path, brief(25))
+    assert sha(path.read_bytes()) == digest
+    # Simulate pre-existing historical damage, before overwrites were guarded.
+    path.write_text(json.dumps(brief(25)))
     result = exporter.export_nba_settlements(folder)
     assert not result['settlements'] and any('evidence_missing' in w for w in result['warnings'])
     versions = folder / '_results_brief_versions'

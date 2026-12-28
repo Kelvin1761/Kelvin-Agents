@@ -591,6 +591,30 @@ def test_special_gate_frozen_verdict_has_no_shadow_validation_note(tmp_path, mon
         assert (arm['verdict_note'] or "") == note
 
 
+def test_max20_dashboard_uses_frozen_note_and_final_comparison(tmp_path, monkeypatch):
+    from services.tennis_tracking import _shadow_arms
+    from tennis_wc.select import featured as F, featured_shadow as S
+    from tennis_wc.publish import telegram as T
+    monkeypatch.setattr(S, 'ARMS', {'pre_max20': S.ARMS['pre_max20']})
+    monkeypatch.setattr(S, 'picks_with_results', lambda *a, **kw: [])
+    monkeypatch.setattr(S, 'paired_days', lambda *a: [])
+    monkeypatch.setattr(S, '_max20_runs', lambda *a: [])
+    cmp = {'live': {'settled': 2500}, 'shadow': {}, 'paired_days': 100, 'days': 99,
+           'verdict_note': '未分到，維持現狀'}
+    state = {F.max20_state_key(2500): {'settled': 2500, 'verdict': '保留', 'comparison': cmp}}
+    monkeypatch.setattr(T, 'load_forward_state', lambda path: state)
+    def unexpected(*args):
+        raise AssertionError('recomputed frozen comparison')
+    monkeypatch.setattr(S, 'live_max20_comparison', unexpected)
+    arm = _shadow_arms(_shadow_db(), tmp_path)[0]
+    assert (arm['verdict'], arm['verdict_note'], arm['verdict_stage']) == ('保留', cmp['verdict_note'], 'final')
+    # Prior frozen verdicts have no note and keep their original wording.
+    del cmp['verdict_note']
+    state[F.max20_state_key(2500)]['verdict'] = '建議撤回'
+    arm = _shadow_arms(_shadow_db(), tmp_path)[0]
+    assert arm['verdict'] == '建議撤回' and not arm['verdict_note']
+
+
 def test_shadow_description_is_independent_of_first_arm_target():
     import subprocess
     template = (Path(__file__).resolve().parents[1] / 'static_template.html').read_text()
@@ -604,3 +628,43 @@ for (const target of [250, 600]) {
 }
 """
     subprocess.run(['node', '-e', script], check=True)
+
+
+def test_ml_trial_export_and_template_follow_switch_and_model(tmp_path, monkeypatch):
+    import html
+    import subprocess
+    root = Path(__file__).resolve().parents[1]
+    monkeypatch.syspath_prepend(str(root.parent / "tennis-wong-choi/src"))
+    from tennis_wc.model import ml_alone
+
+    db = tmp_path / "db"
+    database(db).close()
+    template = (root / "static_template.html").read_text()
+    render = template[template.index('function renderTennisWorkspace()'):template.index('function renderSportsWorkspace(')]
+    # Exercise the real workspace renderer with the exported feed, without opening a browser.
+    escape = template[template.index('function esc(s)'):template.index('function renderSilk(')]
+    script = escape + """
+const tracking=JSON.parse(process.argv[1]), tennisTrackingFeed=()=>tracking;
+const sydneyToday=()=>'', tennisCurrentDay=sydneyToday, tennisNoPickText=sydneyToday;
+const sportsRecords=()=>[], tennisNativeRows=sportsRecords, tennisSelectRows=sportsRecords, tennisRows=sportsRecords;
+const tennisDashboard=()=>'', tennisShadowArms=tennisDashboard, tennisPredictions=tennisDashboard, renderSportsArchive=tennisDashboard;
+const tennisKind='', tennisState='', tennisSearch='', tennisLimit=50;
+let activeSportsTab='history';
+""" + render + """
+for (activeSportsTab of ['history', 'archive']) console.log(JSON.stringify(renderTennisWorkspace()));
+"""
+    for switch, model, visible in [("1", {}, True), ("0", {}, False), ("1", None, False), ("1", {}, True)]:
+        monkeypatch.setenv(ml_alone.SWITCH, switch)
+        monkeypatch.setattr(ml_alone, "load", lambda: (model, None))
+        tracking = export_tennis_tracking(db, log_dir=tmp_path)
+        assert tracking["status"] == "valid"
+        assert ("ml_alone_trial" in tracking) == visible
+        if visible:
+            assert tracking["ml_alone_trial"] == {"label": ml_alone.LABEL, "tooltip": ml_alone.TOOLTIP}
+        pages = subprocess.check_output(["node", "-e", script, json.dumps(tracking)], text=True)
+        pages = pages.splitlines()
+        assert len(pages) == 2
+        for page in pages:
+            markup = html.unescape(json.loads(page))
+            assert (ml_alone.LABEL in markup) == visible
+            assert (f'title="{ml_alone.TOOLTIP}"' in markup) == visible

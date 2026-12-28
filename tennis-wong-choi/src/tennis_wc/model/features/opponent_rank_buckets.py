@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import date
-from contextlib import closing
+from contextlib import closing, nullcontext
 
 from tennis_wc.store.db import get_connection
 from tennis_wc.store.ranking_reads import RankingReader
@@ -55,6 +55,7 @@ def calculate_player_rank_bucket_stats(
     as_of_date: date,
     time_window: str,
     *, persist: bool = True, start_time: str | None = None,
+    ranking_reader: RankingReader | None = None,
 ) -> dict:
     """
     Calculate player's win rate against opponent ranking buckets.
@@ -79,10 +80,10 @@ def calculate_player_rank_bucket_stats(
     buckets = {bucket: [] for bucket in RANK_BUCKETS}
     missing = 0
     source_warnings = set()
-    with closing(get_connection()) as rank_conn:
-        reader = RankingReader(rank_conn)
+    with (closing(get_connection()) if ranking_reader is None else nullcontext()) as rank_conn:
+        reader = ranking_reader if ranking_reader is not None else RankingReader(rank_conn)
         for row in rows:
-            info = reader.select(row["opponent_id"], parse_date(row["match_date"]).isoformat(), inclusive=True)
+            info = reader.historical(row["opponent_id"], parse_date(row["match_date"]).isoformat())
             rank = info["rank"]
             source_warnings.update(info["warnings"])
             if rank is None:

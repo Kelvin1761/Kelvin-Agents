@@ -403,7 +403,9 @@ def run_logged_command(cmd: list[str], label: str, ok_codes: tuple[int, ...] = (
     if result.stderr:
         print(result.stderr)
     if result.returncode not in ok_codes:
-        raise SystemExit(result.returncode)
+        error = SystemExit(result.returncode)
+        error.output = result.stdout + result.stderr
+        raise error
     return result
 
 
@@ -466,11 +468,113 @@ def find_existing_results_file(platform: str, meeting_dir: Path) -> Path | None:
     return hkjc["find_meeting_results_file"](meeting_dir, hkjc["get_season_results_roots"]())
 
 
+RACE_GAP = "冇確認賽果"
+
+
+def hkjc_results_problems(meeting_dir: Path, path: Path) -> list[str]:
+    """正式賽果檔對排位（Race_*_Logic.json）逐場核：每場要有確認賽果，每匹排位馬要出現（馬號或者退出行馬名）。
+
+    以前見檔即用：缺場、缺馬、暫定、壞檔都照評。HKJC 而家冇可讀嘅官方「本場取消」證據，
+    所以缺場先重抓一次，仍然缺就報警兼照評其他場；缺馬、壞檔先停。返回空 = 齊。"""
+    _add_sys_path(PROJECT_ROOT / ".agents/skills/hkjc_racing/hkjc_daily_auto")
+    from hkjc_result_position import is_confirmed_race, normalize_horse_name, strict_venue_key
+
+    def number(value):
+        text = str(value or "").strip()
+        return str(int(text)) if text.isdigit() else text
+
+    def name(value):
+        try:
+            return normalize_horse_name(value)
+        except ValueError:
+            return ""
+
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))  # UnicodeDecodeError 都係 ValueError
+    except (OSError, ValueError):
+        return [f"{path.name} 讀唔到或者唔係 JSON"]
+    if not isinstance(data, dict):
+        return [f"{path.name} 頂層唔係 object"]
+    day, venue = infer_hkjc_date_and_venue(meeting_dir, None)
+    cards = {int(m.group(1)): p for p in meeting_dir.glob("Race_*_Logic.json")
+             if (m := re.fullmatch(r"Race_(\d+)_Logic\.json", p.name))}
+    if not cards:
+        return ["搵唔到排位 Race_*_Logic.json，核對唔到賽果"]
+    problems = []
+    confirmed = 0
+    for race_no, card in sorted(cards.items()):
+        race = data.get(str(race_no))
+        if race is None or (isinstance(race, dict) and race.get('results') == []
+                            and race.get('provisional', False) is False
+                            and race.get('racedate') == day and strict_venue_key(race.get('venue')) == strict_venue_key(venue)
+                            and type(race.get('race_no')) is int and race['race_no'] == race_no):
+            problems.append(f"R{race_no} {RACE_GAP}（缺場／空場）")
+            continue
+        if not is_confirmed_race(race, day, venue, race_no):
+            # 漏咗中間名次時，只作缺馬診斷；身份、狀態同其餘名次仍須核實。
+            try:
+                from hkjc_result_position import result_position, validate_horse_identities
+                horses = json.loads(card.read_text(encoding="utf-8"))["horses"]
+                rows = race["results"]
+                validate_horse_identities(rows, horses)
+                nums = [number(row.get("horse_no")) for row in rows]
+                ranks = {result_position(row.get("pos")) for row in rows} - {None}
+                gaps = set(range(1, max(ranks) + 1)) - ranks
+                missing = set(map(number, horses)) - set(nums)
+                filled = {**race, "results": rows + [{"pos": str(n)} for n in sorted(gaps)]}
+                if (gaps and len(gaps) <= len(missing)
+                        and all(nums) and len(nums) == len(set(nums))
+                        and set(nums) <= set(map(number, horses))
+                        and is_confirmed_race(filled, day, venue, race_no)):
+                    problems.append(f"R{race_no} 賽果缺馬：{', '.join(sorted(missing))}")
+                    continue
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                pass
+            problems.append(f"R{race_no} 賽果未確認或身份不符")
+            continue
+        confirmed += 1
+        try:
+            horses = json.loads(card.read_text(encoding="utf-8")).get("horses")
+        except (OSError, ValueError, AttributeError):
+            horses = None
+        if not isinstance(horses, dict):
+            problems.append(f"R{race_no} 排位讀唔到，核對唔到馬匹")
+            continue
+        rows = [row for row in race["results"] if isinstance(row, dict)]
+        numbers = {number(row.get("horse_no")) for row in rows}
+        names = {name(row.get("horse_name")) for row in rows} - {""}
+        missing = sorted((n for n, h in horses.items() if number(n) not in numbers
+                          and name(h.get("horse_name") if isinstance(h, dict) else None) not in names),
+                         key=lambda n: (len(str(n)), str(n)))
+        if missing:
+            problems.append(f"R{race_no} 賽果缺馬：{', '.join(map(str, missing))}")
+    if not confirmed:
+        problems.append("全日未有任何有效結果")
+    return problems
+
+
 def ensure_results_file(platform: str, meeting_dir: Path, results_url: str | None, force_extract: bool = False) -> Path:
+    def single_local_file() -> None:
+        local = sorted(meeting_dir.glob("*全日賽果.json"))
+        if len(local) > 1:  # 唔估用邊份，亦唔自動刪
+            raise SystemExit(f"❌ HKJC 同一賽日有多份賽果檔，停結：{[p.name for p in local]}")
+
+    existing = None
+    problems = []
+    if platform == "hkjc":
+        single_local_file()
     if not force_extract:
         existing = find_existing_results_file(platform, meeting_dir)
         if existing and existing.exists():
-            return existing.resolve()
+            problems = hkjc_results_problems(meeting_dir, existing) if platform == "hkjc" else []
+            if not problems:
+                return existing.resolve()
+            # 未齊／壞檔：重抓一次（install_results 只補未有效場次，壞檔會被原子取代）
+            print(f"⚠️ 現有賽果未齊，重新抓取：{'；'.join(problems)}")
+            if not results_url:
+                if all(RACE_GAP in item for item in problems):
+                    return existing.resolve()    # 同以前一樣照評其他場；上面已出聲
+                raise SystemExit(f"❌ HKJC 賽果未齊而且冇 results URL，唔評：{'；'.join(problems)}")
 
     if platform == "au":
         # AU 賽果由 Sportsbet cache 生成，零網絡請求，所以**唔需要** results URL。
@@ -493,19 +597,20 @@ def ensure_results_file(platform: str, meeting_dir: Path, results_url: str | Non
             raise SystemExit(f"❌ {DOMAIN_LABELS[platform]} 未找到現成賽果，而且未提供 results URL。")
         race_date, venue = infer_hkjc_date_and_venue(meeting_dir, results_url)
         output_json = meeting_dir / f"{race_date}_{venue}_全日賽果.json"
-        run_logged_command(
-            [
-                sys.executable,
-                str(HKJC_RESULTS_EXTRACTOR),
-                race_date,
-                str(output_json),
-                venue,
-            ],
-            "Extract HKJC Results",
-        )
-        sync_meeting_results = _import_hkjc_sync()
-        copies = sync_meeting_results(meeting_dir)
-        print(f"✅ HKJC results sync completed: {len(copies)} file copies")
+        safe = existing and problems and all(RACE_GAP in p or "賽果缺馬" in p for p in problems)
+        original = existing.read_bytes() if safe else None
+        try:
+            run_logged_command(
+                [sys.executable, str(HKJC_RESULTS_EXTRACTOR), race_date, str(output_json), venue],
+                "Extract HKJC Results",
+            )
+        except (Exception, SystemExit) as exc:
+            # 只容許欠場／缺馬；衝突、暫定、身份錯誤同空檔一律唔沿用。
+            if (safe and "衝突" not in str(getattr(exc, "output", exc))
+                    and existing.exists() and existing.read_bytes() == original):
+                print(f"⚠️ 警告：重抓失敗，沿用現有確認賽果：{exc}")
+                return existing.resolve()
+            raise
 
     extracted = find_existing_results_file(platform, meeting_dir)
     if not extracted:
@@ -515,6 +620,17 @@ def ensure_results_file(platform: str, meeting_dir: Path, results_url: str | Non
                 "   先跑 `.agents/skills/au_racing/sb_backfill_archive.py` 補 cache，再重試。"
             )
         raise SystemExit(f"❌ {DOMAIN_LABELS[platform]} 賽果擷取完成後仍然找不到輸出檔。")
+    if platform == "hkjc":
+        single_local_file()
+        problems = hkjc_results_problems(meeting_dir, extracted)
+        if problems and all(RACE_GAP in item for item in problems):
+            # 成場冇賽果（例如臨場取消，2026-11-14 沙田 R6）：唔好一場拖冧成日，照評其他場
+            print(f"⚠️ HKJC 重抓後仍有場次冇賽果，照評其他場，請核實係咪取消：{'；'.join(problems)}")
+        elif problems:
+            raise SystemExit("❌ HKJC 賽果重抓後仍未齊，唔評：" + "；".join(problems))
+        sync_meeting_results = _import_hkjc_sync()
+        copies = sync_meeting_results(meeting_dir)
+        print(f"✅ HKJC results sync completed: {len(copies)} file copies")
     return extracted.resolve()
 
 

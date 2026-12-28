@@ -199,7 +199,16 @@ def record(conn, match_date: str, run_label: str, now: datetime | None = None,
             state = False  # 狀態讀唔到只停依賴凍結狀態嘅 arm
     ensure_schema(conn)
     # shadow arm 一律用冇數據門檻嘅候選池：現有 arm 嘅預先登記規則係「舊規則＋自己嘅篩選」，唔隨 live 改變。
-    pool = candidates if candidates is not None else featured.candidates(conn, match_date, now, require_complete=False)
+    pool = (featured.candidates(conn, match_date, now, require_complete=False) if candidates is None
+            else featured.prediction_allowed_pool(conn, candidates, rule=featured.rule_for_date(match_date)))
+    # 有傳齊料子集都只認同一輪原池嘅封存候選；補跑唔重新讀價。
+    if complete_pool is not None:
+        supplied = set(complete_pool)
+        complete_pool = [c for c in pool if c in supplied]
+    else:
+        complete_pool = pool
+    if match_date >= featured.DATA_GATE_SINCE:
+        complete_pool = featured.complete_candidates(complete_pool)
     added: dict[str, list[dict]] = {}
     for arm in ARMS.values():
         if arm.since and match_date < arm.since:
@@ -233,11 +242,9 @@ def record(conn, match_date: str, run_label: str, now: datetime | None = None,
         taken = {int(r["match_id"]) for r in frozen}
         used_props = {int(r["prop_id"]) for r in frozen}
         next_rank = max((int(r["rank"]) for r in existing), default=0) + 1
-        arm_pool = ((complete_pool if complete_pool is not None else featured.candidates(conn, match_date, now, require_complete=True))
-                    if arm.name == "no_odds_cap" and (complete_pool is not None or candidates is None) else pool)
+        arm_pool = complete_pool if arm.name == "no_odds_cap" else pool
         if arm.name == "pre_max20":
-            base = complete_pool if complete_pool is not None else (featured.live_candidates(conn, match_date, now) if candidates is None else pool)
-            arm_pool = [c for c in base if match_date < featured.ODDS_CAP_SINCE or c.odds < featured.ODDS_CAP]
+            arm_pool = [c for c in complete_pool if match_date < featured.ODDS_CAP_SINCE or c.odds < featured.ODDS_CAP]
         slots = featured.MAX_PER_DAY - len(existing)
         picks = featured.choose([c for c in arm_candidates(arm, arm_pool) if c.prop_id not in used_props],
                                 taken, slots if remaining is None else min(slots, remaining))
@@ -573,7 +580,12 @@ def live_max20_comparison(conn) -> dict:
             out["ci_low"] = draws[int(.025 * len(draws))]
             out["ci_high"] = draws[int(.975 * len(draws)) - 1]
     if lp["settled"] >= LIVE_MAX20_INTERIM:
-        out["verdict"] = "建議撤回" if out["roi_diff"] < 0 else "保留"
+        upper = out["ci_high"]
+        out["verdict"] = "建議撤回" if upper is not None and upper < 0 else "保留"
+        if upper is None:
+            out["verdict_note"] = "未有可用信賴區間，未分到，維持現狀"
+        elif out["ci_low"] <= 0 <= upper:
+            out["verdict_note"] = "信賴區間包含零，未分到，維持現狀"
     if lp["settled"] >= LIVE_MAX20_FINAL and out["ci_high"] is not None:
         out["confirmed_worse"] = out["ci_high"] < 0
     return out

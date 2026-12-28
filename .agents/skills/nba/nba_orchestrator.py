@@ -317,17 +317,57 @@ def _file_digest(path: str) -> str:
         return hashlib.sha256(source.read()).hexdigest()
 
 
+def _legacy_extractor_digest(path):
+    raw = Path(path).read_bytes()
+    # 封存包嘅原有位元組（包括空白）仍然入 hash，只剔頂層獨立新底欄。
+    if b'"new_base"' in raw:
+        skip_space = re.compile(r"[ \t\r\n]*").match
+        decode = json.JSONDecoder().raw_decode
+        try:
+            text = raw.decode("utf-8")
+            offset = text.index("{") + 1
+            previous_end = None
+            while True:
+                key_start = skip_space(text, offset).end()
+                key, key_end = decode(text, key_start)
+                colon = skip_space(text, key_end).end()
+                if text[colon] != ":":
+                    break
+                _, end = decode(text, skip_space(text, colon + 1).end())
+                delimiter = skip_space(text, end).end()
+                if key == "new_base":
+                    if previous_end is not None:
+                        raw = (text[:previous_end] + text[end:]).encode()
+                    elif text[delimiter] == ",":
+                        next_key = skip_space(text, delimiter + 1).end()
+                        raw = (text[:key_start] + text[next_key:]).encode()
+                    elif text[delimiter] == "}":
+                        raw = (text[:offset] + text[delimiter:]).encode()
+                    break
+                if text[delimiter] != ",":
+                    break
+                previous_end, offset = end, delimiter + 1
+        except (ValueError, IndexError):
+            pass
+    return hashlib.sha256(raw).hexdigest()
+
+
 def report_inputs(sportsbet_json: str, extractor_json: str) -> dict:
     """What a report depends on: both input files and every engine source file."""
     engine = {name: _file_digest(os.path.join(ENGINE_DIR, name))
-              for name in sorted(os.listdir(ENGINE_DIR)) if name.endswith((".py", ".json"))}
+              for name in sorted(os.listdir(ENGINE_DIR)) if name.endswith((".py", ".json"))
+              and name not in ("new_base.py", "new_base_model.json")}
+    from nba_engine import new_base
+    trial = new_base.enabled()
     inputs = {"schema_version": 3, "sportsbet": _file_digest(sportsbet_json),
-              "extractor": _file_digest(extractor_json), "engine": engine}
+              "extractor": _legacy_extractor_digest(extractor_json), "engine": engine}
     # 發佈用邊個分鐘模型（WC_NBA_MINUTES_MODEL）＋ M3 係數 sha：切 m2／v2 一定唔准沿用 M3 報告（Sol 12-04）
     from nba_engine import model as _engine_model
     mode = _engine_model.minutes_mode()
     inputs["minutes_model"] = {"mode": mode,
                                "m3_coef_sha": _engine_model.m3_coefficient_sha() if mode == "m3" else None}
+    if trial:
+        inputs["new_base_enabled"] = True
     revision = subprocess.run(
         ["git", "-C", WORKSPACE_ROOT, "rev-parse", "HEAD"],
         capture_output=True, text=True, check=False,

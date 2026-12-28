@@ -37,6 +37,7 @@ def calculate_big_match_stats(
     as_of_date: date,
     time_window: str,
     *, persist: bool = True, start_time: str | None = None,
+    rank_at=None,
 ) -> dict:
     start = "0001-01-01"
     if time_window == "LAST_52_WEEKS":
@@ -54,8 +55,9 @@ def calculate_big_match_stats(
         rows = [clean_history_row(row) for row in conn.execute(query + f" AND {active_clause()}", params).fetchall()]
     big_rows = []
     ranks = []
+    rank_at = rank_at or get_opponent_rank_at_match_date
     for row in rows:
-        rank = get_opponent_rank_at_match_date(row["opponent_id"], parse_date(row["match_date"]))
+        rank = rank_at(row["opponent_id"], parse_date(row["match_date"]))
         if is_big_match(row, rank, row.get("opponent_elo")):
             big_rows.append(row)
             ranks.append(rank)
