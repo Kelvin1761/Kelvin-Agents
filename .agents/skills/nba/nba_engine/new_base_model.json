@@ -1,0 +1,13 @@
+{
+ "_note": "EXP-20261224-47 新底樹檔同往季檔放資料根（WC_NBA_NEW_BASE_DIR，預設 <WongChoiControl>/models/nba-new-base-20261224），唔入 git；呢度只記 sha256。sha 由 export_trees.py／freeze_prior.py 寫入，未寫 = 讀唔到 = 一律退舊底。",
+ "exp": "EXP-20261224-47",
+ "trees": {
+  "file": "new_base_trees.npz",
+  "sha256": "18dd65fb1a791d0c88fd73144cb13bbc540ee2bb4aa7b74b92e049cb598a39f3",
+  "source_final_pkl_sha256": "ad45314a07a0569a072c5ce7a5c1330a9ec133fe851a0c64015064683a60f40e"
+ },
+ "prior": {
+  "file": "new_base_prior_2026.npz",
+  "sha256": "05f340bc96b4e7b3957b1a46fcf074410597143d13d2f7de4e3043654cb68842"
+ }
+}

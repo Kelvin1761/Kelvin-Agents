@@ -29,6 +29,54 @@ def test_fixture_surface_backfill_and_missing(tmp_path, monkeypatch):
         assert _match_meta(conn, 1, '2026-12-01T10:00:00Z')['surface'] is None
 
 
+def test_ml_surface_uses_same_version_as_props_without_changing_snapshot(tmp_path, monkeypatch):
+    from tennis_wc.model import ml_alone
+    from tennis_wc.model.features import feature_builder, ml_inputs
+    from tennis_wc.pricing.props import _match_meta
+    from tennis_wc.store.db import get_connection
+    from tennis_wc.store.migrations import init_db
+
+    configure_test_db(tmp_path, monkeypatch)
+    init_db()
+    with get_connection() as conn:
+        conn.executescript("""
+            INSERT INTO players (id,name,tour,source_provider,created_at,updated_at)
+            VALUES (1,'A','ATP','test','2025','2025'), (2,'B','ATP','test','2025','2025');
+            INSERT INTO tournaments (id,name,tour,source_provider,external_id,created_at,updated_at)
+            VALUES (1,'ATP Test Challenger','ATP','sportsbet','x','2025','2025');
+            INSERT INTO tournament_levels (tournament_id,tour,level,surface,source_provider,raw_response_id,created_at,updated_at)
+            VALUES (1,'ATP','CHALLENGER',NULL,'competition_name_heuristic',0,'2025','2025');
+            INSERT INTO matches (id,provider_match_id,tour,match_date,tournament_id,player_a_id,player_b_id,round,source_provider,created_at,updated_at,start_time_utc)
+            VALUES (1,'1','ATP','2026-12-01',1,1,2,'R32','sportsbet','2025','2025','2026-12-01T12:00:00Z');
+            INSERT INTO historical_fixture_surfaces (tournament_id,tour,season,match_date,competition_name,surface,raw_response_id,created_at)
+            VALUES (1,'ATP','2026','2026-12-01','atptestchallenger','clay',0,'2026-12-01T08:00:00Z'),
+                   (1,'ATP','2026','2026-12-01','atptestchallenger','',0,'2026-12-01T09:00:00Z'),
+                   (1,'ATP','2026','2026-12-01','atptestchallenger','hard',0,'2026-12-01T12:00:00Z');
+            """)
+    monkeypatch.setattr(ml_alone, 'active', lambda: True)
+    monkeypatch.setattr(ml_inputs, 'v2_probabilities', lambda *_: (.65, .6))
+    for clock, expected in [('08:00', None), ('08:01', 'clay'), ('09:00', 'clay'),
+                            ('09:01', None), ('12:00', None), ('12:01', None), ('08:01', 'clay')]:
+        as_of = f'2026-12-01T{clock}:00Z'
+        snapshot, _ = feature_builder.assemble_match_feature_snapshot(1, as_of=as_of)
+        assert snapshot['match_context']['surface']['value'] is None
+        assert snapshot['ml_alone_inputs'].get('surface') == expected
+        if expected:
+            assert snapshot['ml_alone_inputs']['surface_source'] == 'historical_fixture_surfaces'
+        else:
+            assert snapshot['ml_alone_inputs'] == {'missing': '缺場地'}
+        if clock <= '12:00':
+            with get_connection() as conn:
+                assert _match_meta(conn, 1, as_of)['surface'] == expected
+
+    with get_connection() as conn:
+        conn.execute("UPDATE tournament_levels SET surface='Hard'")
+    snapshot, _ = feature_builder.assemble_match_feature_snapshot(1, as_of='2026-12-01T08:01:00Z')
+    assert snapshot['match_context']['surface']['value'] == 'Hard'
+    assert snapshot['ml_alone_inputs']['surface'] == 'hard'
+    assert snapshot['ml_alone_inputs']['surface_source'] == 'match_context'
+
+
 def test_conflicting_latest_history_is_unknown(tmp_path, monkeypatch):
     configure_test_db(tmp_path, monkeypatch)
     from tennis_wc.store.db import get_connection

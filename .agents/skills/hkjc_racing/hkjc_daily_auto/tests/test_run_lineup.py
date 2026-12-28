@@ -11,7 +11,7 @@
 from __future__ import annotations
 
 import sys
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -223,3 +223,56 @@ def test_a_meeting_never_analysed_is_skipped(tmp_path, meeting):
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__]))
+
+
+@pytest.mark.parametrize("undelivered", [None, "出賽名單有變", "未更新到板面"])
+def test_failed_reruns_notify_the_same_change_only_once(tmp_path, meeting, meeting_dir, undelivered):
+    """2026-12-28：馬會賽績頁遲更新，同一個換馬每半粒鐘重發一次通知。要照重試，但只講一次。"""
+    state = {"meetings": {}, "notifications": {}}
+    sent, reruns = [], []
+
+    def once(replaced, code, failed_notice=None):
+        def notify(message, **kwargs):
+            sent.append(message)
+            return failed_notice is None or failed_notice not in message
+
+        change = {"changed": True, "error": "", "scratched": [{"no": replaced, "horse": "甲"}],
+                  "added": [], "replaced": []}
+        with (
+            mock.patch.object(sched, "meeting_dir_for", return_value=meeting_dir),
+            mock.patch.object(sched, "notify", side_effect=notify),
+            mock.patch.object(sched, "run_prerace", side_effect=lambda *a, **k: reruns.append(1) or code),
+            mock.patch.object(sched, "save_state"),
+            mock.patch.object(sched, "set_control_outcome"),
+            mock.patch.object(scan_lineup, "verify_applied", return_value=""),
+            mock.patch.object(scan_lineup, "scan_race", side_effect=lambda _c, p, formguide_url="":
+                              change if Path(p).stem.split("_")[1] == "1" else CLEAN),
+        ):
+            sched.run_lineup(state, tmp_path / "s.json", meeting=meeting)
+
+    once(3, sched.EXIT_TEMPORARY, failed_notice=undelivered)
+    once(3, sched.EXIT_TEMPORARY)
+    assert len(reruns) == 2, "失敗要照重試"
+    for notice in ("出賽名單有變", "未更新到板面"):
+        assert sum(notice in m for m in sent) == (2 if notice == undelivered else 1)
+    sent.clear()
+    once(3, sched.EXIT_TEMPORARY)
+    assert not sent
+    once(3, sched.EXIT_OK)
+    assert len(sent) == 1 and "已反映" in sent[0]
+    once(5, sched.EXIT_OK)          # 新變動照通知
+    assert sum("出賽名單有變" in m for m in sent) == 1
+
+
+def test_temporary_lineup_delay_does_not_open_a_repair(tmp_path, meeting, meeting_dir, monkeypatch):
+    from shared_wong_choi import notice_intake
+
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
+    code, calls, _ = _run(tmp_path / "s.json", meeting, meeting_dir,
+                          {1: SCRATCHED, 2: CLEAN}, prerace_code=sched.EXIT_TEMPORARY)
+    assert code == sched.EXIT_TEMPORARY
+    pending, = (message for message in calls["notify"] if "未更新到板面" in message)
+    notice_intake.record(pending, sender="hkjc_daily_schedule", status="sent")
+    assert notice_intake.intake(tmp_path, datetime.now(notice_intake.SYDNEY)) == []
+    assert not notice_intake.is_error(pending)
+    assert "自動重試" in pending

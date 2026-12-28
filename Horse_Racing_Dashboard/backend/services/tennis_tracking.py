@@ -188,12 +188,17 @@ def _shadow_arms(c, log_dir=None):
             old_baseline = reading.result.get("baseline") or featured.performance([])
         progress = None
         if arm.name == "pre_max20":
-            cmp = featured_shadow.live_max20_comparison(c)
-            from tennis_wc.publish.telegram import load_forward_state
             state = load_forward_state(log_dir)
-            verdict = (state.get(featured.max20_state_key(featured_shadow.LIVE_MAX20_FINAL)) or state.get(featured.max20_state_key(featured_shadow.LIVE_MAX20_INTERIM)) or {}).get("verdict")
-            target = (featured_shadow.LIVE_MAX20_FINAL if featured.max20_state_key(featured_shadow.LIVE_MAX20_INTERIM) in state
-                      else featured_shadow.LIVE_MAX20_INTERIM)
+            final = state.get(featured.max20_state_key(featured_shadow.LIVE_MAX20_FINAL))
+            frozen = final or state.get(featured.max20_state_key(featured_shadow.LIVE_MAX20_INTERIM)) or {}
+            cmp = (final or {}).get("comparison") or featured_shadow.live_max20_comparison(c)
+            verdict = frozen.get("verdict")
+            verdict_note = (frozen.get("comparison") or {}).get("verdict_note")
+            target = featured_shadow.LIVE_MAX20_FINAL if frozen else featured_shadow.LIVE_MAX20_INTERIM
+            if frozen:
+                stage = "final" if final else "interim"
+                verdict_settled = frozen.get("settled")
+                latest_settled = None if final else cmp["live"]["settled"]
             perf, real = cmp["shadow"], None
             dates = featured_shadow.paired_days(c, arm.name, min((r[0] for r in featured_shadow._max20_runs(c)), default="9999-12-31"))
             progress = {"settled": cmp["live"]["settled"], "target": target, "paired_days": cmp["paired_days"], "days": cmp["days"]}
@@ -263,6 +268,16 @@ def export_tennis_tracking(db_path, log_dir=None):
         "source_counts": {},
         "warnings": [],
     }
+    import sys
+    src = Path(__file__).resolve().parents[3] / "tennis-wong-choi" / "src"
+    if str(src) not in sys.path:
+        sys.path.append(str(src))
+    try:   # EXP-20261227-02 A：開關開住而且凍結模型讀得到先標
+        from tennis_wc.model import ml_alone
+        if ml_alone.active():
+            result["ml_alone_trial"] = {"label": ml_alone.LABEL, "tooltip": ml_alone.TOOLTIP}
+    except (ImportError, AttributeError):
+        pass
     if not db_path or not Path(db_path).is_file():
         result["warnings"] = ["tennis_tracking_database_unavailable"]
         return result
@@ -356,10 +371,6 @@ def export_tennis_tracking(db_path, log_dir=None):
             # Read separately so a database without the table adds no warning.
             prop_by_id = {r["id"]: r for r in sources["prop_tracker"] or []}
             featured_rows = _rows(c, "featured_picks") or []
-            import sys
-            src = Path(__file__).resolve().parents[3] / "tennis-wong-choi" / "src"
-            if str(src) not in sys.path:
-                sys.path.append(str(src))
             from tennis_wc.select.visible_price import visible_price
             predictions = _match_predictions(c, [f.get("match_id") for f in featured_rows])
             for f in featured_rows:

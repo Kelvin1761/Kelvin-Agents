@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from conftest import configure_test_db
+from conftest import complete_pick_evidence, configure_test_db
 
 import tennis_wc.select.featured as F
 import tennis_wc.select.featured_shadow as S
@@ -64,7 +64,7 @@ def db(tmp_path, monkeypatch):
 def cand(prop_id, match_id, edge=0.1, odds=2.0):
     return F.Candidate(prop_id=prop_id, match_id=match_id, market_key="first_set_winner_1", selection="A",
                        match_label=f"M{match_id}", start_time_utc="2026-12-30T01:00:00Z",
-                       odds=odds, edge=edge, ev=0.05, model_prob=0.5)
+                       odds=odds, edge=edge, ev=0.05, model_prob=0.5, frozen_evidence_json=complete_pick_evidence())
 
 
 # ---------------------------------------------------------------- 第 2 點：一條揀注規則
@@ -86,8 +86,9 @@ def test_k253_thresholds_unchanged_and_apply_on_every_date(db, monkeypatch):
     assert (F.ODDS_CAP, F.MAX_DISAGREEMENT, F.MAX_PER_DAY, F.MIN_DATA_QUALITY) == (3.0, 0.20, 10, 0.65)
 
 
-def test_new_rule_has_no_daily_cap_but_older_days_keep_ten(db, monkeypatch):
-    monkeypatch.setattr(F, "RULE", F.K253_RULE)
+@pytest.mark.parametrize("rule", F.K253_RULES)
+def test_new_rule_has_no_daily_cap_but_older_days_keep_ten(db, monkeypatch, rule):
+    monkeypatch.setattr(F, "RULE", rule)
     pool = [cand(i, i, edge=0.05 + i / 1000) for i in range(1, 26)]
     assert F.daily_cap("2026-12-28") == 10 and F.daily_cap(F.K253_SINCE) is None
     assert len(F.choose(pool, set(), F.daily_cap(F.K253_SINCE))) == 25
@@ -97,9 +98,10 @@ def test_new_rule_has_no_daily_cap_but_older_days_keep_ten(db, monkeypatch):
     assert F.count_label(12, F.K253_SINCE) == "12 注" and F.count_label(3, "2026-12-28") == "3／10 注"
 
 
-def test_record_takes_every_qualifier_across_passes(db, monkeypatch):
-    monkeypatch.setattr(F, "RULE", F.K253_RULE)
-    monkeypatch.setattr(F, "rule_pool", lambda conn, pool, *a, **k: pool)
+@pytest.mark.parametrize("rule", F.K253_RULES)
+def test_record_takes_every_qualifier_across_passes(db, monkeypatch, rule):
+    monkeypatch.setattr(F, "RULE", rule)
+    monkeypatch.setattr(F, "main_tier", lambda *a: True)
     first = F.record(db, F.K253_SINCE, "21:00", pool=[cand(i, i) for i in range(1, 16)])
     more = F.record(db, F.K253_SINCE, "23:00", pool=[cand(i, i) for i in range(1, 19)])
     assert (len(first), len(more)) == (15, 3) and more[-1]["rank"] == 18
@@ -555,6 +557,9 @@ def test_forward_state_corrupt_is_not_unjudged(tmp_path):
     (tmp_path / T.FORWARD_STATE).write_text('{broken')
     with pytest.raises(ValueError):
         T.load_forward_state(tmp_path, strict=True)
+    with pytest.raises(ValueError):
+        T.forward_milestone(tmp_path)
+    assert (tmp_path / T.FORWARD_STATE).read_text() == '{broken'
 
 
 def test_cap3_full_unfrozen_records_first_pass(mem):

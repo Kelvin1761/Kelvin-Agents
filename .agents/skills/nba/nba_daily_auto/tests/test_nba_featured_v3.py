@@ -177,3 +177,12 @@ def test_shadow_retry_preserves_settled_and_rejects_unreadable_availability(tmp_
     updated = json.loads(result.read_text())['arms']
     assert updated['v2_card'][0] == settled
     assert updated['v3_card'][0]['state'] == 'won'
+
+
+def test_new_official_card_does_not_replace_frozen_v3_shadow(tmp_path, monkeypatch):
+    different = {**FILL, "player": "Official Only", "official_source": "new_base"}
+    side = {**V3_SIDE, "featured_official": {"featured": [], "featured_backfill": [different]}}
+    _, frozen = record(tmp_path, monkeypatch, {"A_B": side}, [("A_B", "featured_backfill", FILL)])
+    assert names(frozen["arms"]["v3_card"]) == ["Q"]
+    assert names(frozen["arms"]["v2_card"]) == ["P"]
+    assert "Official Only" not in json.dumps(frozen)

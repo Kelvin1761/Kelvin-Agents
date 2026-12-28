@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import sys
 from pathlib import Path
@@ -10,6 +11,14 @@ ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
+
+
+def complete_pick_evidence() -> str:
+    profile = {"matches": 20, "serve": {"hold_rate": 0.75}}
+    evidence = {"version": 1, "elo_code": "v2", "match_prediction_id": None,
+                "profiles": {"serve_return": {"1": profile, "2": profile}}}
+    return json.dumps({"prop": {"pricing_evidence_json": json.dumps(evidence)},
+                       "match": {"player_a_id": 1, "player_b_id": 2}})
 
 
 def configure_test_db(tmp_path, monkeypatch) -> Path:
@@ -101,3 +110,5 @@ def _pin_elo_version(monkeypatch):
     monkeypatch.setattr(match, "ELO_VERSION", "v1")
     monkeypatch.setattr(match, "ELO_V2_SINCE", None)
     monkeypatch.setattr(featured, "RULE", featured.MAX20_RULE)
+    # 機器學習勝率（EXP-20261227-02）測試預設閂；新行為由測試自己明確開
+    monkeypatch.setenv("TENNIS_ML_ALONE", "0")

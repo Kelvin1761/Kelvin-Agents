@@ -1358,6 +1358,7 @@ def test_dashboard_retry_alerts_once_then_finishes_owed_followup(tmp_path, monke
     monkeypatch.setattr(schedule, "update_pit_sections_async", lambda: updates.append("pit"))
     monkeypatch.setattr(schedule, "update_calibration_shadow_async", lambda: updates.append("cal"))
     monkeypatch.setattr(schedule, "notify", lambda text, **k: sent.append(text) or (delivered.pop(0) if delivered else True))
+    monkeypatch.setattr(schedule, "notify_key", lambda key, text, **k: sent.append(text) or "sent")
     monkeypatch.setattr(schedule, "publish_dashboard_meetings", lambda *a: (1, "down"))
     for _ in range(3):          # 第一次發送失敗要再試；成功之後唔再推
         assert schedule.run_postrace(state, state_path) == schedule.EXIT_TEMPORARY
@@ -1369,7 +1370,7 @@ def test_dashboard_retry_alerts_once_then_finishes_owed_followup(tmp_path, monke
     # 網站已更新但收尾之前斷咗：只剩欠帳都要補做
     schedule.save_state(state_path, {**state, "postrace_followup": [str(meeting)]})
     assert schedule.run_postrace(schedule.load_state(state_path), state_path) == schedule.EXIT_OK
-    assert updates == ["pit", "cal"] * 2
+    assert updates == ["pit", "cal"]
     assert "postrace_followup" not in schedule.load_state(state_path)
 
 
@@ -1423,3 +1424,260 @@ def test_watch_legacy_marker_survives_unreadable_notice(tmp_path, k221_transport
     monkeypatch.setattr(schedule.racing_telegram, '_read_notice', original)
     schedule.run_watch(schedule.load_state(state_path), state_path, meeting=WATCH_MEETING)
     assert sent == []
+
+
+# ── 賽後：結算待辦、入庫重試、影子帳獨立重試 ─────────────────────────
+POSTRACE_DAY = "2026-12-20"
+POSTRACE_EVENT = f"{POSTRACE_DAY}|ShaTin"
+
+
+def _postrace_env(tmp_path, monkeypatch, *, store_ok=lambda: True, reflector=None, shadow_code=0):
+    """假賽後環境：記低每個子程序／入庫／結算；報告由假覆盤寫。"""
+    root = tmp_path / "racing"
+    meeting = root / f"{POSTRACE_DAY}_ShaTin"
+    meeting.mkdir(parents=True)
+    (meeting / "Race_1_Logic.json").write_text("{}")
+    calls = {"cmd": [], "store": 0, "settle": [], "notify": []}
+
+    def run_cmd(cmd, **_):
+        calls["cmd"].append(Path(cmd[1]).name)
+        if Path(cmd[1]) == schedule.REFLECTOR:
+            if reflector:
+                reflector()
+            (meeting / "HKJC_Reflection_Report.md").write_text("done")
+        if Path(cmd[1]) in (schedule.SHADOW_MONITOR, schedule.REVERSE_BIAS_SHADOW):
+            return shadow_code, "shadow down" if shadow_code else '{"status": "settled"}'
+        return 0, ""
+
+    def store(_):
+        calls["store"] += 1
+        return {"stored": {"status": "ok"} if store_ok() else {"status": "failed", "error": "db down"}}
+
+    monkeypatch.setattr(schedule, "HK_RACING", root)
+    monkeypatch.setattr(schedule, "hk_today", lambda: date(2026, 12, 23))
+    monkeypatch.setattr(schedule, "run_cmd", run_cmd)
+    monkeypatch.setattr(schedule, "store_meeting_results", store)
+    monkeypatch.setattr(schedule, "record_settlement_for_event",
+                        lambda **kw: calls["settle"].append(kw) or {"status": "created"})
+    monkeypatch.setattr(schedule, "capture_postrace_artifacts", lambda *a, **k: ())
+    monkeypatch.setattr(schedule, "notify", lambda text, **k: calls["notify"].append(text) or True)
+    monkeypatch.setattr(schedule, "notify_key", lambda key, text, **k: calls["notify"].append(text) or "sent")
+    for name in ("step_benter_stage2", "mirror_meeting", "step_exotic_shadow", "update_post_review_async",
+                 "forward_tracker_remind", "update_pit_sections_async", "update_calibration_shadow_async",
+                 "log_incomplete_results"):
+        monkeypatch.setattr(schedule, name, lambda *a, **k: {})
+    monkeypatch.setattr(schedule, "benter_retry_meetings", lambda: [])
+    monkeypatch.setattr(schedule, "refresh_dashboard_after_results", lambda *a, **k: True)
+    return meeting, calls
+
+
+def _deployed_state(meeting, snapshot="snap-A"):
+    return {"meetings": {POSTRACE_EVENT: {"latest_snapshot": str(meeting / snapshot),
+                                          "latest_evidence": {"decision_id": "wc:hkjc:decision:A"}}},
+            "notifications": {}}
+
+
+def test_postrace_marks_settlement_owed_before_reflector(tmp_path, monkeypatch):
+    """報告寫完、證據未入帳之前斷咗：下次照補，唔可以因為有報告就當做完。"""
+    def crash():
+        (meeting / "HKJC_Reflection_Report.md").write_text("done")
+        raise KeyboardInterrupt
+    meeting, calls = _postrace_env(tmp_path, monkeypatch, reflector=lambda: crash())
+    state_path = tmp_path / "state.json"
+    with pytest.raises(KeyboardInterrupt):
+        schedule.run_postrace(_deployed_state(meeting), state_path)
+    saved = schedule.load_state(state_path)
+    assert schedule.pending_postrace_meetings(state=saved) == [meeting]
+
+
+def test_store_failure_retries_store_only_without_resealing(tmp_path, monkeypatch):
+    """證據封咗但入庫失敗：下次只重試入庫，唔重跑覆盤、唔重封（總帳變咗都唔重封）；入庫成功先清。"""
+    ok = iter([False, False, True])
+    meeting, calls = _postrace_env(tmp_path, monkeypatch, store_ok=lambda: next(ok))
+    state_path = tmp_path / "state.json"
+    state = _deployed_state(meeting)
+    assert schedule.run_postrace(state, state_path) == schedule.EXIT_TEMPORARY
+    assert state["meetings"][meeting.name]["results_store_pending"] is True
+    ledger = state_path.parent / schedule.DEFAULT_SHADOW_LEDGER_NAME
+    ledger.write_text("總帳之後變咗")
+    assert schedule.run_postrace(state, state_path) == schedule.EXIT_TEMPORARY
+    assert schedule.run_postrace(state, state_path) == schedule.EXIT_OK
+    assert calls["store"] == 3 and len(calls["settle"]) == 1
+    assert calls["cmd"].count(schedule.REFLECTOR.name) == 1
+    assert "results_store_pending" not in state["meetings"][meeting.name]
+    assert schedule.pending_postrace_meetings(state=state) == []
+
+
+def test_shadow_settlement_retried_independently_then_expires_once(tmp_path, monkeypatch):
+    """影子帳結算失敗：十四日窗內獨立重試（唔重跑覆盤、唔重封）；過咗窗停試，只報一次。"""
+    meeting, calls = _postrace_env(tmp_path, monkeypatch, shadow_code=1)
+    state_path = tmp_path / "state.json"
+    state = _deployed_state(meeting)
+    assert schedule.run_postrace(state, state_path) == schedule.EXIT_OK
+    record = state["meetings"][meeting.name]
+    assert record["shadow_monitor"]["status"] == "pending"
+    assert record["reverse_bias_shadow"]["status"] == "settlement_pending"
+    assert schedule.pending_postrace_meetings(state=state) == []      # 覆盤本身已完成
+    calls["cmd"].clear()
+    assert schedule.run_postrace(state, state_path) == schedule.EXIT_OK   # 窗內再試，仍然失敗
+    assert calls["cmd"] == [schedule.SHADOW_MONITOR.name, schedule.REVERSE_BIAS_SHADOW.name]
+    monkeypatch.setattr(schedule, "hk_today", lambda: date(2027, 1, 4))         # 第 15 日
+    calls["cmd"].clear()
+    for _ in range(2):
+        schedule.run_postrace(state, state_path)
+    assert calls["cmd"] == [] and len(calls["settle"]) == 1
+    expired = [text for text in calls["notify"] if "停止重試" in text]
+    assert len(expired) == 1 and meeting.name in expired[0]
+    assert record["shadow_monitor"]["status"] == "expired"
+
+
+def test_shadow_retry_success_marks_settled(tmp_path, monkeypatch):
+    meeting, calls = _postrace_env(tmp_path, monkeypatch)
+    (meeting / "HKJC_Reflection_Report.md").write_text("done")
+    state = {"meetings": {meeting.name: {"shadow_monitor": {"status": "pending"}}}}
+    assert schedule.run_postrace(state, tmp_path / "state.json") == schedule.EXIT_OK
+    assert calls["cmd"] == [schedule.SHADOW_MONITOR.name]
+    assert state["meetings"][meeting.name]["shadow_monitor"]["status"] == "settled"
+
+
+def test_results_stored_accepts_database_only_status():
+    assert schedule._results_stored({"stored": {"status": "no_results"}})
+    assert not schedule._results_stored({"stored": {"status": "failed"}})
+    assert not schedule._results_stored({})
+
+
+def test_results_stored_requires_successful_stats():
+    assert not schedule._results_stored({'stored': {'status': 'ok'}, 'stats': {'exit': 1}})
+    assert not schedule._results_stored({'stored': {'status': 'ok'}, 'stats': {'error': 'disk'}})
+    assert schedule._results_stored({'stored': {'status': 'ok'}, 'stats': {'exit': 0}})
+
+
+def test_store_interruption_resumes_followup_after_success(tmp_path, monkeypatch):
+    meeting, calls = _postrace_env(tmp_path, monkeypatch)
+    state_path = tmp_path / 'state.json'
+    state = _deployed_state(meeting)
+    monkeypatch.setattr(schedule, 'store_meeting_results', lambda _: (_ for _ in ()).throw(KeyboardInterrupt()))
+    with pytest.raises(KeyboardInterrupt):
+        schedule.run_postrace(state, state_path)
+    saved = schedule.load_state(state_path)
+    assert str(meeting) in saved['postrace_followup']
+    assert not calls['notify']
+    steps = []
+    monkeypatch.setattr(schedule, 'store_meeting_results', lambda _: {'stored': {'status': 'ok'}})
+    monkeypatch.setattr(schedule, 'update_pit_sections_async', lambda: steps.append('sections'))
+    assert schedule.run_postrace(saved, state_path) == schedule.EXIT_OK
+    assert steps == ['sections'] and len(calls['notify']) == 1
+    assert schedule.run_postrace(saved, state_path) == schedule.EXIT_OK
+    assert len(calls['notify']) == 1
+
+
+def test_reverse_bias_no_results_remains_pending(tmp_path, monkeypatch):
+    monkeypatch.setattr(schedule, 'run_cmd', lambda *a, **k: (0, '{"status": "no_results"}'))
+    record = {}
+    assert not schedule._settle_shadow('reverse_bias_shadow', tmp_path, tmp_path / 'state.json', record)
+    assert record['reverse_bias_shadow']['status'] == 'settlement_pending'
+
+
+def test_postrace_recovers_review_and_dashboard_after_store_interruption(tmp_path, monkeypatch):
+    meeting, calls = _postrace_env(tmp_path, monkeypatch)
+    state_path = tmp_path / 'state.json'
+    updates = []
+    monkeypatch.setattr(schedule, 'update_post_review_async', lambda paths: (_ for _ in ()).throw(KeyboardInterrupt()))
+    monkeypatch.setattr(schedule, 'refresh_dashboard_after_results', lambda *a, **k: updates.append('dashboard') or True)
+    with pytest.raises(KeyboardInterrupt):
+        schedule.run_postrace(_deployed_state(meeting), state_path)
+    monkeypatch.setattr(schedule, 'update_post_review_async', lambda paths: updates.append('review'))
+    schedule.run_postrace(schedule.load_state(state_path), state_path)
+    assert updates == ['review', 'dashboard']
+
+
+def test_postrace_notification_not_repeated_after_interruption(tmp_path, monkeypatch, k221_transport):
+    notify_key = schedule.notify_key
+    meeting, calls = _postrace_env(tmp_path, monkeypatch)
+    sent, _ = k221_transport
+    monkeypatch.setattr(schedule, 'notify_key', notify_key)
+    original_save = schedule.save_state
+    def interrupt_after_notice(path, state):
+        if state.get('postrace_followup') == []:
+            raise KeyboardInterrupt()
+        return original_save(path, state)
+    monkeypatch.setattr(schedule, 'save_state', interrupt_after_notice)
+    state_path = tmp_path / 'state.json'
+    with pytest.raises(KeyboardInterrupt):
+        schedule.run_postrace(_deployed_state(meeting), state_path)
+    monkeypatch.setattr(schedule, 'save_state', original_save)
+    schedule.run_postrace(schedule.load_state(state_path), state_path)
+    assert len(sent) == 1
+
+
+def test_shadow_expiry_uses_per_meeting_deduplication(tmp_path, monkeypatch):
+    key = '2026-12-20_ShaTin'
+    state = {'meetings': {key: {'reverse_bias_shadow': {'status': 'settlement_pending'}}}}
+    notices = []
+    monkeypatch.setattr(schedule, 'notify_key', lambda k, text, **kw: notices.append(k) or 'sent')
+    monkeypatch.setattr(schedule, 'notify', lambda *a, **kw: pytest.fail('必須用 notify_once'))
+    schedule.retry_shadow_settlements(state, tmp_path / 'state.json', skip=set(), today=date(2027, 1, 4))
+    assert notices == [f'hkjc-shadow-expired:{key}']
+    assert state['meetings'][key]['reverse_bias_shadow']['status'] == 'expired'
+
+
+def test_postrace_notification_pending_does_not_block_batch_updates(tmp_path, monkeypatch):
+    meeting, calls = _postrace_env(tmp_path, monkeypatch)
+    updates = []
+    monkeypatch.setattr(schedule, 'update_pit_sections_async', lambda: updates.append('pit'))
+    monkeypatch.setattr(schedule, 'update_calibration_shadow_async', lambda: updates.append('cal'))
+    monkeypatch.setattr(schedule, 'notify_key', lambda *a, **k: 'pending')
+    state = _deployed_state(meeting)
+    assert schedule.run_postrace(state, tmp_path / 'state.json') == schedule.EXIT_OK
+    assert updates == ['pit', 'cal']
+    assert str(meeting) in state['postrace_followup']
+    assert schedule.run_postrace(state, tmp_path / 'state.json') == schedule.EXIT_OK
+    assert updates == ['pit', 'cal']
+
+
+def test_postrace_notification_identifies_missing_race(tmp_path, monkeypatch):
+    meeting, calls = _postrace_env(tmp_path, monkeypatch)
+    (meeting / 'Race_2_Logic.json').write_text('{}')
+    monkeypatch.setattr(schedule, 'log_incomplete_results', lambda: None)
+    monkeypatch.syspath_prepend(str(schedule.RESULTS_DB_SCRIPTS))
+    import hkjc_results_db
+    monkeypatch.setattr(hkjc_results_db, 'load_full_day_results', lambda _: {})
+    monkeypatch.setattr(hkjc_results_db, 'valid_races', lambda _: {'1'})
+    (meeting / 'test全日賽果.json').write_text('{}')
+    assert schedule.run_postrace(_deployed_state(meeting), tmp_path / 'state.json') == schedule.EXIT_OK
+    assert any('欠第 2 場賽果' in text for text in calls['notify'])
+
+
+@pytest.mark.parametrize('interrupted', ['pit', 'cal'])
+def test_postrace_batch_updates_resume_after_interruption(tmp_path, monkeypatch, interrupted):
+    meeting, _ = _postrace_env(tmp_path, monkeypatch)
+    state_path = tmp_path / 'state.json'
+    updates = []
+    def update(name):
+        updates.append(name)
+        if name == interrupted:
+            raise KeyboardInterrupt()
+    monkeypatch.setattr(schedule, 'update_pit_sections_async', lambda: update('pit'))
+    monkeypatch.setattr(schedule, 'update_calibration_shadow_async', lambda: update('cal'))
+    with pytest.raises(KeyboardInterrupt):
+        schedule.run_postrace(_deployed_state(meeting), state_path)
+    updates.clear()
+    monkeypatch.setattr(schedule, 'update_pit_sections_async', lambda: updates.append('pit'))
+    monkeypatch.setattr(schedule, 'update_calibration_shadow_async', lambda: updates.append('cal'))
+    assert schedule.run_postrace(schedule.load_state(state_path), state_path) == schedule.EXIT_OK
+    assert updates == ['pit', 'cal']
+
+
+def test_failed_review_retry_does_not_restart_batch_updates(tmp_path, monkeypatch):
+    meeting, _ = _postrace_env(tmp_path, monkeypatch)
+    state_path = tmp_path / 'state.json'
+    updates = []
+    monkeypatch.setattr(schedule, 'update_pit_sections_async', lambda: updates.append('pit'))
+    monkeypatch.setattr(schedule, 'update_calibration_shadow_async', lambda: updates.append('cal'))
+    monkeypatch.setattr(schedule, 'update_post_review_async', lambda paths: False)
+    state = _deployed_state(meeting)
+    for _ in range(3):
+        assert schedule.run_postrace(state, state_path) == schedule.EXIT_TEMPORARY
+    monkeypatch.setattr(schedule, 'update_post_review_async', lambda paths: True)
+    assert schedule.run_postrace(state, state_path) == schedule.EXIT_OK
+    assert updates == ['pit', 'cal']

@@ -1,8 +1,8 @@
 # Tennis Wong Choi
 
-Prices Sportsbet tennis player props from a match model, picks up to 10 精選
-a day (one per match), and tracks them as a pre-registered paper forward test
-(EXP-20261105-10). No real money until that test passes.
+Prices Sportsbet tennis player props from a match model and tracks 精選 on paper.
+From the 2026-12-29 match date, K253 records one pick per qualifying match with no daily cap.
+Earlier match dates retain the ten-pick limit.
 
 Rebuilt 2026-11-06 (`docs/plans/2026-11-06-tennis-rebuild-log.md`): one
 ledger, seven priced families, prices proven identical to the old engine by
@@ -16,7 +16,7 @@ replay (`docs/experiments/patches/tennis_rebuild/`).
 | `store/` | schema and migrations, the ledger, pricing evidence, market captures, result consensus, predictions, manual live bets |
 | `model/` | match model (`match.py`, Elo, `features/`), serve/hold, simulator, set table, market blend, as-of history reads |
 | `pricing/` | prop quotes → ledger rows (`props.price_date`) |
-| `select/featured.py` | 精選: one per match, edge → EV → odds, ≤10 a day, frozen at first price |
+| `select/featured.py` | 精選: one per match, edge → EV → odds, frozen at first selection |
 | `settle/` | results fetch and prop settlement |
 | `publish/` | report file, Telegram, weekly timing check, dashboard deploy |
 | `run.py`, `monitor.py` | the daily pipeline (`price_day`, `review_day`, `settle_backlog`, `readiness`) and silent-failure alarms |
@@ -26,9 +26,24 @@ replay (`docs/experiments/patches/tennis_rebuild/`).
 - 正式勝算用 v2：讀**開波前最新**評分（`player_elo_history_v2`），場地分佔 35%、整體分佔 65%。舊版 v1 讀遲一場嘅評分，場地分佔 65%。
 - 任何一位球員冇開波前評分，成場照用 v1，唔會兩把尺撈埋。v2 重建失敗就清走 v2 表，全部退返 v1。
 - 每場兩套都會寫低。`select/elo_forward.py` 喺 600／1,500 場（最少 20 個賽日）各判一次：新版減舊版 log-loss 嘅 95% CI 下界 >0 就建議退回，否則維持。
-- 精選改用新規則 `featured-elo2-cap3-max20-v1`，由零計數，唔同舊序列混。
+- Elo v2 試行初期用 `featured-elo2-cap3-max20-v1`。2026-12-29 賽日起用 `featured-k253-v1`，實力分退回 v1 就用 `featured-k253-elo1-v1`；兩條序列分開計。
 - 退回：`model/match.py` 將 `ELO_VERSION` 改返 `"v1"`，標籤同規則會跟住退。
 - 證據同限制（更準，但**未贏到市場**）：[EXP-20261224-38](../docs/experiments/EXP-20261224-38-tennis-elo-shadow-forward.md)。
+
+## 機器學習勝率（試上線・forward 監察）
+
+- Kelvin 已批准試用 EXP-20261227-02 A。Manifest 嘅現行公式對比、12% 收縮、年度凍結同程式一致性都過閘。12-28 核對時正式資料根未有模型檔，A 未啟用，照用現行公式。
+  33,327 場配對嘅每場 log-loss 差（A 減現行公式）係 −0.007806 [−0.009603, −0.006010]；兩邊同做 12% 收縮後係 −0.006853 [−0.008389, −0.005318]；年度凍結係 −0.007733 [−0.009594, −0.005872]。
+- 輸入由 `model/features/ml_inputs.py` 砌，同訓練表（tennis2）同一份 code；模型係凍結純數字樹（`model/ml_alone.py` 純 Python 計），
+  檔放資料根 `models/`，repo 只放 `model/resources/ml_alone_manifest.json`（sha256、樹數、訓練截止日、輸入欄、上線閘結果）。
+- 正式快照冇場地時，A 用已喺定價同開賽之前入庫嘅往年同站場地版本。`pricing.model.ml_alone.surface_source` 記低來自正式場地定往年版本。舊公式照用正式快照。
+- 舊公式（v2 底＋加減分）照計；只有成功使用 A 嘅場次先記 `pricing.model.ml_alone.formula_probability`。冇開波前 v2 評分、級別／巡迴賽唔喺訓練範圍、
+  模型讀唔到或者 sha 對唔上 → 該場用返舊公式，`ml_alone.reason` 寫明原因。manifest 未填或者未證明好過正式勝率 → 全部用舊公式。
+- 撤回監察（上線前寫死，`select/ml_forward.py`）：3,000 場（最少 20 個賽日），A 減舊公式 log-loss 95% CI 下界 >0 就建議撤回，夠數推 Telegram。
+  v2 實力分監察（`elo_forward.py`）照舊比 v2 公式對 v1，唔受 A 影響。
+- 退回：環境變數 `TENNIS_ML_ALONE=0`。
+- 模型用到 2025-12-17，年度凍結實測最長 399 日，2027-01-21 前要重新凍結。387 場程式一致性核對最大 logit 差係 0，歷史賽前入庫時點仍未證實。
+  **未證明贏到莊家**。淡季冇有效 A 精選對照。K253 首 250 注嘅 ROI 量度成套揀注規則嘅表現；A 對精選回報嘅獨立影響仍然未知。A 沿用該賽日嘅精選規則。查某注有冇用 A，跟封存嘅 `match_prediction_id` 睇預測嘅 `pricing.model.ml_alone.used`。
 
 ## Commands
 

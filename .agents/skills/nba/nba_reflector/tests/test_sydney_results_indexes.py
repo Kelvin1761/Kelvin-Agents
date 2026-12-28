@@ -95,6 +95,8 @@ def test_failed_index_blocks_archive_and_preserves_settlement(tmp_path, monkeypa
     brief = json.loads(path.read_text())
     assert brief['games'] == existing['games'] and brief['index_partial']
     assert not results_are_final(path)[0]
+    from nba_results_brief import archived_results
+    assert json.dumps(existing).encode() in archived_results(tmp_path).values()
 
 
 def test_void_remains_frozen_after_final(tmp_path, monkeypatch):
@@ -151,3 +153,47 @@ def test_48h_final_evidence_and_unknown_status(tmp_path, monkeypatch, case):
     else:
         assert not game.get('void_reason')
         assert game['status'] == ('Unconfirmed' if case == 'final_missing_box' else 'Final')
+
+
+def test_archive_error_after_all_games_are_fetched_is_retryable(tmp_path, monkeypatch):
+    import nba_results_brief as helper
+    path = tmp_path / 'Results_Brief_2026-10-20.json'
+    original = b'{ "old": true }'
+    path.write_bytes(original)
+    games = [{'gameId': tag, 'awayTeam': {'teamTricode': tag.split('_')[0]},
+              'homeTeam': {'teamTricode': tag.split('_')[1]}} for tag in ('BOS_DET', 'NYK_MIA')]
+    monkeypatch.setattr(fetch, 'fetch_espn_events', lambda day: ([], True))
+    monkeypatch.setattr(fetch, 'fetch_scoreboard', lambda *args: games)
+    seen = []
+    def process(game, **kw):
+        seen.append(game['gameId'])
+        return {'game_id': game['gameId'], 'final_score': 'ok', 'blowout': False}
+    monkeypatch.setattr(fetch, 'process_game', process)
+    monkeypatch.setattr(sys, 'argv', ['fetch', '--date', '2026-10-20', '--dir', str(tmp_path)])
+    with monkeypatch.context() as patch:
+        patch.setattr(helper, '_archive', mock.Mock(side_effect=ValueError('corrupt archive')))
+        with pytest.raises(RuntimeError, match='previous'):
+            fetch.main()
+    assert seen == ['BOS_DET', 'NYK_MIA'] and path.read_bytes() == original
+    fetch.main()
+    assert [g['game_id'] for g in json.loads(path.read_bytes())['games']] == seen[:2]
+
+
+def test_failed_index_and_failed_archive_keep_final_gate_closed(tmp_path, monkeypatch):
+    import nba_results_brief as helper
+    from nba_daily_review_archive import results_are_final
+    path = tmp_path / 'Results_Brief_2026-10-20.json'
+    brief = {'_version': 'RESULTS_BRIEF_V1', 'date': '2026-10-20',
+             'games': [{'game_id': 'espn:1', 'status': 'Final'}]}
+    original = json.dumps(brief).encode()
+    path.write_bytes(original)
+    monkeypatch.setattr(fetch, 'fetch_espn_events', lambda day: ([], False))
+    monkeypatch.setattr(sys, 'argv', ['fetch', '--date', '2026-10-20', '--dir', str(tmp_path)])
+    with monkeypatch.context() as patch:
+        patch.setattr(helper, '_archive', mock.Mock(side_effect=PermissionError('denied')))
+        with pytest.raises(RuntimeError, match='previous'):
+            fetch.main()
+    assert path.read_bytes() == original
+    assert results_are_final(path) == (False, 'results_index_partial')
+    helper.write_results_brief(path, brief)
+    assert results_are_final(path) == (True, 'final')

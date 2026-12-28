@@ -10,7 +10,8 @@ import json
 from pathlib import Path
 from typing import Any, Iterable
 
-from nba_engine.featured import BACKFILL_RULES, daily_top, describe
+from nba_engine.featured import (BACKFILL_RULES, NEW_BASE_LABEL, NEW_BASE_TOOLTIP, daily_top, describe,
+                                 official_card_fields)
 
 HEADER_NOTE = "前向測試 EXP-20261110-01：未證實賺錢，唔好落真錢。每場一注、每日最多 10 注。"
 HOW_TO_FIND = ("Sportsbet 搵法：Basketball → NBA → 揀返場波 → All → 展開 Player Points／Rebounds／Assists／"
@@ -33,6 +34,7 @@ def snapshot_picks(snapshot: Path, *, errors: list[str] | None = None) -> list[d
             if errors is not None:
                 errors.append(sidecar.name)
             continue
+        payload = official_card_fields(payload)
         for pick in payload.get("featured") or []:
             if isinstance(pick, dict) and isinstance(pick.get("edge"), (int, float)):
                 picks.append({**pick, "game_tag": tag})
@@ -53,12 +55,16 @@ def snapshot_picks(snapshot: Path, *, errors: list[str] | None = None) -> list[d
 
 
 def _line(i: int, pick: dict) -> str:
+    ev = f"｜模型 EV {pick['ev'] * 100:+.1f}%" if "ev" in pick else ""
     return (f"{i}. {pick['game_tag'].replace('_', '@')}｜{describe(pick)} @{pick['price']:g}{'（補位）' if pick.get('rule') in BACKFILL_RULES else ''}\n"
-            f"   模型 {pick['p_model'] * 100:.0f}% 對 市場 {pick['p_fair'] * 100:.0f}%（{pick['edge'] * 100:+.1f}pp）")
+            f"   模型 {pick['p_model'] * 100:.0f}% 對 市場 {pick['p_fair'] * 100:.0f}%（{pick['edge'] * 100:+.1f}pp）{ev}")
 
 
-def card(target_date: str, picks: list[dict]) -> str:
-    lines = [f"⭐ NBA 大細盤精選（紙上盤）｜{target_date}", HEADER_NOTE, ""]
+def card(target_date: str, picks: list[dict], *, trial=False) -> str:
+    lines = [f"⭐ NBA 大細盤精選（紙上盤）｜{target_date}", HEADER_NOTE]
+    if trial or any("official_source" in p for p in picks):
+        lines.append(f"{NEW_BASE_LABEL}｜{NEW_BASE_TOOLTIP}")
+    lines.append("")
     if not picks:
         lines.append("今晚冇大細盤精選符合條件（亦可能係 Sportsbet 未開盤）。")
     else:

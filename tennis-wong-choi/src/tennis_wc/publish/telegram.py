@@ -150,9 +150,7 @@ def publish_featured(match_date: str, run_label: str, *, main: bool, before_send
         now = datetime.now(timezone.utc)
         run_id = featured.default_run_id(run_label, now)   # 同一輪 live／shadow 共用，逐輪配對（EXP-20261130-01）
         pool = featured.candidates(conn, match_date, now, require_complete=False)
-        complete_pool = featured.complete_candidates(pool) if match_date >= featured.DATA_GATE_SINCE else pool
-        live_pool = featured.rule_pool(conn, complete_pool, match_date)   # 揀注規則只喺 featured.rule_pool 定義（K253）
-        added = featured.record(conn, match_date, run_label, now=now, run_id=run_id, pool=live_pool)
+        added = featured.record(conn, match_date, run_label, now=now, run_id=run_id, pool=pool)
         try:
             # Paper-only shadow arms (EXP-20261116-14); never sent, never block 精選.
             try:
@@ -161,7 +159,7 @@ def publish_featured(match_date: str, run_label: str, *, main: bool, before_send
                 _LOG.warning("shadow 凍結狀態讀唔到：%s", exc)
                 shadow_state = False
             featured_shadow.record(conn, match_date, run_label, now=now, run_id=run_id,
-                                   candidates=pool, complete_pool=complete_pool, state=shadow_state)
+                                   candidates=pool, state=shadow_state)
         except Exception as exc:  # noqa: BLE001
             _LOG.warning("精選 shadow arms skipped: %s", exc)
         try:
@@ -252,22 +250,62 @@ def send_roi_board(match_date: str, today: str) -> bool:
     return notify(board.render(updated="tennis", today=today), audience="content")
 
 
-def forward_milestone(log_dir: Path) -> str | None:
-    """新版精選同實力分各自夠數時凍結，通知失敗會重試。"""
-    from tennis_wc.select import featured
+def ml_forward_milestone(log_dir: Path) -> str | None:
+    """機器學習勝率試上線（EXP-20261227-02 A）夠 3,000 場凍結判決，通知失敗會重試；開關閂咗就唔讀唔發。"""
+    from tennis_wc.model import ml_alone
+    from tennis_wc.select import ml_forward
+    from tennis_wc.store.db import get_connection
 
+    if not ml_alone.enabled():
+        return None
     path = log_dir / FORWARD_STATE
     state = load_forward_state(log_dir, strict=True)
-    k253_active = featured.RULE in featured.K253_RULES or featured.K253_FORWARD_KEY in state
-    verdict = _k253_forward_milestone(path, state) if k253_active else None
-    return _elo_forward_milestone(path, state) or verdict
+    for n in ml_forward.MILESTONES:
+        if f"ml_alone:{n}" in state:
+            continue
+        with get_connection() as conn:
+            result = ml_forward.comparison(conn, limit=n)
+        verdict = ml_forward.verdict(result)
+        if result["n"] < n or verdict is None:
+            continue
+        ci = result["rollback"]["ci"]
+        message = (f"🎾 網球機器學習勝率（試上線）{n} 場檢查：{verdict}（實際 {result['n']} 場、{result['days']} 日）。"
+                   f"A 減舊公式 Δlog-loss {result['rollback']['delta']:+.4f}，95% CI [{ci[0]:+.4f}, {ci[1]:+.4f}]，"
+                   "負數＝A 準啲；下界 >0 先撤回。只係機率準唔準，未證明贏莊家。")
+        if result["market"]["delta"] is not None:
+            message += f"A 減市場 {result['market']['delta']:+.4f}（{result['market_n']} 場）。"
+        state[f"ml_alone:{n}"] = {"verdict": verdict, "comparison": result, "message": message, "notification_pending": True}
+        _atomic_json(path, state)
+    sent = None
+    for n in ml_forward.MILESTONES:
+        sent = _send_frozen(path, state, f"ml_alone:{n}", sent_only=True) or sent
+    return sent
 
 
-def _k253_forward_milestone(path: Path, state: dict) -> str | None:
+def forward_milestone(log_dir: Path) -> str | None:
+    """新版精選、實力分同機器學習勝率各自夠數時凍結，通知失敗會重試。"""
+    verdict = None
+    failure = None
+    for monitor in (ml_forward_milestone, _k253_forward_milestone, _elo_forward_milestone):
+        try:
+            verdict = monitor(log_dir) or verdict
+        except Exception as exc:
+            failure = exc
+            _LOG.exception("%s failed", monitor.__name__)
+    if failure is not None and verdict is None:
+        raise failure
+    return verdict
+
+
+def _k253_forward_milestone(log_dir: Path) -> str | None:
     from tennis_wc.select import featured
     from tennis_wc.store.db import get_connection
 
+    path = log_dir / FORWARD_STATE
+    state = load_forward_state(log_dir, strict=True)
     key = featured.K253_FORWARD_KEY
+    if featured.RULE not in featured.K253_RULES and key not in state:
+        return None
     if key not in state:
         with get_connection() as conn:
             rows = featured.k253_forward_sample(conn)
@@ -283,17 +321,18 @@ def _k253_forward_milestone(path: Path, state: dict) -> str | None:
                       "performance": perf, "sample": [[r["prop_id"], r["result_status"], r["unit_profit"]] for r in rows],
                       "message": message, "notification_pending": True}
         _atomic_json(path, state)
-    sent = _send_frozen(path, state, key, featured.k253_forward_spec())
-    return sent if sent and not state[key]["notification_pending"] else None
+    return _send_frozen(path, state, key, featured.k253_forward_spec(), sent_only=True)
 
 
-def _elo_forward_milestone(path: Path, state: dict) -> str | None:
+def _elo_forward_milestone(log_dir: Path) -> str | None:
     from tennis_wc.model import match
     from tennis_wc.select import elo_forward
     from tennis_wc.store.db import get_connection
 
     if match.ELO_VERSION != "v2" or match.ELO_V2_SINCE is None:
         return None
+    path = log_dir / FORWARD_STATE
+    state = load_forward_state(log_dir, strict=True)
     milestones = elo_forward.MILESTONES
     missing = [n for n in milestones if f"elo_v2:{n}" not in state]
     if missing:
@@ -311,22 +350,13 @@ def _elo_forward_milestone(path: Path, state: dict) -> str | None:
             state[f"elo_v2:{n}"] = {"verdict": verdict, "comparison": result,
                                     "message": message, "notification_pending": True}
             _atomic_json(path, state)
-    verdict = None
+    sent = None
     for n in milestones:
-        item = state.get(f"elo_v2:{n}")
-        if item and item.get("notification_pending"):
-            try:
-                if notify(item["message"], audience="primary"):
-                    item["notification_pending"] = False
-                    item["sent_at"] = datetime.now().isoformat()
-                    _atomic_json(path, state)
-                    verdict = item["verdict"]
-            except Exception:
-                _LOG.exception("Elo forward notification failed")
-    return verdict
+        sent = _send_frozen(path, state, f"elo_v2:{n}", sent_only=True) or sent
+    return sent
 
 
-def _send_frozen(path: Path, state: dict, key: str, spec=None) -> str | None:
+def _send_frozen(path: Path, state: dict, key: str, spec=None, *, sent_only=False) -> str | None:
     """發已凍結嘅判決訊息；失敗留低待發，下次重發同一句。舊紀錄冇待發標記，當已處理。
     有登記 spec 嘅要經共用核心驗到「有效」先發；殘缺就唔發判決、唔改 state。"""
     item = state.get(key)
@@ -342,14 +372,15 @@ def _send_frozen(path: Path, state: dict, key: str, spec=None) -> str | None:
             return None
     try:
         if notify(item["message"], audience="primary"):
-            item["notification_pending"] = False
-            item["sent_at"] = datetime.now().isoformat()
-            _atomic_json(path, state)
+            receipt = dict(item, notification_pending=False, sent_at=datetime.now().isoformat())
+            _atomic_json(path, {**state, key: receipt})
+            state[key] = receipt
+            return item["verdict"]
         else:
             _LOG.warning("%s verdict notification failed; will retry frozen message", key)
     except Exception:
         _LOG.exception("%s verdict notification failed; will retry frozen message", key)
-    return item["verdict"]
+    return None if sent_only else item["verdict"]
 
 
 def _send_shadow(path: Path, state: dict, arm: str) -> str | None:
@@ -384,6 +415,8 @@ def shadow_forward_milestones(log_dir: Path) -> dict[str, str | None]:
                         verdict = cmp["verdict"]
                         confirmation = ("；確認變差" if cmp.get("confirmed_worse") else
                                         "；未確認變差" if cmp.get("confirmed_worse") is False else "")
+                        if cmp.get("verdict_note"):
+                            confirmation += "；" + cmp["verdict_note"]
                         message = (f"🎾 網球 max20 試上線 {milestone} 注：{verdict}；"
                                    f"同日配對 ROI 差（現役−pre_max20）{cmp['roi_diff']}，95% CI [{cmp['ci_low']}, {cmp['ci_high']}]；"
                                    f"EXP-20261216-09{confirmation}，等 Kelvin 決定。")
@@ -677,12 +710,18 @@ def publish_forward_board(log_dir: Path) -> int:
                            **perf_fields(gp, lambda _p: featured.gate_display_verdict(gate_cmp, state))))
         for arm in featured_shadow.ARMS.values():
             if arm.name == "pre_max20":
-                cmp = featured_shadow.live_max20_comparison(conn)
-                key = featured.max20_state_key(featured_shadow.LIVE_MAX20_FINAL)
-                rows.append(fb.row("shadow_pre_max20", arm.label, arm.experiment,
-                                   count=cmp["live"]["settled"], minimum=featured_shadow.LIVE_MAX20_FINAL,
-                                   unit="注", status=status(cmp["live"]["settled"], featured_shadow.LIVE_MAX20_FINAL, key),
-                                   verdict=state.get(key, {}).get("verdict")))
+                first, last = featured_shadow.LIVE_MAX20_INTERIM, featured_shadow.LIVE_MAX20_FINAL
+                interim = state.get(featured.max20_state_key(first))
+                final = state.get(featured.max20_state_key(last))
+                frozen = final or interim or {}
+                target = last if frozen else first
+                count = final["settled"] if final else featured_shadow.live_max20_comparison(conn)["live"]["settled"]
+                note = (frozen.get("comparison") or {}).get("verdict_note", "")
+                if interim and not final:
+                    note = f"{first} 注中期判決。{note}"
+                rows.append(fb.row("shadow_pre_max20", arm.label, arm.experiment, count=count, minimum=target,
+                                   unit="注", status=status(count, target, featured.max20_state_key(target)),
+                                   verdict=frozen.get("verdict"), note=note))
                 continue
             if arm.name == "no_data_gate":
                 continue  # 判決已併入 featured_gated（同日整個 arm 比較）
@@ -756,6 +795,17 @@ def publish_forward_board(log_dir: Path) -> int:
                            status=status(cmp["n"] if cmp.get("days", 0) >= elo_forward.MIN_DAYS else 0, final, f"elo_v2:{final}"),
                            verdict=(state.get(f"elo_v2:{final}") or state.get(f"elo_v2:{elo_forward.MILESTONES[0]}")
                                     or {}).get("verdict")))
+    from tennis_wc.model import ml_alone
+    if ml_alone.active():
+        from tennis_wc.select import ml_forward
+        with get_connection() as conn:
+            cmp = ml_forward.comparison(conn)
+        final = ml_forward.MILESTONES[-1]
+        rows.append(fb.row("ml_alone", ml_alone.LABEL, ml_forward.EXPERIMENT,
+                           count=cmp["n"], minimum=final, unit="場",
+                           status=status(cmp["n"] if cmp.get("days", 0) >= ml_forward.elo_forward.MIN_DAYS else 0, final, f"ml_alone:{final}"),
+                           note="A 減舊公式 log-loss；95% CI 下界 >0 撤回；未證明贏莊家",
+                           verdict=(state.get(f"ml_alone:{final}") or {}).get("verdict")))
     from tennis_wc.select import earliest_price, earliest_price_eval
     with get_connection() as conn:
         ep_rows = earliest_price.outcome_rows(conn)

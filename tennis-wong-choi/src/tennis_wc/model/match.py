@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+from tennis_wc.model import ml_alone
 from tennis_wc.model.features.elo import elo_probability
 
 
@@ -376,6 +377,13 @@ def predict_match_probability(feature_snapshot: dict) -> dict:
         components = _with_v2_backbone(components, feature_snapshot["shadow_backbone"])
     if ELO_VERSION == "v2":
         versions["elo_code"] = "v2"      # 定價嗰刻行緊邊版 code（退返舊版嗰場都有）：精選靠佢剔走切版前嘅舊價
+    if ml_alone.enabled():
+        # EXP-20261227-02 A 試上線：正式勝率用機器學習；舊公式（上面計好嗰個）照記，撤回監察兩個都要
+        ml = ml_alone.apply(feature_snapshot.get("ml_alone_inputs"))
+        if ml["used"]:
+            ml["formula_probability"] = probability_a
+            probability_a = ml["probability"]
+        versions["ml_alone"] = ml
     active_components = [component for component in components if _is_active_component(component)]
     total_weight = sum(component.weight for component in active_components)
     return {

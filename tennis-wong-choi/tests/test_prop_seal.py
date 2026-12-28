@@ -43,7 +43,7 @@ def predict(conn, p=0.6, created="2026-12-10T07:00:00Z"):
     cur = conn.execute(
         "INSERT INTO predictions (match_id, feature_set_version, selection_player_id, model_probability, "
         "decision, stake_units, confidence, risk, pricing_json, created_at) "
-        "VALUES (1,'fs1',1,?,'x',0,1,'low','{}',?)", (p, created))
+        "VALUES (1,'fs1',1,?,'x',0,1,'low',?,?)", (p, json.dumps({'pricing': {'model': {}}}), created))
     conn.commit()
     return cur.lastrowid
 

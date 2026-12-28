@@ -1034,7 +1034,16 @@ def test_foreign_standard_count_snapshot_and_three_arm_verdict(tmp_path, monkeyp
     arms['old']['1'] = 99
     arms['old']['2'] = 98
     write()
-    assert tracker._foreign_standard_evaluate(tmp_path, test.since)['verdict'] == '建議撤回（等 Kelvin 決定）'
+    # Multiple meetings on a single Hong Kong date still count as one cluster.
+    other = tmp_path / '2026-12-15_HappyValley'
+    other.mkdir()
+    (other / '全日賽果.json').write_text(json.dumps({'1': {'results': results}}))
+    assert tracker._foreign_standard_evaluate(tmp_path, test.since)['verdict'] == '保留試上線'
+    other.rename(tmp_path / '2026-12-16_HappyValley')
+    result = tracker._foreign_standard_evaluate(tmp_path, test.since)
+    assert result['verdict'] == '建議撤回（等 Kelvin 決定）'
+    assert result['delta_ci']['spearman'][1] < 0
+    assert result == tracker._foreign_standard_evaluate(tmp_path, test.since)
     # Same foreign ordering, but the new scores drop the top finishers out of the field's picks.
     arms['new']['1'] = 90
     arms['new']['2'] = 89
@@ -1043,6 +1052,23 @@ def test_foreign_standard_count_snapshot_and_three_arm_verdict(tmp_path, monkeyp
     assert result['metrics']['new']['spearman'] == result['metrics']['old']['spearman']
     assert result['metrics']['new']['gold'] < result['metrics']['old']['gold']
     assert result['verdict'] == '建議撤回（等 Kelvin 決定）'
+    # One race day with a loss and one with a tie: upper bound exactly zero.
+    other_result = tmp_path / '2026-12-16_HappyValley' / '全日賽果.json'
+    tie_positions = ('1', '4', '2', '3', '5', 'WV')
+    tie_results = [dict(row, pos=pos) for row, pos in zip(results, tie_positions)]
+    other_result.write_text(json.dumps({'1': {'results': tie_results}}))
+    # Nine losses on one date and one tie on the next. Resampling races
+    # independently would give a strictly negative upper bound.
+    first_day = meeting / '全日賽果.json'
+    first_day.write_text(json.dumps({str(i): {'results': results} for i in range(1, 10)}))
+    for i in range(2, 10):
+        (snapshot / f'Race_{i}_Logic.json').write_bytes(file.read_bytes())
+    uncertain = tracker._foreign_standard_evaluate(tmp_path, test.since)
+    assert uncertain['metrics']['new']['gold'] < uncertain['metrics']['old']['gold']
+    assert uncertain['delta_ci']['gold'] == [-1.0, 0.0]
+    assert uncertain['verdict'] == '保留試上線'
+    other_result.unlink()
+    first_day.write_text(json.dumps({'1': {'results': results}}))
     # A non-finisher remains in the ranked field; an actual withdrawal does not.
     for arm in arms.values():
         arm.update({'1': 99, '2': 98, '3': 97, '4': 99.5, '6': 100})
@@ -1094,7 +1120,7 @@ def test_foreign_error_retries_and_legacy_error_is_unfrozen(tmp_path, monkeypatc
     monkeypatch.setattr(tracker, '_foreign_standard_count', lambda *_: 60)
     results = [
         {'count': 60, 'error': '證據不足'},
-        {'count': 60, 'metrics': {}, 'verdict': '保留試上線'},
+        {'count': 60, 'metrics': {}, 'delta_ci': {'gold': None}, 'races': 10, 'days': 1, 'verdict': '保留試上線'},
     ]
     monkeypatch.setattr(tracker, '_foreign_standard_evaluate', lambda *_: results.pop(0))
     state = {tracker.STATE_KEY: {'judged': {test.key: {'error': '舊錯誤'}}}}
@@ -1114,7 +1140,7 @@ def test_foreign_standard_freezes_and_notifies_once(tmp_path, monkeypatch):
     calls = []
     def evaluate(*_):
         calls.append(1)
-        return {'count': 60, 'metrics': {'new': {}, 'old': {}, 'neutral': {}},
+        return {'count': 60, 'delta_ci': {'gold': [0., 0.]}, 'races': 10, 'days': 2, 'metrics': {'new': {}, 'old': {}, 'neutral': {}},
                 'verdict': '保留試上線'}
     monkeypatch.setattr(tracker, '_foreign_standard_evaluate', evaluate)
     state = {}
@@ -1171,7 +1197,7 @@ def test_foreign_postrace_freezes_at_60_before_weekly(tmp_path, monkeypatch):
     count = [60]
     monkeypatch.setattr(tracker, '_foreign_standard_count', lambda *_: count[0])
     monkeypatch.setattr(tracker, '_foreign_standard_evaluate', lambda *_: {
-        'count': count[0], 'metrics': {'new': {}, 'old': {}, 'neutral': {}}, 'verdict': '保留試上線'})
+        'count': count[0], 'delta_ci': {'gold': [0., 0.]}, 'races': 10, 'days': 2, 'metrics': {'new': {}, 'old': {}, 'neutral': {}}, 'verdict': '保留試上線'})
     state, messages = {}, []
     notify = lambda message: messages.append(message) or True
     tracker.remind(state, root=tmp_path, ledger_path=None, notify=notify)
@@ -1190,7 +1216,7 @@ def test_foreign_legacy_ready_marker_and_board_unit(tmp_path, monkeypatch):
     monkeypatch.setattr(tracker, 'FORWARD_TESTS', (test,))
     monkeypatch.setattr(tracker, '_foreign_standard_count', lambda *_: 60)
     monkeypatch.setattr(tracker, '_foreign_standard_evaluate', lambda *_: {
-        'count': 60, 'metrics': {}, 'verdict': '保留試上線'})
+        'count': 60, 'metrics': {}, 'delta_ci': {'gold': None}, 'races': 10, 'days': 1, 'verdict': '保留試上線'})
     published = []
     board = SimpleNamespace(row=lambda *args, **kw: kw,
                             publish=lambda domain, rows: published.extend(rows))

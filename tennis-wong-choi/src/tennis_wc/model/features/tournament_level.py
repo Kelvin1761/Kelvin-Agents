@@ -35,12 +35,13 @@ def _rows(player_id: int, tournament_level: str, surface: str | None, as_of_date
         return [clean_history_row(row) for row in conn.execute(query + f" AND {active_clause()}", params).fetchall()]
 
 
-def _summarise(rows: list[dict]) -> dict:
+def _summarise(rows: list[dict], rank_at=None) -> dict:
     matches = len(rows)
     wins = sum(1 for row in rows if row["won"])
     win_rate = rate(wins, matches)
+    rank_at = rank_at or get_opponent_rank_at_match_date
     ranks = [
-        get_opponent_rank_at_match_date(row["opponent_id"], parse_date(row["match_date"]))
+        rank_at(row["opponent_id"], parse_date(row["match_date"]))
         for row in rows
     ]
     return {
@@ -68,6 +69,7 @@ def calculate_tournament_level_stats(
     as_of_date: date,
     time_window: str,
     *, persist: bool = True, start_time: str | None = None,
+    rank_at=None,
 ) -> dict:
     """
     Calculate player performance in tournament level before the match date.
@@ -86,8 +88,8 @@ def calculate_tournament_level_stats(
     surface_rows = _rows(player_id, tournament_level, surface, as_of_date, time_window, start_time)
     all_surface_rows = _rows(player_id, tournament_level, None, as_of_date, time_window, start_time)
     selected_rows = surface_rows if len(surface_rows) >= 10 else all_surface_rows
-    summary = _summarise(selected_rows)
-    prior = _summarise(all_surface_rows)["win_rate"] or 0.5
+    summary = _summarise(selected_rows, rank_at)
+    prior = rate(sum(bool(row["won"]) for row in all_surface_rows), len(all_surface_rows)) or 0.5
     summary["shrinked_win_rate"] = (
         shrink_rate(summary["win_rate"], summary["sample_size"], prior)
         if summary["win_rate"] is not None

@@ -503,3 +503,25 @@ def test_colab_launcher_dry_run_and_always_stops_on_failure(tmp_path):
     assert res["cu_after"] == 180.42
     assert res["cu_used"] == 0.08
     assert any(c[1] == "stop" for c in seen)
+
+
+def test_repo_output_directory_propagates_resolution_errors(tmp_path, monkeypatch):
+    import types
+    paths = types.ModuleType("wongchoi_paths")
+    monkeypatch.setitem(sys.modules, "wongchoi_paths", paths)
+    with pytest.raises(AttributeError, match="NBA_ANALYSIS"):
+        C.default_local_output_dir()
+    paths.NBA_ANALYSIS = tmp_path
+    assert C.default_local_output_dir() == tmp_path / "research" / "boxscore_context"
+    monkeypatch.setitem(sys.modules, "wongchoi_paths", None)
+    with pytest.raises(ImportError):
+        C.default_local_output_dir()
+    research = tmp_path / ".agents" / "skills" / "nba" / "research"
+    research.mkdir(parents=True)
+    monkeypatch.setattr(C, "__file__", str(research / "colab_boxscore_context.py"))
+    with pytest.raises(FileNotFoundError, match="wongchoi_paths.py"):
+        C.default_local_output_dir()
+    monkeypatch.setattr(C, "__file__", "/content/colab_boxscore_context.py")
+    assert C.default_local_output_dir().is_relative_to(Path.home())
+    monkeypatch.setattr(Path, "is_dir", lambda p: p == Path("/content"))
+    assert C.default_compute_output_dir() == Path("/content")

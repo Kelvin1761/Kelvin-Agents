@@ -1400,4 +1400,42 @@ def test_backfill_forward_status_keeps_baseline_count_when_availability_unreadab
 
 def test_dashboard_exporter_enables_the_availability_guard():
     source = (Path(__file__).resolve().parents[1] / 'backend' / 'services' / 'multisport_exporter.py').read_text(encoding='utf-8')
-    assert 'export_tracking(repo_root, guard_unavailable=True)' in source
+    assert 'export_tracking(repo_root, guard_unavailable=True, official_featured=True)' in source
+
+
+def test_official_featured_and_frozen_legacy_use_separate_picks_and_withdrawals(tmp_path):
+    from nba_engine.featured import NEW_BASE_LABEL, NEW_BASE_TOOLTIP
+    from nba_featured_shadow_record import availability_file
+
+    day = '2026-12-29'
+    snap = publication(tmp_path, day=day, created='2026-10-24T09:00:00+00:00')
+    path = snap / f'Game_{TAG}_Full_Analysis.md.market_legs.json'
+    payload = json.loads(path.read_text())
+    old = {'player': 'First Player', 'market': 'pts', 'side': 'under', 'ou_line': 20.5,
+           'milestone_line': 21, 'p_model': .62, 'p_fair': .50, 'edge': .12, 'price': 1.9}
+    live = {**old, 'player': 'Second Player', 'market': 'reb', 'ou_line': 5.5, 'milestone_line': 6,
+            'p_model': .69, 'edge': .19, 'ev': .311, 'official_source': 'new_base'}
+    payload.update(featured=[old], featured_v1_shadow=[old],
+                   featured_official={'featured': [live], 'featured_v1_shadow': [live],
+                                      'label': NEW_BASE_LABEL, 'tooltip': NEW_BASE_TOOLTIP})
+    path.write_text(json.dumps(payload))
+    manifest_path = snap / 'manifest.json'
+    manifest = json.loads(manifest_path.read_text())
+    entry = next(f for f in manifest['files'] if f['name'] == path.name)
+    entry.update(bytes=path.stat().st_size, sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+    manifest_path.write_text(json.dumps(manifest))
+
+    folder = snap.parents[1]
+    (folder / availability_file('v3_card')).write_text(json.dumps({
+        TAG: {'pick': ['First Player', 'pts', 20.5, 'under'], 'withdrawn_at': '2026-10-24T10:00:00+00:00'}}))
+
+    frozen = build_tracking([tmp_path], tmp_path, lambda *a, **kw: (True, []), cards_only=True)
+    official = build_tracking([tmp_path], tmp_path, lambda *a, **kw: (True, []),
+                              cards_only=True, official_featured=True)
+    legacy_record, = frozen['featured_records']
+    official_record, = official['featured_records']
+    assert legacy_record['legs'][0]['player'] == 'First Player' and legacy_record['state'] == 'void'
+    assert official_record['legs'][0]['player'] == 'Second Player' and official_record['state'] == 'pending'
+    assert official_record['official_source'] == 'new_base' and official_record['ev'] == .311
+    assert official['featured_trial']['tooltip'] == NEW_BASE_TOOLTIP and 'featured_trial' not in frozen
+    assert official['records'] == frozen['records']

@@ -484,17 +484,29 @@ def _filter_au_results_csv(src: Path, dest: Path, holdout_start: str) -> dict[st
 
 
 def _resolve_active_trainer_residual(au_root: Path) -> Path | None:
-    live = au_root / "AU_Trainer_Residual.json"
-    ptr = au_root / "AU_Trainer_Residual.active.json"
-    if ptr.is_file():
-        try:
-            meta = json.loads(ptr.read_text(encoding="utf-8"))
-            target = ptr.parent / str(meta["file"])
-            if target.is_file() and _sha256(target) == meta.get("sha256"):
-                return target
-        except (OSError, ValueError, KeyError, TypeError):
-            pass
-    return live if live.is_file() else None
+    if str(AU_AUTO_SCRIPTS) not in sys.path:
+        sys.path.insert(0, str(AU_AUTO_SCRIPTS))
+    from au_racing_engine.people_overlays import TABLE_NAME, pointer_path
+    from au_residual_versions import load_pointer, version_file
+
+    live = au_root / TABLE_NAME
+    ptr = pointer_path(live)
+    try:
+        ptr.lstat()  # A dangling pointer is present and must fail verification.
+    except FileNotFoundError:
+        return live if live.is_file() else None
+    try:
+        meta = load_pointer(live)
+        if not isinstance(meta, dict):
+            raise ValueError("unreadable or invalid pointer JSON")
+        target = version_file(live, meta["file"])
+        if not target.is_file():
+            raise ValueError(f"version file missing: {target}")
+        if _sha256(target) != meta["sha256"]:
+            raise ValueError(f"sha256 mismatch for {target}")
+        return target
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise ValueError(f"Invalid active trainer residual pointer {ptr}: {exc}") from exc
 
 
 def _filter_au_trainer_residual(
@@ -754,6 +766,7 @@ def pack_au(
     from au_racing_engine.data_prep import PF_BACKFILL_FILENAMES  # noqa: PLC0415
 
     au_root = Path(data_root) if data_root is not None else Path(wongchoi_paths.AU_RACING)
+    tr_src = _resolve_active_trainer_residual(au_root)
     part = au_dev_partition(au_root, from_dump=from_dump)
     dev_dates_set = set(part["dev_dates"])
     holdout_start = part["holdout_start"]
@@ -804,7 +817,6 @@ def pack_au(
     )
 
     # 2. AU_Trainer_Residual.json (optional, resolves active pointer if present)
-    tr_src = _resolve_active_trainer_residual(au_root)
     if tr_src is not None:
         deps["AU_Trainer_Residual.json"] = {
             "source": tr_src.name,

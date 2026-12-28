@@ -140,7 +140,7 @@ def _leg_key(game, player, market, line, side) -> tuple:
     return (str(game or ""), str(player or "").strip(), str(market or ""), line, str(side or "over"))
 
 
-def _nba_tracking(exporter=None, *, day: str | None = None) -> dict:
+def _nba_tracking(exporter=None, *, day: str | None = None, official_featured: bool = False) -> dict:
     """Keep both cards on one export. Tests must explicitly supply their source.
 
     `day`：單日覆盤只查嗰日嘅收盤作廢檔；`None` 先查全部歷史（只有 `recover_nba_day` 寫累計板用）。"""
@@ -151,7 +151,7 @@ def _nba_tracking(exporter=None, *, day: str | None = None) -> dict:
         if backend not in sys.path:
             sys.path.insert(0, backend)
         from services.nba_tracking import export_tracking
-        data = export_tracking(REPO, cards_only=True)
+        data = export_tracking(REPO, cards_only=True, official_featured=official_featured)
     else:
         data = exporter(REPO)
     if not isinstance(data, dict) or any(not isinstance(data.get(key), list)
@@ -510,8 +510,28 @@ def nba_classify(minutes: float | None, p: float | None, m: float | None, raw: f
     return "模型判錯"
 
 
+def _nba_featured_rows(feats, by_leg):
+    feat_rows = []
+    for f in feats:
+        leg = (f.get("legs") or [{}])[0]
+        key = _leg_key(f.get("game_tag"), leg.get("player"), MARKET_ZH.get(str(leg.get("market")), leg.get("market")),
+                       leg.get("ou_line"), leg.get("side"))
+        led = by_leg.get(key) or {}
+        state = f.get("state")
+        clv = f.get("clv") or {}
+        entry = {"event": f.get("event_name"), "pick": f"{leg.get('player')} {leg.get('stat') or leg.get('market')} "
+                 f"{'大' if leg.get('side') == 'over' else '細'} {leg.get('ou_line')}", "odds": f.get("odds"),
+                 "p_model": f.get("p_model"), "p_fair": f.get("p_fair"), "state": state, "profit": f.get("profit"),
+                 "actual": leg.get("actual"), "clv": clv.get("pp") if isinstance(clv, dict) else None,
+                 "minutes": led.get("minutes")}
+        if state == "lost":
+            entry["miss"] = nba_classify(led.get("minutes"), f.get("p_model"), f.get("p_fair"))
+        feat_rows.append(entry)
+    return feat_rows
+
+
 def nba_review(day: str, trail: int = TRAIL_DAYS, root: Path | None = None, sgm_loader=None, *,
-               tracking=None) -> dict:
+               tracking=None, official_records=None) -> dict:
     rows, meta = nba_rows(day, trail, root)
     if tracking is not None:
         if sgm_loader is not None:
@@ -552,27 +572,17 @@ def nba_review(day: str, trail: int = TRAIL_DAYS, root: Path | None = None, sgm_
     sgm_legs = dict(by_leg)
     sgm_legs.update({(x["date"], *_leg_key(x["game"], x["player"], x["market"], x["line"], x["side"])): x for x in rows})
     sgm = nba_sgm_review(day, records, sgm_legs, trail_days=trail)
-    feat_rows = []
-    for f in feats:
-        leg = (f.get("legs") or [{}])[0]
-        key = _leg_key(f.get("game_tag"), leg.get("player"), MARKET_ZH.get(str(leg.get("market")), leg.get("market")),
-                       leg.get("ou_line"), leg.get("side"))
-        led = by_leg.get(key) or {}
-        state = f.get("state")
-        clv = f.get("clv") or {}
-        entry = {"event": f.get("event_name"), "pick": f"{leg.get('player')} {leg.get('stat') or leg.get('market')} "
-                 f"{'大' if leg.get('side') == 'over' else '細'} {leg.get('ou_line')}", "odds": f.get("odds"),
-                 "p_model": f.get("p_model"), "p_fair": f.get("p_fair"), "state": state, "profit": f.get("profit"),
-                 "actual": leg.get("actual"), "clv": clv.get("pp") if isinstance(clv, dict) else None,
-                 "minutes": led.get("minutes")}
-        if state == "lost":
-            entry["miss"] = nba_classify(led.get("minutes"), f.get("p_model"), f.get("p_fair"))
-        feat_rows.append(entry)
+    feat_rows = _nba_featured_rows(feats, by_leg)
+    public = {}
+    if official_records is not None:
+        official = _nba_featured_rows([r for r in official_records if r.get("day") == day], by_leg)
+        if official != feat_rows:
+            public["official_featured"] = {"featured": official, "featured_summary": _feat_summary(official)}
     misses = [dict(_leg_view(x), miss=nba_classify(x.get("minutes"), x["p_top3"], x["m_top3"], x.get("raw_close")))
               for x in today if x["p_top3"] >= CONFIDENT and not x["hit3"]]
     return {"version": VERSION, "domain": "nba", "date": day,
             "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "summary": summary, "featured": feat_rows,
+            "summary": summary, "featured": feat_rows, **public,
             "featured_summary": _feat_summary(feat_rows),
             "sgm": sgm,
             "confident_misses": sorted(misses, key=lambda x: -x["p"])[:25],
@@ -803,11 +813,14 @@ def render_md(rv: dict) -> str:
         L += [f"| {k} | {v['props']} | {_pct(v['hit_rate'])} | {_pct(v['mean_p'])} |" for k, v in sorted(s["by_family"].items())]
         L += ["", "| 級別 | 注 | 實際中 | 模型平均 |", "|---|---|---|---|"]
         L += [f"| {k} | {v['props']} | {_pct(v['hit_rate'])} | {_pct(v['mean_p'])} |" for k, v in sorted(s["by_tier"].items())]
-    fs = rv["featured_summary"]
+    card = rv.get("official_featured", rv)
+    fs = card["featured_summary"]
     L += ["", f"## 精選（紙上盤）：{fs['won']}/{fs['settled']} 中，{fs['pnl_units']:+.2f}u", ""]
-    if rv["featured"]:
+    if "official_featured" in rv:
+        L += ["呢節按正式發出嘅精選結算。同日 AI 解讀嘅精選沿用舊底對照。", ""]
+    if card["featured"]:
         L += ["| 賽事 | 精選 | 賠率 | 模型 | 去水市場 | 結果 | 失手分類 |", "|---|---|---|---|---|---|---|"]
-        for f in rv["featured"]:
+        for f in card["featured"]:
             res = {"won": "✅ 中", "lost": "❌", "void": "作廢"}.get(f.get("state"), f.get("state") or "—")
             L.append(f"| {f['event']} | {f['pick']} | {f.get('odds')} | {_pct(f.get('p_model'))} | {_pct(f.get('p_fair'))} | "
                      f"{res} | {f.get('miss') or '—'} |")
@@ -839,12 +852,14 @@ def render_md(rv: dict) -> str:
 
 
 def telegram_text(rv: dict) -> str:
-    s, dom, fs = rv["summary"], rv["domain"], rv["featured_summary"]
+    s, dom, fs = rv["summary"], rv["domain"], rv.get("official_featured", rv)["featured_summary"]
     head = "🏀 NBA" if dom == "nba" else "🎾 網球"
     n = s["legs"] if dom == "nba" else s["props"]
     lines = [f"📋 {head} 自動覆盤 {rv['date']}（{n} {'條腿' if dom == 'nba' else '注'}）",
              f"實際中 {_pct(s['hit_rate'])}・模型平均 {_pct(s['mean_p'])}",
              f"精選 {fs['won']}/{fs['settled']} 中（{fs['pnl_units']:+.2f}u）"]
+    if "official_featured" in rv:
+        lines.append("以上係正式單。同日 AI 解讀嘅精選沿用舊底對照。")
     cm = rv["confident_miss_classes"]
     if cm:
         lines.append(f"模型 ≥70% 唔中 {sum(cm.values())}/{rv['confident_total']}：" +
@@ -964,11 +979,17 @@ def latest_settled(domain: str, cutoff: str) -> str | None:
     return row[0] if row else None
 
 
+def _nba_published_review(day, trail, exporter, card, *, availability_day=None):
+    if (card.get("featured_trial") or {}).get("day", "") >= day:
+        return nba_review(day, trail, tracking=_nba_tracking(exporter, day=availability_day),
+                          official_records=card["featured_records"])
+    return nba_review(day, trail, tracking=card)
+
+
 def build(domain: str, day: str, trail: int = TRAIL_DAYS, *, nba_exporter=None) -> dict:
     if domain == "nba":
-        # One immutable view of the two cards. An export scans historical
-        # publications, CLV and the market ledger and used to run twice.
-        return nba_review(day, trail, tracking=_nba_tracking(nba_exporter, day=day))
+        card = _nba_tracking(nba_exporter, day=day, official_featured=True)
+        return _nba_published_review(day, trail, nba_exporter, card, availability_day=day)
     return tennis_review(day, trail)
 
 
@@ -994,7 +1015,7 @@ def recover_nba_day(day: str, *, exporter=None) -> None:
 
     out = PR.output_dir("nba")
     js, md = out / f"{day}.json", out / f"{day}.md"
-    card = _nba_tracking(exporter)   # 寫累計板：全部歷史都要對得上收盤作廢檔
+    card = _nba_tracking(exporter, official_featured=True)   # 寫累計板：全部歷史都要對得上收盤作廢檔
     nba_combo_roi.require_board_coverage(card, day)
     settled = {"won", "lost", "void"}
     today = [r for r in card["records"] if r.get("day") == day]
@@ -1010,7 +1031,12 @@ def recover_nba_day(day: str, *, exporter=None) -> None:
     if not (today or featured) or any(r.get("state") not in settled for r in featured):
         raise ValueError("NBA card empty or pending")
     existing = js.is_file()
-    report = json.loads(js.read_text(encoding="utf-8")) if existing else nba_review(day, tracking=card)
+    report = (json.loads(js.read_text(encoding="utf-8")) if existing
+              else _nba_published_review(day, TRAIL_DAYS, exporter, card))
+    if existing and "official_featured" not in report and (card.get("featured_trial") or {}).get("day", "") >= day:
+        public = _nba_published_review(day, TRAIL_DAYS, exporter, card).get("official_featured")
+        if public is not None:
+            report["official_featured"] = public
     check = report["reconciliation"]
     if (report["domain"] != "nba" or report["date"] != day or check["ok"] is not True
             or check["featured_unsettled"] or not report["summary"]["legs"]
@@ -1026,6 +1052,7 @@ def recover_nba_day(day: str, *, exporter=None) -> None:
         "nba_featured": nba_combo_roi.tracking_days({"records": card["featured_records"]}),
     })
     if not existing:
+        report.pop("official_featured", None)  # AI 讀嘅 JSON 保持舊口徑
         _write_missing(js, json.dumps(report, ensure_ascii=False, indent=1, default=str))
     if not md.exists():
         _write_missing(md, text)
@@ -1047,7 +1074,8 @@ def main(argv=None) -> int:
         return 0
     rv = build(a.domain, a.date, a.trail_days)
     out = Path(a.output_dir) if a.output_dir else PR.output_dir(a.domain)
-    PR._atomic(out / f"{a.date}.json", json.dumps(rv, ensure_ascii=False, indent=1, default=str))
+    learning = {k: v for k, v in rv.items() if k != "official_featured"}
+    PR._atomic(out / f"{a.date}.json", json.dumps(learning, ensure_ascii=False, indent=1, default=str))
     PR._atomic(out / f"{a.date}.md", render_md(rv))
     n = rv["summary"].get("legs", rv["summary"].get("props"))
     print(f"{out / (a.date + '.md')}：{n} 條")
