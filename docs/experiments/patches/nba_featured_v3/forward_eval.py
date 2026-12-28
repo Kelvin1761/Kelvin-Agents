@@ -4,9 +4,13 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import sys
 import random
 from collections import Counter
 from pathlib import Path
+
+sys.path.append(str(Path(__file__).resolve().parents[4] / ".agents/skills/shared_wong_choi"))
+from frozen_specs import freeze_featured, read_featured
 
 TEST, EXPERIMENT, START, NEED = 'FEATURED_V3_POINTS', 'EXP-20261223-14', '2026-12-24', 150
 _spec = importlib.util.spec_from_file_location(
@@ -72,7 +76,7 @@ def evaluate(ledger=None, analysis=None, out_dir=None, *, only=None):
         return {}
     path = Path(out_dir) / f'{EXPERIMENT}-{TEST}-result.json'
     if path.is_file():
-        return {TEST: json.loads(path.read_text())}
+        return {TEST: read_featured(path, TEST)}
     days, n = [], 0
     for day in _days(analysis)[0]:
         days.append(day)
@@ -96,12 +100,5 @@ def evaluate(ledger=None, analysis=None, out_dir=None, *, only=None):
     result = {'test': TEST, 'experiment': EXPERIMENT, 'n_bets': n, 'baseline_bets': sum(len(r['v2_card']) for _, r in days),
               'days': len(days), 'through': days[-1][0], 'primary_delta': delta,
               'ci95': [boot[int(.025 * len(boot))], boot[int(.975 * len(boot))]],
-              'dropped': {'bets': len(dropped), 'roi': _roi(dropped)}, 'added': {'bets': len(added), 'roi': _roi(added)},
-              'verdict': 'recommend_rollback' if delta < 0 else 'continue'}
-    path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        with path.open('x', encoding='utf-8') as f:
-            json.dump(result, f, ensure_ascii=False, indent=2)
-    except FileExistsError:
-        result = json.loads(path.read_text())
-    return {TEST: result}
+              'dropped': {'bets': len(dropped), 'roi': _roi(dropped)}, 'added': {'bets': len(added), 'roi': _roi(added)}}
+    return {TEST: freeze_featured(path, result)}

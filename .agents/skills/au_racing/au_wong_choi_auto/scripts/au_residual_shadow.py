@@ -19,8 +19,8 @@
   3. 場內平均用有賽果嘅出賽馬（退出馬唔計），引擎 live 用成個 field —— 兩邊同一個近似。
 
 判法：
-  * 回退 if Δ 95% CI 下界 > 0（新版明顯差），或者
-  * 連續 3 個已判窗口（有差異場次嘅，可以跨版本）點估計都 > 0。
+  * 2026-12-29 起，Δ 95% CI 下界 > 0，而且相同新舊版本嘅歷史重跑亦確認傷害先自動退回。
+  * 連續 3 個有差異窗口點估計 > 0 只發提示。每個新窗口封存當時證據。
   回退 = 指針指返（第一個）失敗版本嘅上一版＋鎖定；之後重建照存版本但唔啟用，直到 Kelvin `unpin`。
 
     python3 au_residual_shadow.py --data-root DIR --output STATUS.json [--apply]
@@ -28,6 +28,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import sys
 from collections import defaultdict
@@ -40,6 +41,8 @@ sys.path.insert(0, str(SCRIPT_DIR))
 sys.path.insert(0, str(SCRIPT_DIR.parents[2] / "shared_racing"))
 sys.path.insert(0, str(SCRIPT_DIR.parents[2] / "shared_racing" / "scripts"))
 
+sys.path.append(str(SCRIPT_DIR.parents[2] / "shared_wong_choi"))  # 排最後：入面有同名 colab_job.py，唔准頂替正式嗰個
+import rollback_verdict as rollback
 import au_residual_versions as versions  # noqa: E402
 from au_racing_engine import people_overlays as people  # noqa: E402
 
@@ -94,26 +97,37 @@ def evaluate_window(races: list[dict], cal: dict, new_table: dict, prev_table: d
             "dlogloss": [float(d.sum() / n.sum()), float(np.percentile(boot, 2.5)), float(np.percentile(boot, 97.5))]}
 
 
-def decide(evaluated: list[dict]) -> dict | None:
-    """evaluated：已判窗口（按啟用次序），每個 {version, previous, result}。→ 回退指示 或 None。
+def _comparison(last, since, history):
+    point, low, high = last["result"]["dlogloss"]
+    previous = (last.get("previous") or {}).get("version")
+    return rollback.judge("trainer_residual_autorollback", EXPERIMENT, "dlogloss_per_runner", point,
+                          [low, high], harm="above", passed=high < 0, since=since, history=history,
+                          version=f"{last['version']}/{previous}")
 
-    冇差異場次（dlogloss None）嘅窗口唔計入、亦唔打斷連續；已經觸發過回退（acted）嘅唔再計。"""
-    scored = [e for e in evaluated if (e.get("result") or {}).get("dlogloss") and not e.get("acted")]
-    if not scored:
+
+def decide(evaluated, since):
+    """首次判新窗口。舊窗口只供數連續次數，兼保留每個已判窗口嘅原判。"""
+    scored = [e for e in evaluated if e["result"].get("dlogloss") and not e["result"].get("acted")]
+    if not scored or scored[-1] is not evaluated[-1]:
         return None
     last = scored[-1]
-    if last["result"]["dlogloss"][1] > 0:
-        return {"rule": "ci_lower_above_0", "failed": [last["version"]], "to": (last.get("previous") or {}).get("version")}
+    previous = (last.get("previous") or {}).get("version")
+    version = last["version"]
+    decision = _comparison(last, since, rollback.load_history("trainer_residual_autorollback"))
+    if decision["state"] == rollback.ROLLBACK and previous:
+        return {"rule": "ci_lower_above_0", "failed": [version], "to": previous, "decision": decision}
     tail = scored[-CONSECUTIVE:]
-    if len(tail) == CONSECUTIVE and all(e["result"]["dlogloss"][0] > 0 for e in tail):
-        return {"rule": "three_consecutive_worse", "failed": list(dict.fromkeys(e["version"] for e in tail)),
-                "to": (tail[0].get("previous") or {}).get("version")}
+    streak = len(tail) == CONSECUTIVE and all(e["result"]["dlogloss"][0] > 0 for e in tail)
+    if streak or decision["forward_harm"]:
+        return {"warning": ("連續三個窗口點估計變差；" if streak else "") + decision["note"],
+                "decision": decision}
     return None
 
 
 def run(live: Path, races: list[dict] | None, *, apply: bool, collect=None, now=None) -> dict:
     """更新 pending 窗口、判、（apply 先）回退。races None 就有需要先 collect。→ 狀態。"""
-    ptr = versions.load_pointer(live)
+    original = versions.load_pointer(live)
+    ptr = copy.deepcopy(original)
     status = {"experiment": EXPERIMENT, "target_races": K_DAYS, "unit": "賽日", "outcomes_visible": False,
               "races_collected": 0, "active_version": (ptr or {}).get("version"), "pinned": bool((ptr or {}).get("pinned")),
               "pending": 0, "evaluations": [], "rollback_now": None, "state": "no_pointer"}
@@ -125,10 +139,10 @@ def run(live: Path, races: list[dict] | None, *, apply: bool, collect=None, now=
     history = ptr.get("history") or []
     pending = [e for e in history if e.get("shadow") == "pending"]
     status["pending"] = len(pending)
-    if pending and races is None:
-        races = collect()
     changed = False
-    if pending:
+    if pending and not ptr.get("pinned"):
+        if races is None:
+            races = collect()
         from au_logloss_ruler import calibrations, eligible
         races = eligible(races)
         cal = calibrations([{**r, "rows": [{**x, "ability": x["live"]} for x in r["rows"]]} for r in races], "v2")
@@ -150,6 +164,9 @@ def run(live: Path, races: list[dict] | None, *, apply: bool, collect=None, now=
                 win = [r for r in races if r["date"] in set(w)]
                 done.append({"window": w, "cutoff": cutoff,
                              **evaluate_window(win, cal, versions.truncate(new_t, cutoff), versions.truncate(prev_t, cutoff))})
+                evaluated = [{"version": e["version"], "previous": e.get("previous"), "result": result}
+                             for e in history for result in e.get("windows", [])]
+                done[-1]["rollback_check"] = decide(evaluated, done[0]["window"][0])
                 changed = True
             if len(done) >= WINDOWS or superseded:
                 entry["shadow"] = "done"
@@ -162,26 +179,46 @@ def run(live: Path, races: list[dict] | None, *, apply: bool, collect=None, now=
     status["pending"] = sum(e.get("shadow") == "pending" for e in history)
     if windows and not status["pending"]:
         status["races_collected"] = K_DAYS
-    decision = None if ptr.get("pinned") else decide([{**w, "acted": w["result"].get("acted")} for w in windows])
+    decision = None
+    status["window_warnings"] = {}
+    # 純追加版本沿用監察。新改寫或回退會取代舊比較，唔執行過期嘅指示。
+    latest = next((e for e in reversed(history) if e.get("history_rewritten") or e.get("event") == "rollback"), None)
+    for w in windows:
+        check = w["result"].get("rollback_check") or {}
+        if check.get("warning"):
+            key = f"{w['version']}/{w['index'] + 1}/{w['result']['window'][-1]}"
+            status["window_warnings"][key] = f"練馬師版本 {key}：{check['warning']}"
+        if (w["entry"] is latest and not ptr.get("pinned") and not w["result"].get("acted")
+                and check.get("to") and decision is None):
+            # 寫指針之前，用已封存嘅歷史證據核對實際窗口、新版同目的版本。
+            first_window = w["entry"]["windows"][0].get("window") or []
+            stored = check.get("decision") or {}
+            if (first_window and check["to"] == (w["previous"] or {}).get("version")
+                    and stored == _comparison(w, first_window[0], [stored.get("history")])
+                    and stored.get("state") == rollback.ROLLBACK):
+                decision = {**check, "window": w["result"]["window"],
+                            "races_differ": w["result"].get("races_differ")}
     if decision and decision.get("to"):
         event_log_error = None
         if apply:
+            rb_evidence = decision
             try:
-                import copy
                 candidate = copy.deepcopy(ptr)
                 for entry in candidate.get("history", []):
                     for result in entry.get("windows", []):
                         result["acted"] = True
                 rb_ptr = versions.rollback(live, to_version=decision["to"], reason=decision["rule"],
-                                           evidence={k: decision[k] for k in ("rule", "failed", "to")},
-                                           now=now, pointer=candidate)
+                                           evidence=rb_evidence,
+                                           now=now, pointer=candidate, expected=original)
                 event_log_error = rb_ptr.get("event_log_error") if isinstance(rb_ptr, dict) else None
                 changed = False
             except (OSError, ValueError) as exc:
                 decision = {**decision, "error": f"{type(exc).__name__}: {exc}"}
                 try:   # 指針其實已回退並鎖定就唔准再用舊指針覆蓋
                     cur = versions.load_pointer(live) or {}
-                    if cur.get("pinned") and (cur.get("rollback") or {}).get("to") == decision["to"]:
+                    event = cur.get("rollback") or {}
+                    if (cur.get("pinned") and event.get("to") == decision["to"]
+                            and event.get("evidence") == rb_evidence):
                         decision.pop("error")
                         decision["event_log_error"] = f"{type(exc).__name__}: {exc}"
                         event_log_error = decision["event_log_error"]
@@ -194,7 +231,7 @@ def run(live: Path, races: list[dict] | None, *, apply: bool, collect=None, now=
             rb_status["warning"] = f"事件日誌寫入失敗（回退已生效）：{event_log_error}"
         status["rollback_now"] = rb_status
     if changed and apply:
-        versions._write_pointer(live, ptr)
+        versions._write_pointer(live, ptr, original)
     status["state"] = ("rolled_back" if (status["rollback_now"] or {}).get("applied") else "pinned" if ptr.get("pinned")
                        else "pending" if any(e.get("shadow") == "pending" for e in history) else "ok")
     return status
@@ -202,12 +239,10 @@ def run(live: Path, races: list[dict] | None, *, apply: bool, collect=None, now=
 
 def telegram_text(status: dict) -> str:
     rb = status["rollback_now"]
-    last = (status["evaluations"] or [{}])[-1]
-    d = last.get("dlogloss") or [0, 0, 0]
     warn = f"\n⚠️ 事件日誌寫入失敗：{rb['event_log_error']}" if rb.get("event_log_error") else ""
     return (f"⏪ 練馬師剩餘表現表自動回退（{EXPERIMENT}）\n"
-            f"規則：{rb['rule']}；失敗版本 {', '.join(rb['failed'])} → 指返 {rb['to']} 並鎖定\n"
-            f"最近窗口 Δlog-loss/匹 {d[0]:+.5f}（95% CI {d[1]:+.5f} ~ {d[2]:+.5f}），差異場次 {last.get('races_differ')}\n"
+            f"{rb['decision']['note']}\n規則：{rb['rule']}；失敗版本 {', '.join(rb['failed'])} → 指返 {rb['to']} 並鎖定\n"
+            f"觸發窗口 {rb['window'][0]} 至 {rb['window'][-1]}，差異場次 {rb.get('races_differ')}\n"
             "新重建照存但唔啟用；查清點解重建改寫咗舊紀錄之後先 "
             f"`au_residual_versions.py unpin --actor kelvin`{warn}")
 

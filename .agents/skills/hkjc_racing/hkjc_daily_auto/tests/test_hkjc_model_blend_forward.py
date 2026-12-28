@@ -101,10 +101,10 @@ def _days(value, n):
 
 def test_milestones():
     assert 'verdict' not in model.evaluate(_days(1, 298), 300)
-    assert model.evaluate(_days(-1, 300), 300)['verdict'] == '建議撤回'
+    assert model.evaluate(_days(-1, 300), 300)['verdict'] == '安全警報：建議先停，等 Kelvin 決定'
     assert model.evaluate(_days(0, 300), 300)['verdict'] == '續跑'
     assert model.evaluate(_days(1, 700), 700)['verdict'] == '留低'
-    assert model.evaluate(_days(0, 700), 700)['verdict'] == '建議撤回，等 Kelvin'
+    assert model.evaluate(_days(0, 700), 700)['verdict'] == '未分到，維持現狀'
 
 
 def test_freeze_and_notification_once(monkeypatch, tmp_path):
@@ -120,7 +120,8 @@ def test_freeze_and_notification_once(monkeypatch, tmp_path):
     tracker._judge_model_blend(test, state, tmp_path, lambda: 'later', notify, None)
     tracker._judge_model_blend(test, state, tmp_path, lambda: 'later', notify, None)
     assert state['model_blend_judgments']['300'] == frozen
-    assert state['model_blend_judgments']['700']['verdict'] == '建議撤回，等 Kelvin'
+    assert state['model_blend_judgments']['700']['verdict'] == '未分到，維持現狀'
+    assert '未有歷史重跑' in messages[-1]
     assert len(messages) == 3
 
 
@@ -161,3 +162,22 @@ def test_bool_score_is_rejected_not_crash(tmp_path):
     _result(meeting)
     days, _, rejected = model.collect(tmp_path)     # 以前 Decimal('True') 拋 InvalidOperation 中斷
     assert not days and rejected
+
+
+def test_safety_alarm_retries_frozen_text_and_final_can_confirm(monkeypatch, tmp_path):
+    data = _days(-1, 300)
+    monkeypatch.setattr(model, 'collect', lambda *args: (data, {}, []))
+    t = next(t for t in tracker.FORWARD_TESTS if t.key == 'model_blend_live')
+    state, messages = {}, []
+    for delivered in (False, True, True):
+        tracker._judge_model_blend(t, state, tmp_path, lambda: 'now', lambda msg: messages.append(msg) or delivered, None)
+    assert len(messages) == 2 and messages[0] == messages[1]
+    assert '安全警報：建議先停' in messages[0] and '未有歷史重跑' in messages[0]
+    row = dict(key=t.key, experiment=t.experiment, metric="win_ll_gain", harm="below",
+               commit=model.rollback.MODEL_COMMIT, version=model.rollback.MODEL_COMMIT,
+               estimate=-.1, ci95=[-.2, -.01], corpus="dev", date_range=["2026-01-01", "2026-12-22"])
+    monkeypatch.setattr(model.rollback, "load_history", lambda _: [row])
+    assert model.evaluate(_days(-1, 700), 700)["verdict"] == "建議撤回"
+    data.clear()
+    tracker._judge_model_blend(t, state, tmp_path, lambda: 'later', lambda msg: messages.append(msg), None)
+    assert len(messages) == 2 and '未有歷史重跑' in state["model_blend_judgments"]["300"]["line"]

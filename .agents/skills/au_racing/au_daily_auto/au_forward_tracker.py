@@ -39,7 +39,7 @@ class ForwardTest:
 FORWARD_TESTS: tuple[ForwardTest, ...] = (
     ForwardTest("au_tabicl_paper", "AU TabICL 賽前封存紙上 forward", "EXP-20261222-43",
                 "au_tabicl_paper", 2000, "場",
-                "至少 40 個賽日而且 2,000 場；夠數自動判一次並凍結（主尺頭馬 Δll bootstrap 10,000 次、AUC／Gold／Good 護欄）；PASS 交 Kelvin 決定，唔自動上線",
+                "2026-12-29 起：撤回要主尺 CI 全負兼歷史重跑確認；至少 40 個賽日而且 2,000 場；夠數自動判一次並凍結（主尺頭馬 Δll bootstrap 10,000 次、AUC／Gold／Good 護欄）；PASS 交 Kelvin 決定，唔自動上線",
                 status_file="au-tabicl-paper-status.json", ready_from_status=True),
     ForwardTest("refund_fav_v1", "退款優惠：市場第 1 熱門 <4 倍（紙上）", "EXP-20261222-23",
                 "status_file", 1000, "注", "至少 30 個賽日；按連實際退款 ROI 的信賴區間凍結判決",
@@ -80,7 +80,7 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
                 status_file="au-draw-forward-status.json"),
     ForwardTest("overseas_rating_proxy", "英愛法往績馬近績質素分由官方讓磅分推算（×0.43，用戶接受嘅實驗性上線）",
                 "EXP-20261102-12", "status_file", 100, "場",
-                "scheduler 夠數會自動判一次（v3 fixed_rule：有代理 vs 冇代理）並凍結；睇 au-overseas-proxy-forward-status.json，"
+                "2026-12-29 起：同一退步指標兩段 CI 確認先建議撤回；夠數判一次（v3 fixed_rule：有代理 vs 冇代理）並凍結；睇 au-overseas-proxy-forward-status.json，"
                 "keep=false 就建議 WC_AU_OVERSEAS_RATING_PROXY=0 回退",
                 status_file="au-overseas-proxy-forward-status.json"),
     ForwardTest("heavy_h2", "大爛地近績質素分用返舊公式（H2；live 照用 C2，只做反事實）",
@@ -90,7 +90,7 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
                 status_file="au-heavy-h2-forward-status.json"),
     ForwardTest("debut_neutral", "初出馬冇證據穩定性分 52.4 → 60（D1，用戶接受嘅實驗性上線）",
                 "EXP-20261105-09", "status_file", 700, "場",
-                "scheduler 夠數會自動判一次（v3 fixed_rule：上線版 vs 舊 52.4）並凍結；睇 au-debut-neutral-forward-status.json，"
+                "2026-12-29 起：同一退步指標兩段 CI 確認先建議撤回；夠數判一次（v3 fixed_rule：上線版 vs 舊 52.4）並凍結；睇 au-debut-neutral-forward-status.json，"
                 "keep=false 就建議 WC_AU_DEBUT_NEUTRAL=0 回退",
                 status_file="au-debut-neutral-forward-status.json"),
     ForwardTest("betfair_market_log", "Betfair 市場走勢記錄（API 自己記，T−60／T−15／T−5 最佳買賣價＋BSP）",
@@ -104,10 +104,10 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
                 "win=true 先由你決定係咪上線（要另一個改動）",
                 status_file="au-lpos-forward-status.json"),
     ForwardTest("lpos_live_forward", "Lpos 試上線撤回監察", "EXP-20261216-08",
-                "lpos_live", 2500, "場", "v3 fixed_rule 判一次並凍結；撤回與否由 Kelvin 決定",
+                "lpos_live", 2500, "場", "2026-12-29 起：v3 fixed_rule 判一次並凍結；同一退步指標兩段 CI 確認先建議撤回，由 Kelvin 決定",
                 status_file="au-lpos-live-forward-status.json"),
     ForwardTest("model_blend_live", "新模型混合排名試上線撤回監察", "EXP-20261224-61",
-                "model_blend", 1000, "場", "要同時夠 1,000 場同 10 個賽日；頭馬 log-loss 差（混合 vs 純引擎）判一次並凍結：95% 上界 < 0 建議撤回、下界 > 0 留低、"
+                "model_blend", 1000, "場", "2026-12-29 起：要同時夠 1,000 場同 10 個賽日；頭馬 log-loss 差（混合 vs 純引擎）判一次並凍結：95% 上界 < 0 兼歷史重跑同向先建議撤回、下界 > 0 留低、"
                 "跨零維持現狀；撤唔撤由 Kelvin 決定", status_file="au-model-blend-forward-status.json", ready_from_status=True),
     ForwardTest("sb_over_betfair", "頭兩選 Sportsbet 位賠明顯高過 Betfair（≥1.10 倍）紙上位注（盲測，只計數量）",
                 "EXP-20261121-31", "status_file", 1000, "注",
@@ -136,7 +136,7 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
                 status_file="au-speed-forward-status.json"),
     ForwardTest("speed_live_2000", "WinningTime 速度分延長判決（2,000 場）：上線版 vs 冇速度分",
                 "EXP-20261124-42", "status_file", 2000, "場",
-                "Kelvin 2026-12-22：1,000 場 REJECT 未觸發撤回，繼續上住延到 2,000 場；同一把尺同撤回準則判一次並凍結；"
+                "Kelvin 2026-12-22：1,000 場 REJECT 未觸發撤回，繼續上住延到 2,000 場；2026-12-29 起用原尺判一次，Δlog-loss 下界 > 0 兼歷史重跑同向先建議撤回；"
                 "睇 au-speed-forward-2000-status.json，rollback_recommended=true 就建議 WC_AU_SPEED_LIVE=0（要你決定）",
                 status_file="au-speed-forward-2000-status.json"),
     ForwardTest("s2_live", "S2（pace_figure 混 Sportsbet 全程速度＋pace_perf 權重 ×1.64）上線退回監察：上線版 vs 冇 S2",
@@ -146,7 +146,7 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
                 status_file="au-s2-forward-status.json"),
     ForwardTest("trainer_residual_autorollback", "練馬師剩餘表現表版本 shadow＋自動回退（只比改寫咗舊歷史嘅重建）",
                 "EXP-20261125-08", "status_file", 7, "賽日",
-                "長開監察：每個改寫版本 3 個 7 賽日窗口；CI 下界 >0 或連續 3 個點估計 >0 = 自動回退指針並鎖定（另推 Telegram）；"
+                "2026-12-29 起：每個改寫版本 3 個 7 賽日窗口；CI 下界 >0 兼同版本歷史重跑同向先自動退回；連續 3 個點估計 >0 只通知（另推 Telegram）；"
                 "睇 au-trainer-residual-shadow-status.json，鎖咗要你查成因後 `au_residual_versions.py unpin`",
                 status_file="au-trainer-residual-shadow-status.json"),
     ForwardTest("h1_trial_prep", "H1 試閘＋備戰分加重（w 凍結 0.79／1.35 分每 SD，shadow 唔郁排名）",
@@ -280,7 +280,9 @@ def progress(test: ForwardTest, *, work_dir: Path, run: Callable = _default_run)
         if missed_meetings:
             missed_parts.append(f"場次級 {missed_meetings} 個")
         day_note = f"賽日 {days}/{target_days}" + (f"・{'・'.join(missed_parts)}" if missed_parts else "")
-        return {"count": count, "minimum": minimum, "ready": ready, "done": done,
+        decision = (evaluation or {}).get("rollback_decision") if done else None
+        return {"rollback_note": decision["note"] if decision else "",
+                "count": count, "minimum": minimum, "ready": ready, "done": done,
                 "verdict": evaluation.get("verdict") if done else None,
                 "day_note": day_note, "excluded": status.get("excluded"), "error": ""}
     if test.kind == "wet_cohort":
@@ -358,6 +360,16 @@ def progress(test: ForwardTest, *, work_dir: Path, run: Callable = _default_run)
                                f"95% CI [{low:+.4f}, {high:+.4f}]；歷史 1,600 場 +0.0193 [+0.0091, +0.0291]（EXP-20261224-61）")
         elif test.key == "trainer_residual_autorollback" and status.get("state") == "pending" and status.get("pinned") is False:
             out["day_note"] = "仍在監察，未觸發回退"
+        decision = None
+        if isinstance(evaluation, dict):
+            result = evaluation.get("SPEED", evaluation) if test.key == "speed_live_2000" else evaluation
+            decision = result.get("rollback_decision")
+            if decision:
+                out["rollback_note"] = decision["note"]
+        if test.key == "trainer_residual_autorollback":
+            out["window_warnings"] = status.get("window_warnings", {})
+            if out["window_warnings"]:
+                out["day_note"] = "；".join(out["window_warnings"].values())
         if test.key.startswith("learn_"):
             # 自學 arm：壞 evaluation 唔准當已判、唔准用掉通知（Sol r3）。靜態測試格式各異（例如
             # au-speed-shadow 冇 verdict），保持舊行為。
@@ -369,6 +381,8 @@ def progress(test: ForwardTest, *, work_dir: Path, run: Callable = _default_run)
         else:
             out["done"] = bool(status.get("outcomes_visible") or evaluation)
         out["verdict"] = evaluation.get("verdict") if isinstance(evaluation, dict) else None
+        if decision and test.key != "model_blend_live":
+            out["verdict"] = decision["state"]
         if test.key == "betfair_market_log":
             out["done"], out["verdict"] = True, "STOP"
         elif test.ready_from_status and not evaluation and not out.get("day_note"):
@@ -908,7 +922,7 @@ def _board_note(test, item):
         return f"拒絕來源證據 {item['rejected_evidence']} 行"
     verdict = f"判決：{item['verdict']}" if test.key in ("refund_fav_v1", "au_tabicl_paper", "model_blend_live") and item.get("verdict") else ""
     late = f"判決後入選日新增有效資料 {item['late_evidence']} 行，唔計入已凍結判決" if item.get("late_evidence") else ""
-    parts = [item.get("day_note"), verdict, late,
+    parts = [item.get("day_note"), item.get("rollback_note"), verdict, late,
              test.action if item["ready"] and item.get("verdict") != "STOP" else ""]
     return "，".join(filter(None, parts))
 
@@ -944,19 +958,30 @@ def check(*, work_dir: Path, push: Callable[[str], bool], run: Callable = _defau
                 alerts[test.key] = item["error"]
         else:
             alerts.pop(test.key, None)
-        if item["ready"] and test.key not in notified:
+        if item.get("window_warnings"):
+            sent = state.setdefault("trainer_window_notified", {})
+            for window, warning in item["window_warnings"].items():
+                if window not in sent and push(warning) is True:
+                    sent[window] = True
+        receipt = notified.get(test.key)
+        new_judgment = item.get("rollback_note") and not (isinstance(receipt, dict) and receipt.get("rollback_decision"))
+        if item["ready"] and (test.key not in notified or new_judgment):
             # 靜態測試文案不變；只有自學登記 arm 分「夠數／已判／到期未定」
             head = ("🧪 Forward 測試夠數" if test.key not in learned
                     else "🧪 自學 forward 到期未夠數，封「未定」（唔係夠數）" if item.get("verdict") == "UNDETERMINED"
                     else "🧪 自學 forward 已判" if item["done"] else "🧪 自學 forward 夠數")
             judged = (f"判決：{item['verdict']}；{item['day_note']}\n"
                       if test.key == "model_blend_live" and item.get("verdict") and item.get("day_note") else "")
+            if item.get("rollback_note"):
+                judged += item["rollback_note"] + "\n"
             delivered = push(f"{head}：{test.label}（{test.experiment}）\n"
                  f"{item['count']}/{item['minimum']} {test.unit}\n{judged}"
                  f"下一步：{test.action}\n"
                  "（live 唔會自動改，上唔上線係你決定）")
             if delivered is True:
                 notified[test.key] = {"count": item["count"], "minimum": item["minimum"]}
+                if item.get("rollback_note"):
+                    notified[test.key]["rollback_decision"] = True
     state["last"] = report
     try:   # 共用總板（系統升級第 5 項）；壞咗都唔阻判決同推送
         fb = _forward_board()

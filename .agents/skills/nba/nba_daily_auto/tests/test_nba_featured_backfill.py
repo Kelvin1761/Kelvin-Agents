@@ -58,12 +58,12 @@ def test_monitor_judges_first_100_once(tmp_path):
     rows = [{"day": f"2027-01-{i % 25 + 1:02d}", "id": str(i), "odds": 1.8, "state": "won" if i % 2 else "lost"} for i in range(120)]
     assert m.evaluate(out_dir=tmp_path, rows=rows[:99])["FEATURED_BACKFILL"]["status"] == "not_ready"
     out = m.evaluate(out_dir=tmp_path, rows=rows, only="FEATURED_BACKFILL")["FEATURED_BACKFILL"]
-    assert out["n_bets"] == 100 and out["withdraw"] is True and out["pass"] is False
+    assert out["n_bets"] == 100 and out["withdraw"] is False and out["pass"] is False
     assert m.evaluate(out_dir=tmp_path, rows=[])["FEATURED_BACKFILL"] == out
 
     even = [{"day": "2027-01-01", "id": str(i), "odds": 1.9, "state": "won" if i < 50 else "lost"} for i in range(100)]
     assert m.evaluate(out_dir=tmp_path / "even", rows=even)["FEATURED_BACKFILL"]["withdraw"] is False   # 啱啱 −5% 唔撤
     import nba_forward_tracker as tracker
     test = next(x for x in tracker.FORWARD_TESTS if x.key == "featured_backfill")
-    assert "建議撤走補位" in tracker._verdict(out) and "100 注" in tracker._numbers(test, out)
+    assert "未分到" in tracker._verdict(out) and "100 注" in tracker._numbers(test, out)
     assert "12/100 注" in tracker.summary_line({"featured_backfill": {"bets": 12, "checkpoint": {"bets": 100}, "ready": False}})

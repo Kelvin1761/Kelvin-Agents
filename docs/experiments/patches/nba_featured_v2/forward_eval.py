@@ -13,6 +13,9 @@ from collections import Counter
 from zoneinfo import ZoneInfo
 import sys
 
+sys.path.append(str(Path(__file__).resolve().parents[4] / ".agents/skills/shared_wong_choi"))
+from frozen_specs import freeze_featured, read_featured
+
 TEST = 'FEATURED_V2_ROLLBACK'
 EXPERIMENT = 'EXP-20261220-01'
 START = '2026-12-22'
@@ -134,7 +137,7 @@ def evaluate(ledger=None, analysis=None, out_dir=None, *, only=None):
         return {}
     path = Path(out_dir) / f'{EXPERIMENT}-{TEST}-result.json'
     if path.is_file():
-        return {TEST: json.loads(path.read_text())}
+        return {TEST: read_featured(path, TEST)}
     days, n = [], 0
     for day in _days(analysis)[0]:
         days.append(day)
@@ -160,13 +163,7 @@ def evaluate(ledger=None, analysis=None, out_dir=None, *, only=None):
     if len(samples) < 9500:
         return {TEST: {'status': 'not_ready', 'bets': n}}
     lo, hi = samples[int(.025 * len(samples))], samples[int(.975 * len(samples))]
-    result = {'test': TEST, 'n_bets': n, 'baseline_bets': sum(len(b) for _, _, b in days),
+    result = {'test': TEST, 'experiment': EXPERIMENT, 'n_bets': n, 'baseline_bets': sum(len(b) for _, _, b in days),
               'days': len(days), 'through': days[-1][0], 'primary_delta': delta,
-              'ci95': [lo, hi], 'verdict': 'recommend_rollback' if lo < -.05 else 'continue'}
-    path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        with path.open('x', encoding='utf-8') as f:
-            json.dump(result, f, ensure_ascii=False, indent=2)
-    except FileExistsError:
-        result = json.loads(path.read_text())
-    return {TEST: result}
+              'ci95': [lo, hi]}
+    return {TEST: freeze_featured(path, result)}

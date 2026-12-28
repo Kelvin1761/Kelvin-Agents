@@ -21,6 +21,10 @@ for p in (HERE, SKILLS / 'shared_racing', SKILLS / 'shared_racing' / 'scripts',
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
+if str(SKILLS / 'shared_wong_choi') not in sys.path:  # 排最後：入面有同名 colab_job.py
+    sys.path.append(str(SKILLS / 'shared_wong_choi'))
+import rollback_verdict as rollback  # noqa: E402
+
 EXPERIMENT_ID = 'EXP-20261216-08'
 START_DATE = '2026-12-16'
 TARGET_RACES = 2500
@@ -141,7 +145,11 @@ def verdict_path():
 
 def evaluate(races):
     from au_lpos_forward import evaluate as evaluate_existing
-    return evaluate_existing(races)
+    result = evaluate_existing(races)
+    group = {"primary_regression": "primary", "ranking_metric_harm": "ranking"}.get(result["reason"])
+    decision = rollback.fixed_rule_judgment("lpos_live_forward", EXPERIMENT_ID, START_DATE,
+                                            result, result[group] if group else ())
+    return {**result, "keep": decision["state"] != rollback.ROLLBACK, "rollback_decision": decision}
 
 
 def run(root, output, *, today=None, verdict_file=None):

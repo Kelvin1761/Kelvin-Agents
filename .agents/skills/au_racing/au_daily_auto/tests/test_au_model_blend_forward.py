@@ -22,11 +22,13 @@ def make(n, days, edge):
     return out
 
 
-@pytest.mark.parametrize("edge,verdict", [(4, "留低"), (-4, "建議撤回"), (0, "未分到，維持現狀")])
+@pytest.mark.parametrize("edge,verdict", [(4, "留低"), (-4, "未分到，維持現狀"), (0, "未分到，維持現狀")])
 def test_verdict_rule(edge, verdict):
     got = F.evaluate(make(200, 20, edge))
+    if edge < 0:
+        assert "未有歷史重跑" in got["rollback_decision"]["note"]
     assert got["verdict"] == verdict and got["races"] == 200 and got["days"] == 20
-    assert (got["ci95"][1] < 0) == (verdict == "建議撤回") and (got["ci95"][0] > 0) == (verdict == "留低")
+    assert (got["ci95"][1] < 0) == (edge < 0) and (got["ci95"][0] > 0) == (verdict == "留低")
 
 
 def test_loss_uses_frozen_weight():

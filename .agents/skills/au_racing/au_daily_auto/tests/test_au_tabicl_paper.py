@@ -1156,3 +1156,13 @@ def test_tracker_scheduler_work_dir_keeps_control_root(tmp_path, monkeypatch):
     monkeypatch.setattr(paper, "settle", lambda root, status_out: (seen.append((root, status_out)) or {}))
     tracker.progress(test, work_dir=Path(tracker.__file__).resolve().parent / "work")
     assert seen == [(tmp_path / "au_tabicl_paper", tmp_path / test.status_file)]
+
+
+@pytest.mark.parametrize("winner_p,expected", [(0.25, "未分到"), (0.2, "未有歷史重跑"), (0.5, "達標")])
+def test_paper_verdict_requires_harm_and_historical_confirmation(winner_p, expected):
+    horses = {str(n): dict(engine_p=.25, mix_p=winner_p if n == 1 else (1-winner_p)/3,
+                           tabicl_p_top3=.75) for n in range(1, 5)}
+    race = dict(horses=horses, race_id="fixture", pos_map={k: int(k) for k in horses}, sp_map={})
+    got = paper._compute_verdict([dict(race, date=d) for d in ("2026-12-24", "2026-12-25")])
+    assert expected in got["rollback_decision"]["note"]
+    assert got["verdict"] == ("PASS" if expected == "達標" else "未證實")

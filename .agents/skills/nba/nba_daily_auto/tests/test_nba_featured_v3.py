@@ -98,7 +98,7 @@ def write_day(root, day, n, new=1, old=-1, v3=True):
         'arms': {a: settle(p, new if a == 'v3_card' else old) for a, p in arms.items()}}))
 
 
-@pytest.mark.parametrize('new, old, verdict', [(1, -1, 'continue'), (-1, 1, 'recommend_rollback')])
+@pytest.mark.parametrize('new, old, verdict', [(1, -1, '達標'), (-1, 1, '未分到，維持現狀')])
 def test_checkpoint_judges_once_and_freezes(tmp_path, new, old, verdict):
     write_day(tmp_path, '2026-12-24', 5, v3=False)      # 未生效嗰晚唔計
     write_day(tmp_path, '2026-12-25', 80, new, old)
@@ -137,7 +137,7 @@ def test_partial_and_missing_decision_days_are_listed_not_counted(tmp_path):
 def test_equal_profit_is_not_a_rollback(tmp_path):
     for day in ('2026-12-24', '2026-12-25'):
         write_day(tmp_path, day, 80, .1, .1)
-    assert forward.evaluate(analysis=tmp_path, out_dir=tmp_path)[forward.TEST]['verdict'] == 'continue'
+    assert forward.evaluate(analysis=tmp_path, out_dir=tmp_path)[forward.TEST]['verdict'] == '未分到，維持現狀'
 
 
 def test_shadow_retry_preserves_settled_and_rejects_unreadable_availability(tmp_path, monkeypatch):

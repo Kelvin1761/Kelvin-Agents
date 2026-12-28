@@ -30,6 +30,7 @@ class Spec:
     minimum: tuple[tuple[str, int], ...] = () # (欄位, 最少值)：日數／樣本
     model_field: str = ""                     # 分版本測試：檔內模型 ID 欄
     insufficient: "Spec | None" = None        # 評估器正式凍結 verdict == "insufficient"（樣本不足）時改用嘅 spec
+    previous: "Spec | None" = None            # 舊凍結檔用當時嘅規則驗，唔重判
 
 
 @dataclass(frozen=True)
@@ -89,6 +90,8 @@ def check(result, spec: Spec, model: str | None = None) -> Reading:
     if spec.insufficient is not None and result.get(spec.verdict) == "insufficient":
         spec = spec.insufficient   # 正式嘅「樣本不足」：驗佢真係樣本不足，唔當壞檔，亦唔當 PASS／FAIL
     stamp = result.get(STAMP)
+    if spec.previous and stamp in (None, spec.previous.version):
+        spec = spec.previous
     if stamp is not None and stamp != spec.version:
         return Reading(OTHER_VERSION, result, f"規則 {stamp}，現役 {spec.version}")
     if spec.model_field and model is not None and result.get(spec.model_field) != model:

@@ -66,8 +66,14 @@ def load_pointer(live: Path) -> dict | None:
         return None
 
 
-def _write_pointer(live: Path, ptr: dict) -> None:
-    _atomic(_paths(live)[1], json.dumps(ptr, ensure_ascii=False, indent=1).encode("utf-8"))
+def _write_pointer(live: Path, ptr: dict, expected: dict | None) -> None:
+    # 評估同建表可以用幾分鐘。只鎖最後嘅比較／寫入，唔覆蓋期間人手鎖定或更新嘅版本。
+    from au_shadow_state import exclusive_status_lock
+    path = _paths(live)[1]
+    with exclusive_status_lock(path):
+        if load_pointer(live) != expected or (expected is None and path.exists()):
+            raise ValueError("版本指針已變，請用最新版本重試")
+        _atomic(path, json.dumps(ptr, ensure_ascii=False, indent=1).encode("utf-8"))
 
 
 def write_event(live: Path, event: dict) -> None:
@@ -143,7 +149,7 @@ def commit(live: Path, data: bytes, *, as_of: str | None, now: datetime | None =
     new_ptr = {"experiment": EXPERIMENT, "table": live.name, **_ref(entry), "activated_at": entry["activated_at"],
                "activated_on": entry["activated_on"], "previous": prev, "pinned": False,
                "history": history[-HISTORY_KEEP:]}
-    _write_pointer(live, new_ptr)
+    _write_pointer(live, new_ptr, ptr)
     write_event(live, {"at": moment.isoformat(), "event": "activated", "version": vid,
                        "previous": (prev or {}).get("version"), "history_rewritten": rewritten})
     prune(live, keep=keep)
@@ -195,11 +201,13 @@ def _find_version(live: Path, version: str) -> dict | None:
 
 
 def rollback(live: Path, *, to_version: str, reason: str, evidence: dict | None = None,
-             now: datetime | None = None, pointer: dict | None = None) -> dict:
+             now: datetime | None = None, pointer: dict | None = None, expected: dict | None = None) -> dict:
     """指針指返 `to_version` 並鎖定（`pinned`）。唔刪任何版本檔。→ 新指針。"""
     live = Path(live)
     moment = _now(now)
-    ptr = pointer if pointer is not None else load_pointer(live)
+    if expected is None:
+        expected = load_pointer(live)
+    ptr = pointer if pointer is not None else expected
     if not ptr:
         raise ValueError("冇版本指針，冇嘢可以回退")
     target = _find_version(live, to_version)
@@ -214,7 +222,7 @@ def rollback(live: Path, *, to_version: str, reason: str, evidence: dict | None 
     new_ptr = {**ptr, **target, "activated_at": moment.isoformat(), "activated_on": _sydney_date(moment),
                "previous": current, "pinned": True, "rolled_back_from": current, "rollback": event,
                "history": (list(ptr.get("history") or []) + [{**target, **event, "shadow": "not_needed"}])[-HISTORY_KEEP:]}
-    _write_pointer(live, new_ptr)
+    _write_pointer(live, new_ptr, expected)
     try:
         write_event(live, event)
     except Exception as exc:   # noqa: BLE001 -- 指針已寫好，日誌失敗唔准令回退變拋錯
@@ -235,7 +243,7 @@ def unpin(live: Path, *, actor: str, now: datetime | None = None) -> dict:
         return {"action": "not_pinned"}
     vdir = _paths(live)[0]
     files = sorted(vdir.glob(f"{live.stem}.*.json"), key=lambda p: (p.stat().st_mtime, p.name))
-    _write_pointer(live, {**ptr, "pinned": False})
+    _write_pointer(live, {**ptr, "pinned": False}, ptr)
     write_event(live, {"at": _now(now).isoformat(), "event": "unpinned", "actor": actor})
     if not files:
         return {"action": "unpinned"}

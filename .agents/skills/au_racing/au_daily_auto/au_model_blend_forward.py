@@ -10,7 +10,7 @@
   收到夠 1,000 場**而且**夠 10 個賽日嗰一場為止（1,000 場未夠 10 日就繼續收，唔會卡死）。
 - 主指標：頭馬 log-loss 差（引擎 − 混合；正數 = 混合好），兩邊都用凍結 engine_weight 轉機率。
 - 按賽日 bootstrap 10,000 次、seed 20261222，95% 信賴區間；只判一次，判完凍結。
-- 上界 < 0 = 建議撤回；下界 > 0 = 留低；跨零 = 未分到，維持現狀。未夠數之前唔出任何表現數字。
+- 2026-12-29 起，上界 < 0 兼歷史重跑確認 = 建議撤回；下界 > 0 = 留低；跨零 = 未分到，維持現狀。未夠數之前唔出任何表現數字。
 只讀、唔改模型；撤唔撤由 Kelvin 決定。
 """
 from __future__ import annotations
@@ -34,6 +34,9 @@ for item in (SKILLS.parents[1], SKILLS.parent / "scripts", HERE.parent / "au_won
         sys.path.insert(0, str(item))
 
 from au_lpos_live_forward import join_results  # noqa: E402
+if str(SKILLS / 'shared_wong_choi') not in sys.path:  # 排最後：入面有同名 colab_job.py
+    sys.path.append(str(SKILLS / 'shared_wong_choi'))
+import rollback_verdict as rollback  # noqa: E402
 import blend_receipt  # noqa: E402
 from eval_metrics import race_metrics  # noqa: E402
 
@@ -114,8 +117,12 @@ def evaluate(races: list[dict]) -> dict:
     pick = np.random.default_rng(SEED).integers(0, len(days), size=(BOOTSTRAP, len(days)))
     low, high = np.quantile(sums[pick].sum(axis=1) / counts[pick].sum(axis=1), [.025, .975])
     everything = [s for v in days.values() for s in v]
-    return {"verdict": "建議撤回" if high < 0 else "留低" if low > 0 else "未分到，維持現狀",
-            "races": len(everything), "days": len(days), "win_ll_gain": float(sums.sum() / counts.sum()), "ci95": [float(low), float(high)],
+    mean = float(sums.sum() / counts.sum())
+    decision = rollback.assess("model_blend_live", EXPERIMENT_ID, "win_ll_gain", mean,
+                               [float(low), float(high)], harm="below", passed=low > 0, since=START_DATE)
+    return {"verdict": "留低" if decision["state"] == rollback.PASS else decision["state"],
+            "rollback_decision": decision,
+            "races": len(everything), "days": len(days), "win_ll_gain": mean, "ci95": [float(low), float(high)],
             "metrics": {arm: {k: sum(s[arm][k] for s in everything) / len(everything) for k in METRICS} for arm in ("old", "new")}}
 
 

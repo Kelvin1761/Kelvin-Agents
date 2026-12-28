@@ -137,20 +137,35 @@ def _w(version, prev, pt, lo):
     return {"version": version, "previous": {"version": prev}, "result": {"dlogloss": [pt, lo, lo + 0.01]}}
 
 
-def test_decide_ci_lower_above_zero():
-    assert shadow.decide([_w("v2", "v1", 0.002, 0.0005)]) == {"rule": "ci_lower_above_0", "failed": ["v2"], "to": "v1"}
-    assert shadow.decide([_w("v2", "v1", 0.002, -0.0005)]) is None
+def approve_history(monkeypatch, version, previous):
+    key = "trainer_residual_autorollback"
+    record = dict(key=key, experiment=shadow.EXPERIMENT, metric="dlogloss_per_runner", harm="above",
+                  version=f"{version}/{previous}", commit=shadow.rollback.MODEL_COMMIT, estimate=.02,
+                  ci95=[.01, .03], corpus="synthetic", date_range=["2026-01-01", "2026-01-10"])
+    monkeypatch.setattr(shadow.rollback, "load_history", lambda _: [record])
+
+
+def test_decide_ci_lower_above_zero(monkeypatch):
+    w = _w("v2", "v1", .002, .0005)
+    since = "2026-12-01"
+    assert "未有歷史重跑" in shadow.decide([w], since)["warning"]
+    approve_history(monkeypatch, "v2", "wrong")
+    assert "to" not in shadow.decide([w], since)
+    approve_history(monkeypatch, "v2", "v1")
+    assert shadow.decide([w], since)["to"] == "v1"
+    assert shadow.decide([_w("v2", "v1", .002, -.0005)], since) is None
 
 
 def test_decide_three_consecutive_points():
-    ws = [_w("v2", "v1", 0.001, -0.001), _w("v2", "v1", 0.001, -0.001), _w("v3", "v2", 0.001, -0.001)]
-    assert shadow.decide(ws) == {"rule": "three_consecutive_worse", "failed": ["v2", "v3"], "to": "v1"}
-    assert shadow.decide(ws[:2]) is None
-    broken = [ws[0], _w("v2", "v1", -0.001, -0.002), ws[1], ws[2]]
-    assert shadow.decide(broken) is None     # 中間一個好咗 = 唔連續（最尾三個 −,+,+ 唔算）
+    ws = [_w("v2", "v1", .001, -.001), _w("v2", "v1", .001, -.001), _w("v3", "v2", .001, -.001)]
+    since = "2026-12-01"
+    check = shadow.decide(ws, since)
+    assert "連續三個窗口" in check["warning"] and "to" not in check
+    assert shadow.decide(ws[:2], since) is None
+    assert shadow.decide([ws[0], _w("v2", "v1", -.001, -.002), *ws[1:]], since) is None
     empty = {"version": "v9", "previous": {"version": "v8"}, "result": {"dlogloss": None}}
-    assert shadow.decide([ws[0], empty, ws[1], ws[2]])["rule"] == "three_consecutive_worse"   # 冇差異唔打斷
-    assert shadow.decide([{**w, "acted": True} for w in ws]) is None   # 已回退過唔再計
+    assert shadow.decide([ws[0], empty, *ws[1:]], since) == check
+    assert shadow.decide([dict(w, result=dict(w["result"], acted=True)) for w in ws], since) is None
 
 
 def test_window_days_strictly_after_activation():
@@ -182,7 +197,7 @@ def test_evaluate_window_detects_clearly_worse_table():
     wrong = {"good": [["2026-11-01", -20.0, 50]], "bad": [["2026-11-01", 20.0, 50]], "mid": [["2026-11-01", 0.0, 50]]}
     res = shadow.evaluate_window(races, cal, wrong, right)
     assert res["races_differ"] == len(races) and res["dlogloss"][1] > 0
-    assert shadow.decide([{"version": "new", "previous": {"version": "old"}, "result": res}])["to"] == "old"
+    assert "未有歷史重跑" in shadow.decide([{"version": "new", "previous": {"version": "old"}, "result": res}], races[0]["date"])["warning"]
     same = shadow.evaluate_window(races, cal, right, right)
     assert same["races_differ"] == 0 and same["dlogloss"] is None
 
@@ -200,6 +215,7 @@ def test_run_end_to_end_rolls_back_rewrite_after_window(root, monkeypatch):
     races = [_race(d, i, True) for d in days for i in range(1, 9)]
     for r in races:     # 令校準有變化
         r["rows"][3]["live"] += 1.0
+    approve_history(monkeypatch, V.load_pointer(live)["version"], v1)
     status = shadow.run(live, races, apply=True)
     ev = status["evaluations"][-1]
     assert ev["window"][0] == "2026-10-01" and len(ev["window"]) == 7
@@ -224,6 +240,12 @@ def test_failed_rollback_remains_retryable(root, monkeypatch):
     live = root / P.TABLE_NAME
     ptr = {"version": "new", "history": [{"version": "new", "previous": {"version": "old"},
            "windows": [{"dlogloss": [0.1, 0.01, 0.2]}]}]}
+    approve_history(monkeypatch, "new", "old")
+    entry = ptr["history"][0]
+    entry["history_rewritten"] = True
+    result = entry["windows"][0]
+    result["window"] = ["2026-12-01"]
+    result["rollback_check"] = shadow.decide([{**entry, "result": result}], result["window"][0])
     monkeypatch.setattr(V, "load_pointer", lambda _live: ptr)
     written = []
     monkeypatch.setattr(V, "_write_pointer", lambda *args: written.append(args))
@@ -255,7 +277,12 @@ def test_rollback_pointer_and_acted_are_one_atomic_write(root, monkeypatch):
     V.commit(live, d2, as_of='2026-11-02', now=NOW2)
     ptr = V.load_pointer(live)
     ptr['history'][-1]['windows'] = [{'dlogloss': [0.1, 0.01, 0.2]}]
-    V._write_pointer(live, ptr)
+    entry = ptr["history"][-1]
+    approve_history(monkeypatch, entry["version"], v1)
+    result = entry["windows"][0]
+    result["window"] = ["2026-12-01"]
+    result["rollback_check"] = shadow.decide([{**entry, "result": result}], result["window"][0])
+    V._write_pointer(live, ptr, V.load_pointer(live))
     before = V._paths(live)[1].read_bytes()
     monkeypatch.setattr(V, '_write_pointer', lambda *a: (_ for _ in ()).throw(OSError('write failed')))
     result = shadow.run(live, [], apply=True)
@@ -282,6 +309,7 @@ def test_rollback_succeeds_when_event_log_write_fails_even_with_new_window(root,
         raise OSError("disk full")
 
     monkeypatch.setattr(V, "write_event", fail_event)
+    approve_history(monkeypatch, V.load_pointer(live)["version"], v1)
     status = shadow.run(live, races, apply=True)
     assert status["rollback_now"]["applied"] is True
     assert status["rollback_now"]["to"] == v1
@@ -358,6 +386,7 @@ def test_shadow_run_survives_event_log_and_stderr_double_failure_with_new_window
     monkeypatch.setattr(V, "write_event", fail_event)
     monkeypatch.setattr(V.sys, "stderr", BadErr())
     monkeypatch.setattr(V, "_write_pointer", record_pointer)
+    approve_history(monkeypatch, V.load_pointer(live)["version"], v1)
     status = shadow.run(live, races, apply=True)
     assert status["rollback_now"]["applied"] is True
     assert "disk full" in status["rollback_now"]["event_log_error"]
@@ -365,3 +394,41 @@ def test_shadow_run_survives_event_log_and_stderr_double_failure_with_new_window
     ptr = V.load_pointer(live)
     assert ptr["version"] == v1 and ptr["pinned"] is True
     assert ptr["history"][-2]["windows"][0]["acted"] is True
+
+
+@pytest.mark.parametrize("dlogloss,expected", [([.002, -.001, .003], "連續三個"), ([.002, .001, .003], "未有歷史重跑")])
+def test_apply_without_history_freezes_warning_and_preserves_pointer_target(root, monkeypatch, dlogloss, expected):
+    import au_logloss_ruler as ruler
+    live = _write_live(root, _payload(T1, "2026-11-01"))
+    v1 = V.commit(live, live.read_bytes(), as_of="2026-11-01", now=NOW1)["version"]
+    v2 = V.commit(live, _payload(T2_REWRITE, "2026-11-02"), as_of="2026-11-02", now=NOW2)["version"]
+    monkeypatch.setattr(ruler, "eligible", lambda r: r)
+    monkeypatch.setattr(ruler, "calibrations", lambda *a: {})
+    monkeypatch.setattr(shadow, "evaluate_window", lambda *a: {"dlogloss": dlogloss})
+    races = [{"date": f"2026-11-{d:02d}", "rows": []} for d in range(3, 24)]
+    got = shadow.run(live, races, apply=True)
+    assert expected in got["window_warnings"][f"{v2}/3/2026-11-23"] and got["rollback_now"] is None
+    ptr = V.load_pointer(live)
+    assert ptr["version"] == v2 and ptr["pinned"] is False
+    before = V._paths(live)[1].read_bytes()
+    approve_history(monkeypatch, v2, v1)
+    again = shadow.run(live, races, apply=True)
+    assert again["window_warnings"] == got["window_warnings"] and again["rollback_now"] is None
+    assert V._paths(live)[1].read_bytes() == before
+
+
+def test_manual_pin_during_window_cannot_be_undone_by_shadow(root, monkeypatch):
+    import au_logloss_ruler as ruler
+    live = _write_live(root, _payload(T1, "2026-11-01"))
+    old = V.commit(live, live.read_bytes(), as_of="2026-11-01", now=NOW1)["version"]
+    V.commit(live, _payload(T2_REWRITE, "2026-11-02"), as_of="2026-11-02", now=NOW2)
+    monkeypatch.setattr(ruler, "eligible", lambda r: r)
+    monkeypatch.setattr(ruler, "calibrations", lambda *a: {})
+    def concurrent_pin(*a):
+        V.rollback(live, to_version=old, reason="manual")
+        return {"dlogloss": [.01, -.01, .02]}
+    monkeypatch.setattr(shadow, "evaluate_window", concurrent_pin)
+    with pytest.raises(ValueError, match="指針已變"):
+        shadow.run(live, [{"date": f"2026-11-{d:02d}", "rows": []} for d in range(3, 10)], apply=True)
+    latest = V.load_pointer(live)
+    assert latest["pinned"] and latest["version"] == old and latest["rollback"]["reason"] == "manual"

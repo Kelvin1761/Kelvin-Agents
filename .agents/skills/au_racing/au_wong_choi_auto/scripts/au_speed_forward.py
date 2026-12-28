@@ -5,7 +5,8 @@
   baseline  = 上線版 − 儲存嘅 `winning_time_speed_feature`
   candidate = 上線版（儲存 feature + overlay，`exact_score` 重算）
 只計 START_DATE 起、而且 horse 有 `winning_time_speed`（即新 code 評分）嘅場次；之前場次只做校準、唔計分。
-夠 TARGET_RACES 場用 log-loss 尺 v2 判一次並凍結：上線版 Δlog-loss CI 下界 > 0、AUC 護欄唔過、
+2026-12-29 起，延長至 2,000 場嗰次要 Δlog-loss 下界 >0 兼歷史重跑同向先建議撤回。
+原 1,000 場（已凍結）用 log-loss 尺 v2 判一次並凍結：上線版 Δlog-loss CI 下界 > 0、AUC 護欄唔過、
 或者 Gold／Good 點估計都 < 0 → `rollback_recommended`（建議 `WC_AU_SPEED_LIVE=0`，要 Kelvin 決定）。
 （上線前證據首選冇改善，所以多加 Gold／Good 點估計條件，Kelvin 2026-11-24「if it makes our model better」。）
 
@@ -20,9 +21,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
+sys.path.append(str(SCRIPT_DIR.parents[2] / "shared_wong_choi"))  # 排最後：入面有同名 colab_job.py，唔准頂替正式嗰個
 sys.path.insert(0, str(SCRIPT_DIR))
 sys.path.insert(0, str(SCRIPT_DIR.parents[2] / "shared_racing"))
 sys.path.insert(0, str(SCRIPT_DIR.parents[2] / "shared_racing" / "scripts"))
+
+from au_racing_engine.io_utils import write_json_atomic
+from au_shadow_state import exclusive_status_lock
+import rollback_verdict as rollback
 
 EXPERIMENT_ID = "EXP-20261124-42"
 SOURCE_EXPERIMENT = "EXP-20261124-40"
@@ -100,7 +106,7 @@ def baseline(races):
     return [dict(r, rows=[dict(x, ability=x["ability_no_speed"]) for x in r["rows"]]) for r in races]
 
 
-def evaluate(races):
+def evaluate(races, target=TARGET_RACES):
     """START_DATE 之前嘅場次只做 walk-forward 校準、唔計分 —— 佢哋 baseline = candidate（Δ = 0），
     計入就會稀釋 Δ 同令 AUC／Gold／Good 護欄更易過，即係更難建議回退（Sol 覆核 2026-11-24）。"""
     import au_logloss_ruler as L
@@ -115,6 +121,12 @@ def evaluate(races):
         v = L.evaluate(L.eligible(baseline(races)), L.eligible(races), nnull=200, version="v2")   # 登記時嘅尺
     finally:
         L.calibrations = full
+    if target != TARGET_RACES:
+        sample = v.get("dlogloss") or [None, None, None]
+        decision = rollback.assess(f"speed_live_{target}", EXPERIMENT_ID, "dlogloss", sample[0],
+                                   sample[1:], harm="above", passed=v["verdict"] == "PASS", since=START_DATE)
+        return {"SPEED": {**{k: v.get(k) for k in keep}, "mode": "rollback", "rollback_decision": decision,
+                          "rollback_recommended": decision["state"] == rollback.ROLLBACK}}
     worse = (v["dlogloss"][1] > 0 or not v["checks"]["auc_guardrail"]
              or (v["gold_pp"][0] < 0 and v["good_pp"][0] < 0))
     return {"SPEED": {**{k: v.get(k) for k in keep}, "mode": "rollback", "rollback_recommended": bool(worse)}}
@@ -130,9 +142,15 @@ def main():
     target = args.target_races
     if target < TARGET_RACES:
         raise SystemExit("target-races 唔准細過原登記 1000 場")
+    out_path = Path(args.output)
+    with exclusive_status_lock(out_path):
+        _update(args, out_path)
+
+
+def _update(args, out_path):
     from au_archive_calibrator import ARCHIVE_ROOT
 
-    out_path = Path(args.output)
+    target = args.target_races
     previous = json.loads(out_path.read_text(encoding="utf-8")) if out_path.exists() else {}
     if previous.get("evaluation"):
         print(f"{EXPERIMENT_ID} forward 已判（凍結）")
@@ -150,8 +168,8 @@ def main():
               "generated_at": datetime.now(timezone.utc).isoformat()}
     if status["outcomes_visible"]:
         cutoff = sorted(r["date"] for r in forward)[target - 1]
-        status["evaluation"] = evaluate([r for r in races if r["date"] <= cutoff])
-    out_path.write_text(json.dumps(status, ensure_ascii=False, indent=1), encoding="utf-8")
+        status["evaluation"] = evaluate([r for r in races if r["date"] <= cutoff], target)
+    write_json_atomic(out_path, status, indent=1)
     print(json.dumps({k: v for k, v in status.items() if k != "evaluation"}, ensure_ascii=False))
 
 

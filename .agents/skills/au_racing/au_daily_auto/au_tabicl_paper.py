@@ -45,6 +45,9 @@ for _p in (REPO, REPO / ".agents/scripts", SKILLS, SKILLS / "shared_racing",
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
+if str(SKILLS / "shared_wong_choi") not in sys.path:  # 排最後：入面有同名 colab_job.py，唔准頂替 .agents/scripts 嗰個
+    sys.path.append(str(SKILLS / "shared_wong_choi"))
+import rollback_verdict as rollback  # noqa: E402
 from engine_score import engine_score, require_complete_delta  # noqa: E402
 from au_tabicl_features import (  # noqa: E402
     DEFAULT_SEED,
@@ -1675,12 +1678,10 @@ def _compute_verdict(eligible: list[dict[str, Any]]) -> dict[str, Any]:
         "gold_pp_gt_guard": bool(gold_pp > GOLD_GOOD_GUARD_PP),
         "good_pp_gt_guard": bool(good_pp > GOLD_GOOD_GUARD_PP),
     }
-    if all(checks.values()):
-        verdict = "PASS"
-    elif primary["mean"] is not None and primary["mean"] <= 0.0:
-        verdict = "撤回"
-    else:
-        verdict = "未證實"
+    decision = rollback.assess("au_tabicl_paper", EXPERIMENT_ID, "delta_ll_engine_minus_mix",
+                               primary["mean"], [primary["ci_low"], primary["ci_high"]], harm="below",
+                               passed=all(checks.values()), since=days[0])
+    verdict = {rollback.PASS: "PASS", rollback.ROLLBACK: "撤回", rollback.UNDECIDED: "未證實"}[decision["state"]]
 
     sp_df = df.dropna(subset=["nll_sp"])
     sp_diag = {
@@ -1692,6 +1693,7 @@ def _compute_verdict(eligible: list[dict[str, Any]]) -> dict[str, Any]:
         "schema": "au-tabicl-verdict/v1",
         "experiment": EXPERIMENT_ID,
         "verdict": verdict,
+        "rollback_decision": decision,
         "races": int(len(df)),
         "days": int(len(days)),
         "date_range": [days[0], days[-1]],

@@ -446,3 +446,32 @@ def test_benter_frozen_day_offline_alerts_and_late_truncated_line_keeps_verdict(
     off = run()
     assert off["error"] == "evidence_offline" and not off["done"] and off["frozen_verdict"] == "PASS"
     assert "外置碟" in pushed[-1] and len(pushed) == 2
+
+
+def test_window_warning_retries_after_enough_notification(tmp_path):
+    test = next(t for t in tracker.FORWARD_TESTS if t.key == 'trainer_residual_autorollback')
+    path = tmp_path / test.status_file
+    path.write_text(json.dumps({'races_collected': 7}))
+    tracker.check(work_dir=tmp_path, tests=(test,), push=lambda _: True)
+    warning = "連續三個窗口點估計變差；未分到，維持現狀"
+    path.write_text(json.dumps({'races_collected': 0, 'window_warnings': {'v2/3': warning}}))
+    sent = []
+    for accepted in [False, True, True]:
+        tracker.check(work_dir=tmp_path, tests=(test,), push=lambda m: sent.append(m) or accepted)
+    assert sent == [warning, warning]
+    assert warning in (tmp_path / 'forward_tests/au.json').read_text()
+
+
+def test_history_request_in_board_and_notification(tmp_path):
+    test = next(t for t in tracker.FORWARD_TESTS if t.key == 'speed_live_2000')
+    note = "未分到（未有歷史重跑），維持現狀；請用同版本歷史資料重跑"
+    result = {"state": "未分到，維持現狀", "note": note}
+    (tmp_path / test.status_file).write_text(json.dumps({
+        "races_collected": 2000, "evaluation": {"SPEED": {"rollback_decision": result}}}))
+    # 舊收據可能只報夠數；新判決內容仍要通知一次。
+    (tmp_path / tracker.STATE_FILE).write_text(json.dumps({"notified": {test.key: {"count": 2000, "minimum": 2000}}}))
+    sent = []
+    for _ in range(2):
+        tracker.check(work_dir=tmp_path, tests=(test,), push=lambda m: sent.append(m) or True)
+    assert len(sent) == 1 and note in sent[0]
+    assert note in (tmp_path / "forward_tests/au.json").read_text()

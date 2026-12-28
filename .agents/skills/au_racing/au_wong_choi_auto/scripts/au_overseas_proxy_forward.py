@@ -22,11 +22,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
+sys.path.append(str(SCRIPT_DIR.parents[2] / "shared_wong_choi"))  # 排最後：入面有同名 colab_job.py，唔准頂替正式嗰個
 sys.path.insert(0, str(SCRIPT_DIR))
 sys.path.insert(0, str(SCRIPT_DIR.parents[2] / "shared_racing"))
 sys.path.insert(0, str(SCRIPT_DIR.parents[2] / "shared_racing" / "scripts"))
 
 from au_racing_engine.stability import score_without_proxy  # noqa: E402
+
+from au_racing_engine.io_utils import write_json_atomic
+from au_shadow_state import exclusive_status_lock
+import rollback_verdict as rollback
 
 EXPERIMENT_ID = "EXP-20261102-12"
 START_DATE = "2026-11-02"      # 98ed99c5 上線日；之前嘅 Logic 冇 stability_detail.form_quality，重算唔到
@@ -152,12 +157,15 @@ def evaluate(base_races, live_races):
     detail = verdict["detail"]
     pick = lambda group: {k: {f: e[f] for f in ("delta", "ci_low", "ci_high", "p_value")}  # noqa: E731
                           for k, e in detail[group].items()}
-    return {"keep": verdict["reason"] not in ("primary_regression", "ranking_metric_harm"),
-            "win": verdict["verdict"] in ("PRIMARY_WIN", "RANKING_WIN"), "verdict": verdict["verdict"],
-            "reason": verdict["reason"], "primary": pick("primary"), "ranking": pick("ranking"),
-            "proxy_rank_error": {"with_proxy": proxy_rank_error(live_races)[0],
-                                 "without_proxy": proxy_rank_error(base_races)[0]},
-            "counts_with_proxy": _counts(live_races, score), "counts_without_proxy": _counts(base_races, score)}
+    result = {
+        "win": verdict["verdict"] in ("PRIMARY_WIN", "RANKING_WIN"), "verdict": verdict["verdict"],
+        "reason": verdict["reason"], "primary": pick("primary"), "ranking": pick("ranking"),
+        "proxy_rank_error": {"with_proxy": proxy_rank_error(live_races)[0],
+                             "without_proxy": proxy_rank_error(base_races)[0]},
+        "counts_with_proxy": _counts(live_races, score), "counts_without_proxy": _counts(base_races, score)}
+    decision = rollback.fixed_rule_judgment("overseas_rating_proxy", EXPERIMENT_ID, START_DATE,
+                                            result, detail.get("metrics", ()))
+    return {**result, "keep": decision["state"] != rollback.ROLLBACK, "rollback_decision": decision}
 
 
 def main():
@@ -165,9 +173,14 @@ def main():
     ap.add_argument("--data-root", default=None)
     ap.add_argument("--output", required=True)
     args = ap.parse_args()
+    out_path = Path(args.output)
+    with exclusive_status_lock(out_path):
+        _update(args, out_path)
+
+
+def _update(args, out_path):
     from au_archive_calibrator import ARCHIVE_ROOT
 
-    out_path = Path(args.output)
     previous = json.loads(out_path.read_text(encoding="utf-8")) if out_path.exists() else {}
     if previous.get("evaluation"):
         print(f"{EXPERIMENT_ID} forward 已判（凍結）：keep={previous['evaluation']['keep']}")
@@ -182,7 +195,7 @@ def main():
         status["evaluation"] = evaluate(base[:TARGET_RACES], live[:TARGET_RACES])
     elif live:
         status["interim"] = interim(live, base)
-    out_path.write_text(json.dumps(status, ensure_ascii=False, indent=1), encoding="utf-8")
+    write_json_atomic(out_path, status, indent=1)
     print(json.dumps({k: v for k, v in status.items() if k != "evaluation"}, ensure_ascii=False))
     if status.get("evaluation"):
         print("evaluation:", status["evaluation"]["verdict"], status["evaluation"]["reason"])

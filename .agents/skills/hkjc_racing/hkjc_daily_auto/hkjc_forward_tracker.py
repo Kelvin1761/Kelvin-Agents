@@ -60,7 +60,7 @@ class ForwardTest:
 
 
 FORWARD_TESTS: tuple[ForwardTest, ...] = (
-    ForwardTest("model_blend_live", "混合試上線撤回監察", "EXP-20261222-38", "model_blend", 300, since="2026-12-23", action="300 場上界 < 0 建議撤回；700 場下界 > 0 留低，否則建議撤回，等 Kelvin"),
+    ForwardTest("model_blend_live", "混合試上線撤回監察", "EXP-20261222-38", "model_blend", 300, since="2026-12-23", action="2026-12-29 起：300 場 CI 全負即發安全警報；700 場 CI 全負兼歷史重跑確認先建議撤回，下界 > 0 留低"),
     ForwardTest("surface_move_reopen_v2", "跑馬地↔沙田草地轉場重開撤回監察", "EXP-20261222-31", "harness_ab", 300,
                 since="2026-12-25", arm="docs/experiments/patches/hkjc_arm_surface_move_revert.py", direction="OFF − ON",
                 history="四季 dev：Δlog-loss −0.00057 [−0.00109,−0.00006]，單尾 p 0.0139 過唔到 Holm 0.0125，首季無修正；Kelvin 12-23 知情批准破例試上線（D2）；量純引擎分，正式混合分影響約 15%",
@@ -909,7 +909,7 @@ def progress(test: ForwardTest, *, root: Path, ledger: dict, state: dict) -> dic
         note = latest.get("line", "") if latest else "已核實賽前快照及賽果配對"
         if item.get("unavailable"):
             note += "；連續兩日用唔到"
-        return {"count": item.get("count", 0), "minimum": minimum, "status": "decided" if "700" in frozen else "collecting", "note": note, "verdict": latest.get("verdict") if latest else None, "needs_decision": bool(latest and "建議撤回" in latest["verdict"])}
+        return {"count": item.get("count", 0), "minimum": minimum, "status": "decided" if "700" in frozen else "collecting", "note": note, "verdict": latest.get("verdict") if latest else None, "needs_decision": bool(latest and ("建議撤回" in latest["verdict"] or "建議先停" in latest["verdict"]))}
     if test.kind == "state_judge":
         frozen = state.get(test.state_key)
         if isinstance(frozen, dict) and frozen.get("line"):
@@ -1463,6 +1463,8 @@ def _judge_model_blend(test, tracker, root, stamp, notify, persist):
                 break
             result["line"] = (f"{milestone} 場：Δnll {result['mean']:+.6f}，"
                               f"95% CI {result['ci']} → {result['verdict']}")
+            if result.get("rollback_decision") and (milestone == 700 or result["rollback_decision"]["forward_harm"]):
+                result["line"] += "；" + result["rollback_decision"]["note"]
             frozen[key] = {**result, "decided_at": stamp()}
             if persist:
                 persist()

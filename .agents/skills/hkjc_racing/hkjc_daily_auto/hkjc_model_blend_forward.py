@@ -16,6 +16,7 @@ for path in (ROOT, ROOT / '.agents/skills/shared_racing', ROOT / '.agents/skills
              ROOT / '.agents/skills/shared_racing/race_reflector/scripts'):
     if str(path) not in sys.path:
         sys.path.insert(0, str(path))
+import rollback_verdict as rollback
 from eval_metrics import race_metrics
 from hkjc_result_position import is_unsealed_withdrawal, normalize_horse_name, result_position, validate_horse_identities
 from live_record_exclusions import is_excluded
@@ -188,8 +189,14 @@ def evaluate(days, threshold):
     rng = np.random.default_rng(20261222)
     indices = rng.integers(0, len(groups), size=(10000, len(groups)))
     ci = np.quantile(sums[indices].sum(axis=1) / counts[indices].sum(axis=1), [.025, .975])
-    verdict = ('建議撤回' if ci[1] < 0 else '續跑') if threshold == 300 else ('留低' if ci[0] > 0 else '建議撤回，等 Kelvin')
+    mean = float(sums.sum() / counts.sum())
+    decision = rollback.assess("model_blend_live", "EXP-20261222-38", "win_ll_gain", mean, ci.tolist(),
+                               harm="below", passed=ci[0] > 0, since=SINCE)
+    if threshold == 300:
+        verdict = "安全警報：建議先停，等 Kelvin 決定" if decision["forward_harm"] else "續跑"
+    else:
+        verdict = "留低" if decision["state"] == rollback.PASS else decision["state"]
     summary = {arm: {k: sum(float(row['metrics'][arm][k]) for _, row in selected) / threshold
                      for k in ('gold', 'good_positional', 'top2_any_hit', 'champion')} for arm in ('old', 'new')}
-    return {**result, 'sample_count': threshold, 'cutoff_day': selected[-1][0], 'mean': float(sums.sum()/counts.sum()),
+    return {**result, 'sample_count': threshold, 'cutoff_day': selected[-1][0], 'mean': mean, 'rollback_decision': decision,
             'ci': ci.tolist(), 'verdict': verdict, 'metrics': summary}

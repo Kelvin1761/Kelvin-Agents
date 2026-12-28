@@ -12,7 +12,7 @@
   經 `alert_now` 推一次（state 記喺 `work/au-forward-tracker-state.json`）。原因：2026-11-01 發現 AU 三個
   forward 測試冇一個會推 Telegram，S2 forward（EXP-20261016-03）連 scheduler step 都冇。
   **新模型混合排名撤回監察**（`model_blend_live`，EXP-20261224-61，D11 試上線）：只計晚更全場賽前快照入面有用混合嘅場次，
-  夠 1,000 場**而且**夠 10 個賽日先判一次並凍結（未齊就繼續收，唔通知）；頭馬 log-loss 差 95% 上界 <0 建議撤回、下界 >0 留低、跨零維持現狀。計法 `au_daily_auto/au_model_blend_forward.py`。
+  夠 1,000 場**而且**夠 10 個賽日先判一次並凍結（未齊就繼續收，唔通知）；頭馬 log-loss 差 95% 上界 <0 兼同版本歷史重跑同向先建議撤回、下界 >0 留低、跨零維持現狀（2026-12-29 版）。計法 `au_daily_auto/au_model_blend_forward.py`。
 
 - **Tennis**：每日覆盤後由 `tennis_wc/publish/telegram.py` 嘅 `forward_milestone` 檢查 K253 精選、實力分同機器學習勝率。
   三個監察共用 `data/logs/featured-forward-state.json`，各自按下面嘅判決點凍結同通知。原精選測試（EXP-20261105-10）已停。
@@ -52,3 +52,29 @@ A/B（`harness_ab`）夠數會自動判一次並凍結結果。**永遠唔會自
 原因：2026-10-27 發現兩個 shadow 早就夠數（53/20、27/20）、一個由頭到尾冇記錄，冇人知。
 
 外隊香港標準三臂（EXP-20261214-04）累計 60 匹次判一次。新減舊嘅 Spearman 點估計跌逾 0.05，或 Gold／Good 跌，須同一項按賽日聚類嘅 95% CI 上界 < 0 先建議撤回。每項至少要有兩個可比較賽日，按日重抽 2,000 次（seed 0）；跨零、掂零或欠 CI 都唔支持撤回。D20 起「保留試上線」指保留紙上對照。已凍結判決沿用原文。
+
+### 撤回前覆核歷史（2026-12-29 版，由上線日起首次判決生效）
+
+下表嘅未判測試共用 `shared_wong_choi/rollback_verdict.py`。達標沿用原尺。要建議撤回，同一版本、同一指標嘅 forward 95% CI 同歷史 dev 重跑 95% CI 都要完全落入有害範圍。掂界、跨界或者兩段方向唔同就維持現狀。forward 已見傷害但歷史缺失、壞檔或版本對唔上，總板同通知會要求歷史重跑。判決點同樣本次序沿用原登記。歷史登記應喺判決前完成；事後補交畀 Kelvin 覆核，已凍結結果只會重送原判。
+
+| 平台及測試 key | 判決點 | 有害方向及其他原有條件 |
+|---|---|---|
+| NBA `featured_backfill` | 首 100 注 | `roi` 上界 < −5%。達標仍要下界 > 0 |
+| NBA `featured_v2_rollback` | 累計 150 注嘅首個完整賽日 | `v2_minus_v1_roi` 上界 < 0，兼保留原下界 < −5pp |
+| NBA `featured_v3_points` | 累計 150 注嘅首個完整賽日 | `v3_minus_v2_roi` 上界 < 0 |
+| 香港 `model_blend_live` | 300／700 場各一次 | `win_ll_gain` 上界 < 0。300 場即發「安全警報：建議先停」，等 Kelvin 決定；700 場要兩段證據先建議撤回，下界 > 0 留低 |
+| 澳洲 `overseas_rating_proxy`／`debut_neutral`／`lpos_live_forward` | 分別 100／700／2,500 場 | v3 fixed_rule 嘅 Gold、Good 或原有排名退步指標，要同一項 CI 確認。原有勝出條件照用 |
+| 澳洲 `speed_live_2000` | 2,000 場 | `dlogloss` 下界 > 0。AUC、Gold、Good 照報；達標照用 log-loss 尺 v2 |
+| 澳洲 `au_tabicl_paper`／`model_blend_live` | 分別 2,000 場兼 40 日／1,000 場兼 10 日 | 分別用 `delta_ll_engine_minus_mix`／`win_ll_gain` 上界 < 0。TabICL 達標仍要全套護欄通過 |
+| 澳洲 `trainer_residual_autorollback` | 每個改寫版本最多三個不重疊嘅 7 賽日窗口 | `dlogloss_per_runner` 下界 > 0，兩段證據同向先可以自動退回該版本嘅上一版並鎖定。連續三窗點估計 > 0 只發提示。已鎖定指針同舊窗口沿用原狀 |
+
+**歷史登記格式。** 總指揮覆核後手填 [rollback_history.json](../../.agents/skills/shared_wong_choi/rollback_history.json)。頂層 `schema` 為 `rollback-history/v1`，`tests` 按 tracker key 分組，每組係紀錄陣列。每份獨立歷史回放填一行，有齊以下欄位先可用。
+
+| 欄位 | 定義 |
+|---|---|
+| `key`、`experiment`、`metric` | tracker key、原登記嘅 EXP 編號、上表嘅指標名。fixed_rule 用原尺輸出嘅指標 key。同一比較只接受一筆吻合證據 |
+| `harm`、`estimate`、`ci95` | `below` 或 `above`、歷史點估計、由低至高兩個有限數值。ROI 差用比率，−5pp 寫 −0.05 |
+| `corpus`、`date_range` | 可追溯嘅 dev 語料名稱或路徑，以及首尾兩個 ISO 賽日。最後一日要早過 forward 樣本起點 |
+| `commit`、`version` | `commit` 係歷史重跑所用比較模型嘅完整 Git SHA。今版比較基準封喺 `rollback_verdict.MODEL_COMMIT`。固定模型可省略 `version`，如填就要同該 SHA 一樣；練馬師要填實際「新版本 ID/對照版本 ID」 |
+
+香港形勢、澳洲 L600、檔位、老馬組、FQ、速度 1,000 場同 S2 已判。今版沿用佢哋既有嘅判決同規則。

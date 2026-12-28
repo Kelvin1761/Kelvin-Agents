@@ -302,8 +302,11 @@ def test_registered_results_survive_check_and_frozen_rerun(tmp_path, monkeypatch
         result = {'test': name, **data}
         status = {name: {'ready': True, 'bets': data.get('n_bets', data.get('progress', {}).get('bets')), 'checkpoint': {'bets': 100}}}
         report, rows, sent, _ = _run(monkeypatch, tmp_path, [t], status=status, evaluate=lambda *a, **k: {name: result})
-        assert expected in report[t.key]['verdict']
-        assert expected in sent[0][1] and 'ROI' in sent[0][1]
+        if name == "FEATURED_V3_POINTS":  # 舊規則只接受已存在嘅凍結檔
+            assert "缺少現役規則版本" in report[t.key]["error"]
+        else:
+            assert expected in report[t.key]['verdict']
+            assert expected in sent[0][1] and 'ROI' in sent[0][1]
         _write(tracker._frozen_file(t, tmp_path), result)
         report, rows, sent, reads = _run(monkeypatch, tmp_path, [t])
         assert not reads and expected in report[t.key]['verdict']
@@ -324,7 +327,7 @@ def test_restored_specs_validate_boundaries_and_conflicts():
     for name, data in cases.items():
         result = {'test': name, **data}
         test = _test(name)
-        assert tracker._checked_result(test, result).valid, name
+        assert tracker._checked_result(test, result).valid == (name != 'FEATURED_V3_POINTS'), name
         assert not tracker._checked_result(test, {k: v for k, v in result.items() if k != ('progress' if 'progress' in data else 'ci95')}).valid, name
     v2 = {'test': 'V2_250', **cases['V2_250'], 'stop': True}
     assert not tracker._checked_result(_test('V2_250'), v2).valid
@@ -369,3 +372,30 @@ def test_ou_sgm_reference_cutoff_and_missing_are_safe(tmp_path, monkeypatch):
         assert '同期參考暫缺' in sent[0][1]
         assert 'ROI -40.0pp' in sent[0][1]
         assert json.loads(path.read_text()) == frozen
+
+
+def test_both_spec_versions_and_saved_history_survive_retry(tmp_path, monkeypatch):
+    fv, specs = tracker._fv()
+    rule = specs.rollback
+    t = _test("FEATURED_V3_POINTS")
+    path = tracker._frozen_file(t, tmp_path)
+    base = dict(test=t.test, experiment=t.experiment, primary_delta=-.1, ci95=[-.2, -.05], n_bets=150, days=2)
+    row = dict(key=t.key, experiment=t.experiment, metric="v3_minus_v2_roi", harm="below",
+               commit=rule.MODEL_COMMIT, version=rule.MODEL_COMMIT, estimate=-.14, ci95=[-.18, -.1],
+               corpus="test", date_range=["2026-01-01", "2026-12-23"])
+    monkeypatch.setattr(rule, "load_history", lambda _: [row])
+    saved = specs.freeze_featured(path, dict(base))
+    original = path.read_bytes()
+    monkeypatch.setattr(rule, "load_history", lambda _: [])
+    assert saved["verdict"] == rule.ROLLBACK
+    report, board, sent, reads = _run(monkeypatch, tmp_path, [t])
+    assert not reads and "歷史 test" in board[t.key]["note"] and board[t.key]["verdict"] == rule.ROLLBACK and "建議撤回" in sent[0][1]
+    assert path.read_bytes() == original
+    altered = json.loads(original)
+    altered["rollback_decision"]["history"]["version"] = "wrong"
+    assert not fv.check(altered, specs.NBA[t.test]).valid
+    legacy = dict(base, frozen_spec=specs.NBA[t.test].previous.version, verdict="recommend_rollback")
+    _write(path, legacy)
+    original = path.read_bytes()
+    report, board, sent, reads = _run(monkeypatch, tmp_path, [t])
+    assert not reads and "建議得分緩衝退回 0.5" in sent[0][1] and path.read_bytes() == original

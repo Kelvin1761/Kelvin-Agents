@@ -29,7 +29,8 @@ def test_checkpoint_bootstrap_and_freeze(tmp_path):
     write_day(tmp_path, '2026-12-23', 75)
     assert forward.status(analysis=tmp_path)[forward.TEST]['ready']
     result = forward.evaluate(analysis=tmp_path, out_dir=tmp_path, only=forward.TEST)[forward.TEST]
-    assert result['n_bets'] == 150 and result['verdict'] == 'recommend_rollback'
+    assert result['n_bets'] == 150 and result['verdict'] == '未分到，維持現狀'
+    assert '未有歷史重跑' in result['rollback_decision']['note']
     assert result['ci95'] == [-2, -2]
     write_day(tmp_path, '2026-12-24', 50, 1, -1)
     assert forward.evaluate(analysis=tmp_path, out_dir=tmp_path, only=forward.TEST)[forward.TEST] == result

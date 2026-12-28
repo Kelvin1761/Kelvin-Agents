@@ -6,6 +6,10 @@
 from __future__ import annotations
 
 import math
+from dataclasses import replace
+
+import rollback_verdict as rollback
+import frozen_verdict
 
 from frozen_verdict import Spec, need
 
@@ -218,6 +222,51 @@ NBA = {
     **{t: _nba("EXP-20261203-41", t, _LADBROKES + ((("n_plus", "int"), ("n_minus", "int"), ("progress.bets", "int")) if t == "GAP" else ()), _lad(t), minimum=(("days", 30),) + ((("n_rows", _LAD_N[t]),) if t in _LAD_N else (("progress.bets", 150), ("n_plus", 300), ("n_minus", 300))))
        for t in ("LS", "BP", "GAP", "LBE", "SBE")},
 }
+
+
+def _verify_featured_rollback(result):
+    key = result["test"].lower()
+    experiment = rollback.NBA_RULES[key][0]
+    need(result["experiment"] == experiment, "歷史重跑協議實驗編號唔一致")
+    stored = result["rollback_decision"]
+    estimate = result["roi"] if key == "featured_backfill" else result["primary_delta"]
+    decision = rollback.nba_judgment(key, estimate, result["ci95"], [stored.get("history")])
+    need(decision == stored, "撤回判決同凍結證據唔吻合")
+    if key == "featured_backfill":
+        _exact("n_bets", 100)(result)
+        need(result["pass"] == (result["ci95"][0] > 0), "pass 同 CI 唔吻合")
+        return decision["state"] == rollback.ROLLBACK
+    return decision["state"]
+
+
+for _key in rollback.NBA_RULES:
+    _old = NBA[_key.upper()]
+    NBA[_key.upper()] = replace(_old, version=_old.version[:-1] + "2", previous=_old,
+                                fields=_old.fields + (("rollback_decision", "dict"), ("experiment", "str")),
+                                recompute=_verify_featured_rollback)
+
+
+def read_featured(path, test):
+    reading = frozen_verdict.read(path, NBA[test])
+    if not reading.valid or reading.result.get("test") != test:
+        raise ValueError(reading.note() or "凍結結果同測試名唔一致")
+    return reading.result
+
+
+def freeze_featured(path, result):
+    key = result["test"].lower()
+    estimate = result["roi"] if key == "featured_backfill" else result["primary_delta"]
+    decision = rollback.nba_judgment(key, estimate, result["ci95"], rollback.load_history(key))
+    result["rollback_decision"] = decision
+    if key == "featured_backfill":
+        result["withdraw"] = decision["state"] == rollback.ROLLBACK
+    else:
+        result["verdict"] = decision["state"]
+    reading = frozen_verdict.write(path, NBA[result["test"]], result)
+    if not reading.valid:
+        raise ValueError(reading.note())
+    return reading.result
+
 
 
 def _bootstrap_60(margin, minimum=60):

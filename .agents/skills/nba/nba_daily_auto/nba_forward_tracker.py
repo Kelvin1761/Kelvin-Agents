@@ -63,13 +63,13 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
                 "100 張只報 ROI 同同期差值；唔提早停；由 Kelvin 決定"),
     ForwardTest("featured_backfill", "大細盤精選補位撤回監察", "EXP-20261222-42",
                 "docs/experiments/patches/nba_featured_backfill/evaluate.py", "FEATURED_BACKFILL",
-                "100 注後 ROI 低於 −5% 建議撤走補位；由 Kelvin 決定"),
+                "2026-12-29 起：100 注後 ROI 95% 上界低於 −5% 兼歷史重跑同向 建議撤走補位；由 Kelvin 決定"),
     ForwardTest("featured_v3_points", "精選 v3（得分緩衝 1.5）對 v2（0.5）整張卡", "EXP-20261223-14",
                 "docs/experiments/patches/nba_featured_v3/forward_eval.py", "FEATURED_V3_POINTS",
-                "150 注後 v3 ROI 低過 v2 就建議退回 0.5；由 Kelvin 決定"),
+                "2026-12-29 起：150 注後 v3 減 v2 ROI 差 95% 上界低於 0 兼歷史重跑同向就建議退回 0.5；由 Kelvin 決定"),
     ForwardTest("featured_v2_rollback", "精選 v2 撤回監察", "EXP-20261220-01",
                 "docs/experiments/patches/nba_featured_v2/forward_eval.py", "FEATURED_V2_ROLLBACK",
-                "95% 下界低於 −5pp 建議撤回；由 Kelvin 決定"),
+                "2026-12-29 起：150 注後 ROI 差 95% 下界低於 −5pp、上界低於 0 兼歷史重跑同向 建議撤回；由 Kelvin 決定"),
     ForwardTest("sgm_edge", "SGM edge 紙上 ROI", "EXP-20261218-09",
                 "docs/experiments/patches/nba_sgm_edge_forward/evaluate.py", "SGM_EDGE",
                 "600 張未必足夠功效；結果交 Kelvin 決定"),
@@ -508,6 +508,8 @@ def _load(script: str):
 
 
 def _verdict(result: dict) -> str:
+    if result.get("rollback_decision") and result.get("frozen_spec", "").endswith("-v2"):
+        return result["rollback_decision"]["note"]
     if result.get("test") == _NEW_BASE_TEST:
         return "⚠️ 建議撤回新底（Kelvin 決定）" if result.get("verdict") == "recommend_rollback" else "撤回門檻未達（Kelvin 決定）"
     if result.get("test") == "OU_SGM_OVER" and result.get("frozen"):   # EXP-20261222-22 預先登記三段
@@ -797,6 +799,8 @@ def _checked_result(test, result, version=None):
     spec = specs.NBA.get(test.test)
     if spec is None:
         return fv.Reading(fv.BROKEN, None, "未登記判決 spec，未能重驗")
+    if spec.previous and result.get(fv.STAMP) != spec.version:
+        return fv.Reading(fv.BROKEN, result, "新判決缺少現役規則版本，舊判決要讀凍結檔")
     return _consistent(test, None, None, _with_holm(test, None, fv.check(result, spec, version)))
 
 
@@ -886,6 +890,8 @@ def _frozen_item(test, reading):
         counts["bets"] = result["n_legs"]
     registered = {field: n for field, key in _COUNT_FIELDS for f, n in specs.NBA[test.test].minimum if f == key}
     keep = {k: result[k] for k in ("probability_model_id", "coefficient_version") if k in result}
+    if result.get("rollback_decision") and reading.valid and result.get("frozen_spec", "").endswith("-v2"):
+        keep["rollback_decision"] = result["rollback_decision"]
     return {**done, **counts, **keep, "holm_pending": test.test == "DS" and result.get("holm_p") is None,
             "checkpoint": done.get("checkpoint") or registered or _SHOWN_CHECKPOINT.get(test.test, {}),
             "ready": True, "verdict": _verdict(result), "frozen_state": reading.state}
@@ -1236,6 +1242,10 @@ def _board_row(fb, test: ForwardTest, item: dict) -> dict:
                       minimum=cp.get(field), unit=unit, status="stop", note=note)
     if item.get("error"):
         return fb.row(test.key, test.label, test.experiment, status="error", note=item["error"])
+    if decision := item.get("rollback_decision"):
+        return fb.row(test.key, test.label, test.experiment, count=item.get("bets"),
+                      minimum=(item.get("checkpoint") or {}).get("bets"), unit="注", status="decided",
+                      verdict=decision["state"], note=decision["note"])
     verdict = _board_verdict(item.get("verdict"))
     has_verdict = bool(verdict and verdict not in ("未夠數", "未有判決", "樣本不足，未能判決") and not str(verdict).startswith("➡️"))  # 中期「繼續」唔係終判
     status = "decided" if has_verdict else ("ready" if item.get("ready") else "collecting")
