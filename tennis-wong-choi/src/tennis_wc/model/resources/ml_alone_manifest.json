@@ -1,0 +1,228 @@
+{
+ "experiment": "EXP-20261227-02",
+ "arm": "A",
+ "file": "tennis_ml_alone_A.json",
+ "sha256": "4cbf65ee771a6f59aeaf7766853c508d27c076a33460f438dea62994b16cf3ca",
+ "rounds": 600,
+ "columns": [
+  "m_round",
+  "z_round_edge",
+  "z_rating_n",
+  "z_form_n90",
+  "m_form",
+  "z_form_edge",
+  "z_form_win10",
+  "z_form_opponent",
+  "m_rating",
+  "z_rating_overall",
+  "z_rating_surface",
+  "z_rating_rank_gap",
+  "z_rating_has_rank",
+  "m_level",
+  "z_level_edge",
+  "z_level_n",
+  "z_level_surface_n",
+  "m_rank",
+  "z_rank_edge",
+  "z_rank_top_n",
+  "z_serve_edge",
+  "z_serve_first",
+  "z_serve_second",
+  "z_serve_return",
+  "z_serve_ace",
+  "x_hv",
+  "x_awt",
+  "x_dist"
+ ],
+ "filled": [
+  "m_round",
+  "z_round_edge",
+  "m_form",
+  "z_form_edge",
+  "m_rating",
+  "z_rating_overall",
+  "z_rating_surface",
+  "m_level",
+  "z_level_edge",
+  "m_rank",
+  "z_rank_edge",
+  "z_serve_edge"
+ ],
+ "tours": [
+  "ATP",
+  "WTA"
+ ],
+ "tiers": [
+  "ATP_1000",
+  "ATP_250",
+  "ATP_500",
+  "ATP_FINALS",
+  "CHALLENGER",
+  "GRAND_SLAM",
+  "UNKNOWN",
+  "WTA_FINALS"
+ ],
+ "train_date_from": "2021-07-05",
+ "train_date_to": "2025-12-17",
+ "train_rows": 54997,
+ "cutoff_rule": "全部有賽果嘅行；開始日早過預測日 14 日或以上（同按日重訓 daily_folds）",
+ "lightgbm": "4.6.0",
+ "inputs_sha256": {
+  "tennis.00.csv": "081a96fc30496ef42f1f50cf95912bad47dc54f06c79b91723d2f311c12becb0",
+  "tennis.01.csv": "6aadc6c54e9bcc254548e11e90650df1661779238c3eef01e09e0a1a0826d38b",
+  "tennis.02.csv": "e66f5faf1da621d1c073b6b23cc806cb34d09704a1139a78fc532d6ecdc1a070"
+ },
+ "colab_result_sha256": "3c0c18608ccf8fb53475dcbb21aef60d97aaa7486e284c31c7611d624f0b82f5",
+ "engine_script_sha256": "9193556cac619dc0e04335ca1f8919df029642280441d52232fc3b378bf81397",
+ "checks": {
+  "python_vs_lightgbm": 0.0,
+  "features_vs_alone_inputs_equal": true,
+  "walk_forward": {
+   "ok": true,
+   "max_day_sum_gap": 1.9895196601282805e-13,
+   "rows": 34398,
+   "days": 302,
+   "colab_result_sha256": "3c0c18608ccf8fb53475dcbb21aef60d97aaa7486e284c31c7611d624f0b82f5",
+   "predictions_sha256": "d8e429b503a6a961c47848746eda8f156cf094b12ece314b1d5f1e989e9777e1"
+  }
+ },
+ "vs_production": {
+  "delta": -0.007806406443146031,
+  "se": 0.0009164235292876521,
+  "lo": -0.00960259656054983,
+  "hi": -0.006010216325742233,
+  "p": 0.0,
+  "parts": [
+   -0.008899219114396223,
+   -0.008473677952045303,
+   -0.007040945348159035,
+   -0.006927229631979295
+  ],
+  "rows": 33327,
+  "days": 301,
+  "a_loss": 0.6335672448468226,
+  "p_loss": 0.641373651289969,
+  "shrink_12pct": {
+   "delta": -0.006853150020056231,
+   "se": 0.0007834698105771412,
+   "lo": -0.008388750848787428,
+   "hi": -0.0053175491913250335,
+   "p": 0.0,
+   "parts": [
+    -0.008504294511409832,
+    -0.007385511228470386,
+    -0.005768802579174918,
+    -0.005858479597911779
+   ],
+   "rows": 33327,
+   "days": 301,
+   "a_loss": 0.6337364576371779,
+   "p_loss": 0.6405896076572342
+  },
+  "cohort_rows": 34398,
+  "excluded": {
+   "missing_v2": 1071
+  },
+  "colab_result_sha256": "3c0c18608ccf8fb53475dcbb21aef60d97aaa7486e284c31c7611d624f0b82f5",
+  "inputs_sha256": {
+   "tennis.00.csv": "081a96fc30496ef42f1f50cf95912bad47dc54f06c79b91723d2f311c12becb0",
+   "tennis.01.csv": "6aadc6c54e9bcc254548e11e90650df1661779238c3eef01e09e0a1a0826d38b",
+   "tennis.02.csv": "e66f5faf1da621d1c073b6b23cc806cb34d09704a1139a78fc532d6ecdc1a070"
+  },
+  "walk_forward_sha256": "d8e429b503a6a961c47848746eda8f156cf094b12ece314b1d5f1e989e9777e1",
+  "computed_by": "vs_production.py"
+ },
+ "frozen_age": {
+  "delta": -0.007733227429645375,
+  "se": 0.000949583006292434,
+  "lo": -0.009594410121978546,
+  "hi": -0.005872044737312205,
+  "p": 2.220446049250313e-16,
+  "parts": [
+   -0.008753787084543956,
+   -0.008160038334459547,
+   -0.0071772461904702645,
+   -0.006946060547442695
+  ],
+  "rows": 33327,
+  "days": 301,
+  "a_loss": 0.6336404238603234,
+  "p_loss": 0.641373651289969,
+  "rounds": 600,
+  "engine_script_sha256": "9193556cac619dc0e04335ca1f8919df029642280441d52232fc3b378bf81397",
+  "colab_result_sha256": "3c0c18608ccf8fb53475dcbb21aef60d97aaa7486e284c31c7611d624f0b82f5",
+  "years": {
+   "2023": {
+    "jan1": "2023-01-01",
+    "cutoff_inclusive": "2022-12-18",
+    "train_rows": 16891,
+    "last_training_day": "2022-11-28",
+    "first_score_day": "2023-04-10",
+    "last_score_day": "2023-12-31",
+    "scoring_rows": 8979,
+    "max_days_after_last_training": 398,
+    "paired_rows": 8726
+   },
+   "2024": {
+    "jan1": "2024-01-01",
+    "cutoff_inclusive": "2023-12-18",
+    "train_rows": 29560,
+    "last_training_day": "2023-11-27",
+    "first_score_day": "2024-01-01",
+    "last_score_day": "2024-12-30",
+    "scoring_rows": 13138,
+    "max_days_after_last_training": 399,
+    "paired_rows": 12768
+   },
+   "2025": {
+    "jan1": "2025-01-01",
+    "cutoff_inclusive": "2024-12-18",
+    "train_rows": 42447,
+    "last_training_day": "2024-12-18",
+    "first_score_day": "2025-01-06",
+    "last_score_day": "2025-12-17",
+    "scoring_rows": 12281,
+    "max_days_after_last_training": 364,
+    "paired_rows": 11833
+   }
+  },
+  "cohort_rows": 34398,
+  "excluded": {
+   "missing_v2": 1071
+  },
+  "inputs_sha256": {
+   "tennis.00.csv": "081a96fc30496ef42f1f50cf95912bad47dc54f06c79b91723d2f311c12becb0",
+   "tennis.01.csv": "6aadc6c54e9bcc254548e11e90650df1661779238c3eef01e09e0a1a0826d38b",
+   "tennis.02.csv": "e66f5faf1da621d1c073b6b23cc806cb34d09704a1139a78fc532d6ecdc1a070"
+  },
+  "round_selection_validation_to": "2023-03-27",
+  "ok": true,
+  "computed_by": "freeze.py --frozen-age",
+  "model_sha256": "4cbf65ee771a6f59aeaf7766853c508d27c076a33460f438dea62994b16cf3ca"
+ },
+ "parity": {
+  "sampled": 400,
+  "rows": 387,
+  "score_ok": 387,
+  "max_logit_gap": 0.0,
+  "missing": {
+   "冇開波前 v2 評分": 6,
+   "缺場地": 7
+  },
+  "column_mismatch": {},
+  "examples": {},
+  "seed": 20261228,
+  "requested": 400,
+  "scope": "只證明程式一致，唔證明歷史時點",
+  "replay_sha256": "95ca6d61546ba590cf7ef715b17f8c017fddb4512e4e35523358693e3d523228",
+  "ok": true,
+  "model_sha256": "4cbf65ee771a6f59aeaf7766853c508d27c076a33460f438dea62994b16cf3ca",
+  "colab_result_sha256": "3c0c18608ccf8fb53475dcbb21aef60d97aaa7486e284c31c7611d624f0b82f5",
+  "inputs_sha256": {
+   "tennis.00.csv": "081a96fc30496ef42f1f50cf95912bad47dc54f06c79b91723d2f311c12becb0",
+   "tennis.01.csv": "6aadc6c54e9bcc254548e11e90650df1661779238c3eef01e09e0a1a0826d38b",
+   "tennis.02.csv": "e66f5faf1da621d1c073b6b23cc806cb34d09704a1139a78fc532d6ecdc1a070"
+  },
+  "computed_by": "parity.py"
+ }
+}

@@ -11,12 +11,10 @@ from __future__ import annotations
 import argparse
 import csv
 import hashlib
-import math
 import sqlite3
 import sys
 import time
 from collections import Counter
-from datetime import date, timedelta
 from functools import lru_cache
 from pathlib import Path
 
@@ -24,8 +22,9 @@ ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT / "tennis-wong-choi" / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import tennis_replay as base  # noqa: E402  配對、去重
-from tennis_wc.model import match as M  # noqa: E402
 from tennis_wc.model.features import feature_builder as F, opponent_rank_buckets as R  # noqa: E402
+# 計欄嗰段（official／raw_facts／row_for 嘅數）已搬入正式模組（EXP-20261227-02 上線），每日賽前同一份 code
+from tennis_wc.model.features.ml_inputs import RAW, ROUND_ORDER, edge_values, official, raw_facts, round_order  # noqa: E402,F401
 
 
 class Conn:
@@ -71,58 +70,7 @@ def patch(conn):
     R.get_opponent_rank_at_match_date = cached
 
 
-def official(conn, a, b, day, surface, level, rnd, fmt):
-    context = {k: {"value": v} for k, v in dict(surface=surface, level=level, round=rnd, format=fmt).items()}
-    when = date.fromisoformat(day)
-    out = []
-    for me, other in ((a, b), (b, a)):
-        p = F._build_player_payload(conn, me, other, context, when, persist_derived=False)
-        if F._elo_as_of(conn, me, when, surface)[0] is None:
-            p["overall_elo"]["value"] = p["surface_elo"]["value"] = None
-        out.append(p)
-    comp = M._component_probabilities({"player_a": out[0], "player_b": out[1], "match_context": context})
-    return out, comp, M._combine_components(comp)[0]
-
-
-RAW = ("z_serve_first", "z_serve_second", "z_serve_return", "z_serve_ace", "z_form_n90", "z_form_win10", "z_form_opponent", "z_level_n", "z_level_surface_n",
-       "z_rank_top_n", "z_pressure_tiebreak", "z_pressure_saved", "z_rating_n")
 COLUMNS = [c for c in base.COLUMNS if c not in ("z_rest_days_gap", "z_form_n90_gap", "z_form_win10_gap")] + ["z_h2h_n", *RAW]
-
-
-ROUND_ORDER = {r: i for i, r in enumerate(("Q1", "Q2", "Q3", "RR", "R128", "R64", "R32", "R16", "QF", "SF", "F"))}
-
-
-def round_order(raw):
-    label = base.normalise_round(raw)
-    return ROUND_ORDER.get(label if label in ROUND_ORDER else str(raw or "").strip().upper(), -1)
-
-
-def raw_facts(conn, player, day, surface, level):
-    """未入模型嘅原始往績，用正式同一套「賽前已知」規則，近 364 日。"""
-    since, near = ((date.fromisoformat(day) - timedelta(days=k)).isoformat() for k in (364, 90))
-    rows = [base.clean_history_row(r) for r in conn.execute(
-        f"SELECT * FROM player_match_history WHERE player_id = ? AND match_date >= ? AND match_date < ? {F.as_of_clause()} AND {F.active_clause()} "
-        "AND source_provider IN ('jeff_sackmann','tennismylife_history')", (player, since, day, *F.as_of_params(day, None))).fetchall()]
-
-    # 同一賽事得一個日期，要照輪次先知邊場最近；Sackmann 由決賽寫起，淨係靠編號會倒轉
-    rows.sort(key=lambda r: (r["match_date"], round_order(r["round"]), r["id"]), reverse=True)
-
-    def mean(values, least=5):
-        values = [float(v) for v in values if v is not None]
-        return sum(values) / len(values) if len(values) >= least else None
-    ranks = [R.get_opponent_rank_at_match_date(r["opponent_id"], date.fromisoformat(r["match_date"])) for r in rows]
-    aces = [r["ace_count"] / r["service_games_played"] for r in rows if r.get("ace_count") is not None and r.get("service_games_played")]
-    faced = sum(r["break_points_faced"] for r in rows if r.get("break_points_saved") is not None and r.get("break_points_faced"))
-    saved = sum(r["break_points_saved"] for r in rows if r.get("break_points_saved") is not None and r.get("break_points_faced"))
-    return dict(z_serve_first=mean(r["first_serve_points_won_pct"] for r in rows), z_serve_second=mean(r["second_serve_points_won_pct"] for r in rows),
-                z_serve_return=mean(r["return_points_won_pct"] for r in rows), z_serve_ace=mean(aces),
-                z_form_n90=sum(r["match_date"] >= near for r in rows), z_form_win10=mean((r["won"] for r in rows[:10])),
-                z_form_opponent=mean((math.log(x) for x in ranks[:10] if x), 3),
-                z_level_n=math.log1p(sum((r["tournament_level"] or "").upper() == level for r in rows)),
-                z_level_surface_n=math.log1p(sum((r["surface"] or "").lower() == (surface or "") for r in rows)),
-                z_rank_top_n=math.log1p(sum(bool(x and x <= 100) for x in ranks)),
-                z_pressure_tiebreak=mean(r["tiebreak_won"] for r in rows), z_pressure_saved=saved / faced if faced >= 20 else None,
-                z_rating_n=math.log1p(len(rows)))
 
 
 FIRST, LAST = "2021-07-01", "2025-12-31"
@@ -153,17 +101,8 @@ def row_for(conn, pair):
         p, q = q, p
     surface, level = (p.get("surface") or "").lower() or None, (p.get("tournament_level") or "UNKNOWN").upper()
     rnd = base.normalise_round(p["round"])
-    (a, b), comp, prob = official(conn, p["player_id"], q["player_id"], day, surface, level, rnd, p.get("format"))
-    by = {c.name: c for c in comp}
-    rank = [x["current_rank"]["value"] for x in (a, b)]
-    mine, theirs = (raw_facts(conn, x["player_id"], day, surface, level) for x in (p, q))
-    active = {c.name for c in comp if M._is_active_component(c)}
-    values = [match_id, day, p["tour"].upper(), surface or "", level, p["won"], M._logit(prob),
-              *(M._logit(by[k].probability) if k in active else None for k in ("surface_elo_edge", "overall_elo_edge")),
-              *(by[k].probability - .5 if k in active else None for k in base.COMPONENTS),
-              math.log(rank[1] / rank[0]) if all(rank) else None, int(rank[0] is not None) - int(rank[1] is not None),
-              a["head_to_head"]["sample_size"]["value"],
-              *(mine[k] - theirs[k] if None not in (mine[k], theirs[k]) else None for k in RAW)]
+    values = [match_id, day, p["tour"].upper(), surface or "", level, p["won"],
+              *edge_values(conn, p["player_id"], q["player_id"], day, surface, level, rnd, p.get("format"))]
     assert len(values) == len(COLUMNS)
     return dict(zip(COLUMNS, values))
 

@@ -7,7 +7,7 @@ from typing import Any
 
 from tennis_wc.store.markets import current_market_clause, book_listing_clause
 from tennis_wc.sources.fixture_versions import active_fixture_clause
-from tennis_wc.sources.confirmed_metadata import curated_row_applies
+from tennis_wc.sources.confirmed_metadata import curated_row_applies, historical_fixture_surface
 from tennis_wc.store.db import get_connection
 from tennis_wc.model.history import active_clause
 from tennis_wc.store.ranking_reads import PUBLISHED_RANKING_SOURCES, RankingReader
@@ -106,28 +106,32 @@ def _wrap_numeric_tree(value: Any, prov: dict) -> Any:
     return value
 
 
-def _player_payload(player_id: int, opponent_id: int, match_context: dict, as_of_date: date, *, persist_derived: bool = True) -> dict:
+def _player_payload(player_id: int, opponent_id: int, match_context: dict, as_of_date: date, *,
+                    persist_derived: bool = True, ranking_reader: RankingReader | None = None) -> dict:
     # One connection for the whole payload, closed on the way out: the as-of
     # lookups below run per player per match, so a connection each would be
     # both slow and a handle leak.
     conn = get_connection()
     try:
         return _build_player_payload(
-            conn, player_id, opponent_id, match_context, as_of_date,persist_derived=persist_derived
+            conn, player_id, opponent_id, match_context, as_of_date,
+            persist_derived=persist_derived, ranking_reader=ranking_reader,
         )
     finally:
         conn.close()
 
 
 def _build_player_payload(conn, player_id: int, opponent_id: int,
-                          match_context: dict, as_of_date: date, *, persist_derived: bool = True) -> dict:
+                          match_context: dict, as_of_date: date, *, persist_derived: bool = True,
+                          ranking_reader: RankingReader | None = None, history_prov: dict | None = None) -> dict:
     player = conn.execute("SELECT * FROM players WHERE id = ?", (player_id,)).fetchone()
     if player is None:
         raise ValueError(f"Player not found: {player_id}")
 
     player_prov = _raw_meta(player["raw_response_id"])
-    history_prov = _latest_history_prov(player_id)
-    reader = RankingReader(conn)
+    if history_prov is None:
+        history_prov = _latest_history_prov(player_id)
+    reader = ranking_reader if ranking_reader is not None else RankingReader(conn)
     rank_info = _rank_details(conn, player_id, as_of_date, player, reader=reader)
     rank_prov = _raw_meta(rank_info.get("raw_response_id"))
     rank_prov = {**rank_prov, "ranking_date": rank_info.get("ranking_date"),
@@ -143,12 +147,18 @@ def _build_player_payload(conn, player_id: int, opponent_id: int,
     match_format = match_context["format"]["value"]
 
     start_time = (match_context.get("start_time_utc") or {}).get("value")
-    rank_buckets = calculate_player_rank_bucket_stats(player_id, surface, as_of_date, "LAST_52_WEEKS", persist=persist_derived, start_time=start_time)
+    rank_at = reader.historical_rank if ranking_reader is not None else None
+    rank_buckets = calculate_player_rank_bucket_stats(player_id, surface, as_of_date, "LAST_52_WEEKS", persist=persist_derived,
+                                                     start_time=start_time, ranking_reader=ranking_reader)
     elo_buckets = calculate_player_elo_bucket_stats(player_id, surface, as_of_date, "LAST_52_WEEKS", start_time=start_time)
-    tournament_level = calculate_tournament_level_stats(player_id, level, surface, as_of_date, "LAST_52_WEEKS", persist=persist_derived, start_time=start_time)
-    round_stats = calculate_round_stats(player_id, round_name, level, surface, as_of_date, "LAST_52_WEEKS", persist=persist_derived, start_time=start_time)
-    big_match = calculate_big_match_stats(player_id, surface, as_of_date, "LAST_52_WEEKS", persist=persist_derived, start_time=start_time)
-    bo_format = calculate_bo_format_stats(player_id, match_format, surface, as_of_date, "LAST_52_WEEKS", persist=persist_derived, start_time=start_time)
+    tournament_level = calculate_tournament_level_stats(player_id, level, surface, as_of_date, "LAST_52_WEEKS",
+                                                        persist=persist_derived, start_time=start_time, rank_at=rank_at)
+    round_stats = calculate_round_stats(player_id, round_name, level, surface, as_of_date, "LAST_52_WEEKS",
+                                       persist=persist_derived, start_time=start_time, rank_at=rank_at)
+    big_match = calculate_big_match_stats(player_id, surface, as_of_date, "LAST_52_WEEKS",
+                                          persist=persist_derived, start_time=start_time, rank_at=rank_at)
+    bo_format = calculate_bo_format_stats(player_id, match_format, surface, as_of_date, "LAST_52_WEEKS",
+                                          persist=persist_derived, start_time=start_time, rank_at=rank_at)
     pressure = calculate_pressure_stats(player_id, surface, as_of_date, "LAST_52_WEEKS", start_time=start_time)
     h2h = calculate_head_to_head_stats(player_id, opponent_id, surface, as_of_date, start_time=start_time)
     rest_days = _rest_days(player_id, as_of_date, start_time=start_time)
@@ -434,12 +444,9 @@ def _legacy_positional_market(match_id: int) -> dict:
 
 def assemble_match_feature_snapshot(match_id: int, *, persist_derived: bool = False,
                                     as_of: str | None = None) -> tuple[dict, dict]:
-    """
-    Build the complete two-player feature snapshot WITHOUT persisting it.
+    """Return (snapshot, tournament_level_row) without writing to feature_snapshots.
 
-    Returns (snapshot, tournament_level_row) so callers that want to persist can
-    reuse the same assembly. This is read-only and safe to call repeatedly
-    (e.g. from backtests) because it never writes to feature_snapshots.
+    今日資料重砌嘅快照只可核對程式，唔可當歷史賽前資料或者重播證據。
     """
     # Same decision cut-off as props: metadata first known after it is not visible.
     as_of = as_of or utc_now()
@@ -468,24 +475,26 @@ def assemble_match_feature_snapshot(match_id: int, *, persist_derived: bool = Fa
 
         match_dict = dict(match)
         context = _match_context(match_dict, dict(tournament), dict(tournament_level), conn, as_of)
-    as_of_date = date.fromisoformat(match["match_date"])
-    snapshot = {
-        "match_id": datapoint(match_id, _raw_meta(match["raw_response_id"])),
-        "feature_set_version": FEATURE_SET_VERSION,
-        "match_context": context,
-        "player_a": _player_payload(match["player_a_id"], match["player_b_id"], context, as_of_date,persist_derived=persist_derived),
-        "player_b": _player_payload(match["player_b_id"], match["player_a_id"], context, as_of_date,persist_derived=persist_derived),
-        "market": _market(match_id),
-        "entity_mapping_complete": True,
-    }
-    snapshot = canonical_rank_references(snapshot)
-    quality = validate_data_freshness(snapshot)
-    snapshot["data_quality"] = quality
-    # Plain numbers, not datapoints: the shadow must not move data quality,
-    # warnings or any gate. Computed after `validate_data_freshness` for the
-    # same reason.
-    snapshot["shadow_backbone"] = _shadow_backbone(
-        match["player_a_id"], match["player_b_id"], context, as_of_date)
+        as_of_date = date.fromisoformat(match["match_date"])
+        ranking_reader = RankingReader(conn)
+        snapshot = {
+            "match_id": datapoint(match_id, _raw_meta(match["raw_response_id"])),
+            "feature_set_version": FEATURE_SET_VERSION,
+            "match_context": context,
+            "player_a": _player_payload(match["player_a_id"], match["player_b_id"], context, as_of_date,
+                                        persist_derived=persist_derived, ranking_reader=ranking_reader),
+            "player_b": _player_payload(match["player_b_id"], match["player_a_id"], context, as_of_date,
+                                        persist_derived=persist_derived, ranking_reader=ranking_reader),
+            "market": _market(match_id),
+            "entity_mapping_complete": True,
+        }
+        snapshot = canonical_rank_references(snapshot)
+        snapshot["data_quality"] = validate_data_freshness(snapshot)
+        # 先驗舊快照嘅資料質素，額外模型輸入唔會影響警告同檢查閘。
+        snapshot["shadow_backbone"] = _shadow_backbone(
+            match["player_a_id"], match["player_b_id"], context, as_of_date)
+        snapshot["ml_alone_inputs"] = _ml_alone_inputs(match_dict, context, as_of_date, as_of=as_of,
+                                                      snapshot=snapshot, ranking_reader=ranking_reader)
     snapshot["provenance"] = {
         "match_raw_response_id": match["raw_response_id"],
         "tournament_raw_response_id": tournament_level["raw_response_id"],
@@ -524,6 +533,41 @@ def _shadow_backbone(player_a_id: int, player_b_id: int, context: dict, as_of_da
         return {"surface": surface, **ratings}
     except Exception:
         return None
+
+
+def _ml_alone_inputs(match: dict, context: dict, as_of_date, *, as_of: str | None = None,
+                     snapshot: dict | None = None, ranking_reader: RankingReader | None = None) -> dict | None:
+    """機器學習勝率（EXP-20261227-02 A）嘅輸入：同訓練表同一份 code（`ml_inputs.table_row`）。
+    開關閂咗 = None（唔砌）；任何失敗 = {"missing": 原因}，只影響呢場（退返舊公式），唔會停 card。
+    用今日資料重砌唔能夠證明歷史賽前時點，唔可當歷史重播證據。"""
+    from tennis_wc.model import ml_alone
+    if not ml_alone.active():
+        return None
+    try:
+        from tennis_wc.model.features import ml_inputs
+
+        def value(key):
+            item = context.get(key)
+            return item.get("value") if isinstance(item, dict) else item
+        surface = value("surface")
+        tour = match.get("tour") or value("tour")
+        source = "match_context"
+        if not str(surface or "").strip() and not (as_of and match.get("tournament_id")):
+            return {"missing": "缺場地"}
+        with closing(get_connection()) as conn:
+            day = as_of_date.isoformat()
+            if not str(surface or "").strip():
+                surface = historical_fixture_surface(conn, match["tournament_id"], value("tournament"), tour, day,
+                                                     as_of, start_time=value("start_time_utc"))
+                if not surface:
+                    return {"missing": "缺場地"}
+                source = "historical_fixture_surfaces"
+            row = ml_inputs.table_row(conn, match["player_a_id"], match["player_b_id"], day,
+                                      surface, value("level"), value("round"), value("format"), tour,
+                                      snapshot=snapshot, ranking_reader=ranking_reader)
+        return {**(row if row is not None else {"missing": "冇開波前 v2 評分"}), "surface_source": source}
+    except Exception as exc:  # noqa: BLE001 - 一場砌唔到唔可以影響其他場同正式 card
+        return {"missing": f"{type(exc).__name__}: {exc}"}
 
 
 def build_match_feature_snapshot(match_id: int) -> dict:

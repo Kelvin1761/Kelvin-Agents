@@ -21,6 +21,7 @@ def calculate_round_stats(
     as_of_date: date,
     time_window: str,
     *, persist: bool = True, start_time: str | None = None,
+    rank_at=None,
 ) -> dict:
     """
     Calculate round-specific player performance.
@@ -54,8 +55,9 @@ def calculate_round_stats(
     wins = sum(1 for row in rows if row["won"])
     raw_rate = rate(wins, matches)
     shrinked = shrink_rate(raw_rate, matches, 0.5) if raw_rate is not None else None
+    rank_at = rank_at or get_opponent_rank_at_match_date
     ranks = [
-        get_opponent_rank_at_match_date(row["opponent_id"], parse_date(row["match_date"]))
+        rank_at(row["opponent_id"], parse_date(row["match_date"]))
         for row in rows
     ]
     result = {

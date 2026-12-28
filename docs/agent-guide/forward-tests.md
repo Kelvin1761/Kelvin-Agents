@@ -14,14 +14,15 @@
   **新模型混合排名撤回監察**（`model_blend_live`，EXP-20261224-61，D11 試上線）：只計晚更全場賽前快照入面有用混合嘅場次，
   夠 1,000 場**而且**夠 10 個賽日先判一次並凍結（未齊就繼續收，唔通知）；頭馬 log-loss 差 95% 上界 <0 建議撤回、下界 >0 留低、跨零維持現狀。計法 `au_daily_auto/au_model_blend_forward.py`。
 
-- **Tennis**：精選前向測試（EXP-20261105-10）由 `tennis_wc/publish/telegram.py` 嘅 `forward_milestone`
-  喺每日覆盤後檢查，250／600 注第一次夠數推 Telegram（state：`data/logs/featured-forward-state.json`）。
+- **Tennis**：每日覆盤後由 `tennis_wc/publish/telegram.py` 嘅 `forward_milestone` 檢查 K253 精選、實力分同機器學習勝率。
+  三個監察共用 `data/logs/featured-forward-state.json`，各自按下面嘅判決點凍結同通知。原精選測試（EXP-20261105-10）已停。
   新開 tennis forward 測試要喺同一處加。精選 shadow arm（紙上、唔發、唔上板）登記喺 `tennis_wc/select/featured_shadow.py` 嘅 `ARMS`，
   由 `shadow_forward_milestones` 推（現有 `cap3`：賠率 <3.0，EXP-20261116-14；`no_game_hcp`：剔走全場讓局，EXP-20261120-51；`max_disagree20`：唔揀模型同市場差距 >20pp，EXP-20261125-10）。Tennis 投注推送只有精選（**23:00 主 card**，包 21:00 靜靜揀咗嗰批；09:00 補充；Kelvin 2026-11-20 由 21:00 改）。
-  **K253 執屋（Kelvin 2026-12-28 批）**：精選揀注規則合成一條（`featured.rule_pool`；新規則名 `featured-k253-v1`，由零計，加「只做巡迴賽／WTA125／挑戰賽」，其餘門檻數值不變）。
+  **K253 執屋（Kelvin 2026-12-28 批）**：精選揀注規則合成一條（`featured.rule_pool`；新規則名 `featured-k253-v1`，由零計，加「只做巡迴賽／WTA125／挑戰賽」，其餘門檻數值不變；每日 10 注上限喺開始收數之前取消，合資格全出，Kelvin 2026-12-28、K256）。
   `featured-k253-v1` 由 2026-12-29 賽日起獨立計，`forward_milestone` 同總板登記。首次有 250 注已結算（唔計 VOID）就按賽日同封存順位取首 250 注，報一次 ROI 同 95% bootstrap CI，凍結樣本、數字同訊息。通知失敗重試原訊息，系統唔會自動改規則。
   shadow arm `no_odds_cap`、`no_game_hcp`、`max_disagree20`、`no_data_gate` 由 `featured.K253_SINCE` 起停收新注（`ShadowArm.stopped_since`；紀錄、已凍結判決保留，總板標「已停」）；
-  `cap3` 剔爭議賽果後「已結算＋未結算」夠 250 就停收（`stop_after`），250 判完唔會再判 600。終判保留同期舊規則數字，只有生效後曾讀唔到凍結狀態嘅輪次先會報缺輪。保留：`pre_max20`（舊現役規則撤回對照）、`elo_v2`、最早價走勢。
+  `cap3` 剔爭議賽果後「已結算＋未結算」夠 250 就停收（`stop_after`），250 判完唔會再判 600。終判保留同期舊規則數字，只有生效後曾讀唔到凍結狀態嘅輪次先會報缺輪。保留 `pre_max20`（舊現役規則撤回對照）、`elo_v2` 同最早價走勢。
+  **機器學習勝率撤回監察**（EXP-20261227-02 A，總板 id `ml_alone`）由 `select/ml_forward.py` 計。只計實際用 A 嘅賽前預測，夠 3,000 場同最少 20 個賽日先凍結一次。A 減舊公式每場 log-loss 嘅 95% CI 下界 >0 就建議撤回，否則維持試上線；`forward_milestone` 通知 Kelvin。
   UTR／ITF 唔再抓逐場盤口頁、唔再定價（`ingest_odds.tier_policy`；級別未明照抓兼報警），列表頁同賽果照入庫。
   **歷史回看限制（總指揮覆核，2026-12-28）**：12-01 至 12-21 因價格版本晚於輪次，0／21 日可完整重播。舊精選 107 注有 29 注不合新限制（差距 28、賠率 3，有重疊）；餘下 78 注中 74 注已結算，事後 ROI +9.5%［−12.1%, +30.3%］。區間跨零，亦不代表新規則實際選注。
   **Sportsbet 對 Betfair 紙上測試**（EXP-20261116-23）**已停**（Kelvin 2026-11-30，012bbf87）：唔再寫新決定、唔再推 milestone，總板顯示「已停」。

@@ -31,6 +31,7 @@ def calculate_bo_format_stats(
     as_of_date: date,
     time_window: str,
     *, persist: bool = True, start_time: str | None = None,
+    rank_at=None,
 ) -> dict:
     if format == "BO5":
         with get_connection() as conn:
@@ -54,10 +55,11 @@ def calculate_bo_format_stats(
         rows = [clean_history_row(row) for row in conn.execute(query + f" AND {active_clause()}", params).fetchall()]
     matches = len(rows)
     wins = sum(1 for row in rows if row["won"])
+    rank_at = rank_at or get_opponent_rank_at_match_date
     top50_rows = [
         row
         for row in rows
-        if (get_opponent_rank_at_match_date(row["opponent_id"], parse_date(row["match_date"])) or 9999) <= 50
+        if (rank_at(row["opponent_id"], parse_date(row["match_date"])) or 9999) <= 50
     ]
     deciding_rows = [row for row in rows if row.get("deciding_set_won") is not None]
     comeback_rows = [row for row in rows if row.get("lost_first_set")]

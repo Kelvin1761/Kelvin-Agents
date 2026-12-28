@@ -96,6 +96,17 @@ class RankingReader:
     def __init__(self, conn):
         self.conn = conn
         self.receipts = {}
+        self._historical = {}
+
+    def historical(self, player_id, match_day: str):
+        """Reuse a verified historical rank for this reader's match assembly."""
+        key = (player_id, match_day)
+        if key not in self._historical:
+            self._historical[key] = self.select(player_id, match_day, inclusive=True)
+        return self._historical[key]
+
+    def historical_rank(self, player_id, match_day: date) -> int | None:
+        return self.historical(player_id, match_day.isoformat())["rank"]
 
     def receipt_issue(self, raw_id, source_provider, effective=None):
         if source_provider not in DATELESS_FEED_PROVIDERS and source_provider not in PUBLISHED_RANKING_SOURCES:

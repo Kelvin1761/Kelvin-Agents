@@ -263,6 +263,16 @@ def export_tennis_tracking(db_path, log_dir=None):
         "source_counts": {},
         "warnings": [],
     }
+    import sys
+    src = Path(__file__).resolve().parents[3] / "tennis-wong-choi" / "src"
+    if str(src) not in sys.path:
+        sys.path.append(str(src))
+    try:   # EXP-20261227-02 A：開關開住而且凍結模型讀得到先標
+        from tennis_wc.model import ml_alone
+        if ml_alone.active():
+            result["ml_alone_trial"] = {"label": ml_alone.LABEL, "tooltip": ml_alone.TOOLTIP}
+    except (ImportError, AttributeError):
+        pass
     if not db_path or not Path(db_path).is_file():
         result["warnings"] = ["tennis_tracking_database_unavailable"]
         return result
@@ -356,10 +366,6 @@ def export_tennis_tracking(db_path, log_dir=None):
             # Read separately so a database without the table adds no warning.
             prop_by_id = {r["id"]: r for r in sources["prop_tracker"] or []}
             featured_rows = _rows(c, "featured_picks") or []
-            import sys
-            src = Path(__file__).resolve().parents[3] / "tennis-wong-choi" / "src"
-            if str(src) not in sys.path:
-                sys.path.append(str(src))
             from tennis_wc.select.visible_price import visible_price
             predictions = _match_predictions(c, [f.get("match_id") for f in featured_rows])
             for f in featured_rows:

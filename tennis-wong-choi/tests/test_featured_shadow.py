@@ -4,6 +4,8 @@ from datetime import datetime, timezone
 
 import pytest
 
+from conftest import complete_pick_evidence
+
 import tennis_wc.select.featured as F
 import tennis_wc.select.featured_shadow as S
 
@@ -11,7 +13,7 @@ import tennis_wc.select.featured_shadow as S
 def cand(prop_id, match_id, edge, odds=2.0, market_key="first_set_winner_1"):
     return F.Candidate(prop_id=prop_id, match_id=match_id, market_key=market_key,
                        selection="A", match_label=f"M{match_id}", start_time_utc="2026-11-07T01:00:00Z",
-                       odds=odds, edge=edge, ev=0.05, model_prob=0.5)
+                       odds=odds, edge=edge, ev=0.05, model_prob=0.5, frozen_evidence_json=complete_pick_evidence())
 
 
 @pytest.fixture
@@ -416,7 +418,9 @@ def test_paired_comparison_rejects_mixed_rule_day(conn, monkeypatch):
     assert S.live_max20_comparison(conn)["paired_days"] == 1
 
 
-def test_publish_reuses_one_candidate_snapshot(monkeypatch, conn):
+@pytest.mark.parametrize("rule,day", [(F.MAX20_RULE, "2026-12-17"), (F.K253_RULE, F.K253_SINCE),
+                                       (F.K253_ELO1_RULE, F.K253_SINCE)])
+def test_publish_reuses_one_candidate_snapshot(monkeypatch, conn, rule, day):
     from contextlib import contextmanager
     import tennis_wc.publish.telegram as T
     import tennis_wc.store.db as db
@@ -435,11 +439,15 @@ def test_publish_reuses_one_candidate_snapshot(monkeypatch, conn):
         queries.append(1)
         return frozen if len(queries) == 1 else [cand(1, 1, .1, 1.9)]
     monkeypatch.setattr(F, "candidates", candidates)
-    monkeypatch.setattr(F, "complete_candidates", lambda p: p)
-    T.publish_featured("2026-12-17", "21:00", main=False, send=False)
+    monkeypatch.setattr(F, "RULE", rule)
+    monkeypatch.setattr(F, "main_tier", lambda *_: True)
+    T.publish_featured(day, "21:00", main=False, send=False)
     assert len(queries) == 1
-    assert conn.execute("SELECT odds FROM featured_picks").fetchone()[0] == 2.0
-    assert conn.execute("SELECT odds FROM featured_shadow_picks WHERE arm='pre_max20'").fetchone()[0] == 2.0
+    live = conn.execute("SELECT prop_id, odds, run_id, featured_at FROM featured_picks").fetchone()
+    assert live["prop_id"] == 1 and live["odds"] == 2.0 and live["run_id"]
+    for arm in ("pre_max20", "cap3"):
+        row = conn.execute("SELECT prop_id, odds, run_id, featured_at FROM featured_shadow_picks WHERE arm=?", (arm,)).fetchone()
+        assert tuple(row) == tuple(live)
 
 
 def test_2500_freezes_while_600_notification_fails(tmp_path, monkeypatch, conn):

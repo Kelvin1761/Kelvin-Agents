@@ -604,3 +604,43 @@ for (const target of [250, 600]) {
 }
 """
     subprocess.run(['node', '-e', script], check=True)
+
+
+def test_ml_trial_export_and_template_follow_switch_and_model(tmp_path, monkeypatch):
+    import html
+    import subprocess
+    root = Path(__file__).resolve().parents[1]
+    monkeypatch.syspath_prepend(str(root.parent / "tennis-wong-choi/src"))
+    from tennis_wc.model import ml_alone
+
+    db = tmp_path / "db"
+    database(db).close()
+    template = (root / "static_template.html").read_text()
+    render = template[template.index('function renderTennisWorkspace()'):template.index('function renderSportsWorkspace(')]
+    # Exercise the real workspace renderer with the exported feed, without opening a browser.
+    escape = template[template.index('function esc(s)'):template.index('function renderSilk(')]
+    script = escape + """
+const tracking=JSON.parse(process.argv[1]), tennisTrackingFeed=()=>tracking;
+const sydneyToday=()=>'', tennisCurrentDay=sydneyToday, tennisNoPickText=sydneyToday;
+const sportsRecords=()=>[], tennisNativeRows=sportsRecords, tennisSelectRows=sportsRecords, tennisRows=sportsRecords;
+const tennisDashboard=()=>'', tennisShadowArms=tennisDashboard, tennisPredictions=tennisDashboard, renderSportsArchive=tennisDashboard;
+const tennisKind='', tennisState='', tennisSearch='', tennisLimit=50;
+let activeSportsTab='history';
+""" + render + """
+for (activeSportsTab of ['history', 'archive']) console.log(JSON.stringify(renderTennisWorkspace()));
+"""
+    for switch, model, visible in [("1", {}, True), ("0", {}, False), ("1", None, False), ("1", {}, True)]:
+        monkeypatch.setenv(ml_alone.SWITCH, switch)
+        monkeypatch.setattr(ml_alone, "load", lambda: (model, None))
+        tracking = export_tennis_tracking(db, log_dir=tmp_path)
+        assert tracking["status"] == "valid"
+        assert ("ml_alone_trial" in tracking) == visible
+        if visible:
+            assert tracking["ml_alone_trial"] == {"label": ml_alone.LABEL, "tooltip": ml_alone.TOOLTIP}
+        pages = subprocess.check_output(["node", "-e", script, json.dumps(tracking)], text=True)
+        pages = pages.splitlines()
+        assert len(pages) == 2
+        for page in pages:
+            markup = html.unescape(json.loads(page))
+            assert (ml_alone.LABEL in markup) == visible
+            assert (f'title="{ml_alone.TOOLTIP}"' in markup) == visible
