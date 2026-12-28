@@ -151,7 +151,17 @@ _LADBROKES = (("value", "num"), ("ci", "ci"), ("days", "int"), ("n_rows", "int")
 _LAD_N = {"LS": 100, "BP": 150, "LBE": 600, "SBE": 600}
 
 # key = ForwardTest.test
+def _new_base_rollback(result):
+    _exact("days", 60)(result)
+    days = result["used_days"]
+    need(len(days) == result["days"] and days == sorted(set(days)), "賽日唔齊或者重複")
+    return _rollback(result)
+
+
 NBA = {
+    "NEW_BASE_60": _nba("EXP-20261224-47", "NEW_BASE_60",
+                        _LEGS + (("delta_new_minus_old", "num"), ("used_days", "list"), ("verdict", "str")),
+                        _new_base_rollback, minimum=(("days", 60), ("n_legs", 60))),
     "V2_250": _nba("EXP-20261120-60", "V2_250", _BETS + (("roi", "num"), ("stop", "bool"), ("pass", "bool")), _f250, "stop", (("n_bets", 250),)),
     "FEATURED_V3_POINTS": _nba("EXP-20261223-14", "FEATURED_V3_POINTS", _BETS + (("primary_delta", "num"), ("verdict", "str")),
                                 lambda r: "recommend_rollback" if r["primary_delta"] < 0 else "continue", minimum=(("n_bets", 150), ("days", 2))),
