@@ -203,6 +203,10 @@ def build_report(root, *, now=None):
         summary = health.get('summary') if isinstance(health.get('summary'), dict) else {}
         jobs = health.get('stale_jobs') if isinstance(health.get('stale_jobs'), list) else []
         errors = summary.get('check_errors') if isinstance(summary.get('check_errors'), list) else []
+        required = health.get('required_schedules')
+        if isinstance(required, dict):
+            missing = (required.get('missing') or []) + (required.get('invalid') or [])
+            errors = [*errors, *(f'必要排程缺漏或無效：{label}' for label in missing)]
         if any(r.get('domain') == 'system' and r.get('status') == 'error'
                for r in health.get('runtime_checks') or [] if isinstance(r, dict)):
             errors = [*errors, '未能完成運行時間巡查']

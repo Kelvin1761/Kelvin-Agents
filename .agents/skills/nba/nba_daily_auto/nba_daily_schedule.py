@@ -388,6 +388,20 @@ def _read_json(path: Path, default: Any) -> Any:
         return default
 
 
+class StateFileUnreadable(RuntimeError):
+    """收據／manifest 存在但讀唔到。刻意唔係 ValueError，免得被 `except ValueError` 當普通壞值吞走。"""
+
+
+def _read_state_json(path: Path, default: Any) -> Any:
+    """收據／manifest 專用：檔案唔存在先回 default；存在但讀壞就 raise —— 唔准當空，之後亦唔准覆寫原檔。"""
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return default
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise StateFileUnreadable(f"{path}: {type(exc).__name__}: {exc}") from exc
+
+
 def _write_json(path: Path, payload: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_suffix(".tmp")
@@ -469,17 +483,24 @@ def _write_json_atomic(path: Path, payload: Any) -> None:
 
 
 def _read_receipts() -> dict[str, Any]:
-    state = _read_json(NOTIFICATION_STATE, {})
-    return state if isinstance(state, dict) else {}
+    state = _read_state_json(NOTIFICATION_STATE, {})
+    if not isinstance(state, dict):
+        raise StateFileUnreadable(f"{NOTIFICATION_STATE}: not a JSON object")
+    return state
 
 
 def notify_once(key: str, message: str, *, audience: str = "primary") -> dict[str, Any]:
     """Send one Telegram notification once; failed sends remain retryable.
 
     讀→發→寫收據成段喺跨程序收據鎖入面做（見 _notification_receipt_lock）；鎖或者收據寫入出事都唔會 raise。
+    收據存在但讀壞：唔發、唔寫（保留原檔畀人修），回 ok=False／receipt_unreadable 兼 stderr 報錯。
     """
     with _notification_receipt_lock(NOTIFICATION_STATE) as locked:
-        state = _read_receipts()
+        try:
+            state = _read_receipts()
+        except StateFileUnreadable as exc:
+            print(f"NBA notify_once: receipt unreadable, NOT sending or writing {key}: {exc}", file=sys.stderr)
+            return {"ok": False, "status": "receipt_unreadable", "key": key, "error": str(exc)}
         if key in state:
             return {"ok": True, "status": "duplicate_skipped", "key": key}
 
@@ -763,7 +784,7 @@ def validate_analysis(folder: Path, target_date: str, tags: list[str]) -> list[s
 
 
 def snapshot_manifest(snapshot: Path) -> dict[str, Any]:
-    return _read_json(snapshot / "manifest.json", {}) if snapshot.is_dir() else {}
+    return _read_state_json(snapshot / "manifest.json", {}) if snapshot.is_dir() else {}
 
 
 def final_refresh_slot_start(now: datetime) -> datetime:
@@ -826,7 +847,7 @@ def latest_snapshot(
     need their retry.
     """
     root = prediction_snapshot_dir(folder)
-    snapshots = sorted(path for path in root.glob("*") if (path / "manifest.json").is_file())
+    snapshots = sorted(path for path in root.glob("*") if not (path.name.startswith(".") and path.name.endswith(".tmp")) and (path / "manifest.json").is_file())
     if include_partial is None:
         include_partial = role is None
     if not include_partial:
@@ -1686,7 +1707,7 @@ def _send_featured_card(target_date: str, snapshot: Path, log: Any) -> None:
 
         digest = content_digest(picks)
         prefix = f"featured-card:{target_date}:content:"
-        state = _read_json(NOTIFICATION_STATE, {})
+        state = _read_receipts()  # 讀壞就 raise → 下面 except 記 failed，唔發
         versions = []
         if isinstance(state, dict):
             for key in state:

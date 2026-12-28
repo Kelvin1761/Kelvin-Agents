@@ -13,7 +13,7 @@ from datetime import date, timedelta
 from tennis_wc.store.db import get_connection
 from tennis_wc.store.results import score_json_sql
 from tennis_wc.model.features.common import utc_now
-from tennis_wc.sources.name_matching import match_pair_score, same_player_name
+from tennis_wc.sources.name_matching import match_pair_score, player_name_score, same_player_name
 from tennis_wc.sources.providers import get_tennis_provider
 
 
@@ -437,7 +437,12 @@ def _insert_resolved_result_from_names(
 
 
 def _opponent_from_winner(match: dict, winner_name: str | None) -> str | None:
-    if same_player_name(winner_name, match.get("player_a_name")):
+    a_ok = same_player_name(winner_name, match.get("player_a_name"))
+    if a_ok and same_player_name(winner_name, match.get("player_b_name")) and (
+            player_name_score(winner_name, match.get("player_a_name"))
+            == player_name_score(winner_name, match.get("player_b_name"))):
+        return None  # 兩邊都過門檻而同分：唔估 A 邊，拒收（同 match_pair_score 同一規則）
+    if a_ok:
         return match.get("player_b_name")
     if same_player_name(winner_name, match.get("player_b_name")):
         return match.get("player_a_name")

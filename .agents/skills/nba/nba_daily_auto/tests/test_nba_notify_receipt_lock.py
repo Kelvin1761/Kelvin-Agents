@@ -153,6 +153,38 @@ def test_second_read_error_does_not_erase_existing_receipts(receipts, monkeypatc
     assert _keys(receipts) == {'old', 'new'}
 
 
+@pytest.mark.parametrize('raw', [b'{"old": {"status": "sent"}', b'\xff\xfe\x00not-utf8', b'["old"]'])
+def test_corrupt_receipt_blocks_send_and_keeps_file(receipts, monkeypatch, capsys, raw):
+    """收據存在但讀壞：舊版當 {} → 重發 key 兼覆寫蓋走歷史。而家唔發、唔寫、stderr 報錯。"""
+    receipts.parent.mkdir(parents=True)
+    receipts.write_bytes(raw)
+    sent = []
+    monkeypatch.setattr(schedule, 'send_message', lambda text, **kw: sent.append(text) or SENT)
+    result = schedule.notify_once('old', 'hello')
+    assert result['ok'] is False and result['status'] == 'receipt_unreadable'
+    assert sent == []
+    assert receipts.read_bytes() == raw
+    assert 'receipt unreadable' in capsys.readouterr().err
+
+
+def test_missing_receipt_still_sends_and_creates_file(receipts, monkeypatch):
+    monkeypatch.setattr(schedule, 'send_message', lambda text, **kw: SENT)
+    assert schedule.notify_once('k', 'hello')['status'] == 'sent'
+    assert _keys(receipts) == {'k'}
+
+
+def test_corrupt_snapshot_manifest_raises_not_empty(tmp_path):
+    """manifest 讀壞舊版當 {} → partial 快照被當完整、角色當冇。而家 raise；唔存在照回 {}。"""
+    snapshot = tmp_path / 'snap'
+    snapshot.mkdir()
+    assert schedule.snapshot_manifest(snapshot) == {}
+    (snapshot / 'manifest.json').write_text('{"completeness": "partial"', encoding='utf-8')
+    with pytest.raises(schedule.StateFileUnreadable):
+        schedule.snapshot_is_partial(snapshot)
+    with pytest.raises(schedule.StateFileUnreadable):  # 唔可以被 card_firewall 嘅 except ValueError 吞走
+        schedule.card_firewall(snapshot)
+
+
 def test_unlocked_sender_does_not_overwrite_locked_writer(receipts, monkeypatch):
     monkeypatch.setattr(schedule, 'NOTIFICATION_LOCK_WAIT_SECONDS', 0)
     receipts.parent.mkdir(parents=True)

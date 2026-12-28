@@ -211,6 +211,19 @@ def test_deploy_failure_records_failure_and_retries(setup_job, monkeypatch, tmp_
     assert job.schedule._read_json(tmp_path / 'bet_return_deployments.json', {})['2026-12-08'] == 'deployed'
 
 
+@pytest.mark.parametrize('raw', [b'{"2026-12-07": "deployed"', b'\xff\xfe\x00bad', b'[]'])
+def test_corrupt_deploy_receipt_blocks_deploy_and_keeps_file(setup_job, monkeypatch, tmp_path, raw):
+    """部署收據存在但讀壞：舊版當 {} → 照 deploy 兼覆寫蓋走歷史。而家唔 deploy、唔寫、大聲 raise。"""
+    path = tmp_path / 'bet_return_deployments.json'
+    path.write_bytes(raw)
+    deploys = []
+    monkeypatch.setattr(job.schedule, '_deploy', lambda *a: deploys.append(a) or 'ok')
+    with pytest.raises(job.schedule.StateFileUnreadable):
+        job.deploy_frozen('2026-12-08')
+    assert deploys == []
+    assert path.read_bytes() == raw
+
+
 def test_deployment_runs_after_h2_lock_released(setup_job, monkeypatch):
     import fcntl
     calls, _ = setup_job

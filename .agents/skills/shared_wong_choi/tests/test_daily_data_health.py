@@ -221,3 +221,13 @@ def test_fixed_quote_check_unavailable_is_preserved(tmp_path):
         'sources': [{'domain': 'au', 'status': 'ok'}], 'summary': {'check_errors': []},
         'stale_jobs': [], 'source_observations': {'fixed_q': {'code': 'check_unavailable'}}})
     assert health.build_report(tmp_path, now=NOW)['domains']['au']['observation']['code'] == 'check_unavailable'
+
+
+def test_missing_required_schedule_reaches_dashboard_system(tmp_path):
+    put(tmp_path / 'data_health/latest.json', {'date': '2026-12-19', 'generated_at': '2026-12-19T00:00:00+00:00',
+        'sources': [{'domain': 'nba', 'source': 'schedule', 'status': 'ok'}], 'stale_jobs': [],
+        'required_schedules': {'labels': ['nba'], 'missing': ['nba'], 'invalid': []},
+        'summary': {'check_errors': [], 'missing_schedules': 1, 'ok': False}})
+    system = health.build_report(tmp_path, now=NOW)['system']
+    assert system['status'] == 'warning'
+    assert system['stale_jobs'] or system['check_errors']

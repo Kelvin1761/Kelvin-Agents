@@ -486,3 +486,17 @@ def test_shadow_withdrawal_uses_partial_snapshot_across_roots(tmp_path, monkeypa
     legacy = [c for c in calls if c[1].get('filename') == 'Featured_Availability_Legacy.json']
     assert len(legacy) == 1
     assert legacy[0][0][1][0]['player'] == 'A'
+
+
+def test_latest_snapshot_ignores_incomplete_temporary_manifest(tmp_path, monkeypatch):
+    monkeypatch.setattr(schedule, 'prediction_snapshot_dir', lambda _: tmp_path)
+    good = tmp_path / '20261226-210205-269551'
+    good.mkdir()
+    (good / 'manifest.json').write_text('{"snapshot_role":"production"}')
+    temp = tmp_path / '.20261227.tmp'
+    temp.mkdir()
+    (temp / 'manifest.json').write_text('{')
+    assert schedule.latest_snapshot(tmp_path, role=schedule.FreshnessRole.PRODUCTION) == good
+    (good / 'manifest.json').write_text('{')
+    with pytest.raises(schedule.StateFileUnreadable):
+        schedule.latest_snapshot(tmp_path, role=schedule.FreshnessRole.PRODUCTION)

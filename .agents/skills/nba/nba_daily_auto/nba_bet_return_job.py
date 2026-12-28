@@ -178,9 +178,9 @@ def deploy_frozen(day, *, mark=True):
         except BlockingIOError:
             raise RuntimeError('deployment already in progress')
         path = schedule.STATE_DIR / 'bet_return_deployments.json'
-        state = schedule._read_json(path, {})
+        state = schedule._read_state_json(path, {})  # 存在但讀壞 → raise，唔 deploy、唔覆寫歷史
         if not isinstance(state, dict):
-            state = {}
+            raise schedule.StateFileUnreadable(f'{path}: not a JSON object')
         if mark and state.get(day) == 'deployed':
             return
         # 唔好加 SIGALRM timeout：父層逾時退出會放咗共用發布鎖，但 deploy.sh 子程序

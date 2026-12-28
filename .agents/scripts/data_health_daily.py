@@ -938,6 +938,29 @@ def schedule_freshness(levels: dict | None = None) -> list[dict]:
     return out
 
 
+REQUIRED_SCHEDULE_UNVERIFIED = "（未能核對）"
+
+
+def required_schedule_check(agents: Path | None = None) -> dict:
+    """必要排程 plist 有冇唔見咗／壞咗：沿用 runtime_launchd 嘅應裝清單同函式（同 健康.sh 一樣），唔另寫名單。
+    schedule_freshness 見 plist 唔見咗只會當「removed」靜靜清警報，所以缺漏要喺呢度另外報。
+    讀唔到（import 失敗、LaunchAgents 目錄讀唔到）回 {"error": …} = 未能核對，唔當正常。"""
+    agents = agents or HOME / "Library" / "LaunchAgents"
+    try:
+        import runtime_launchd as R
+        os.listdir(agents)   # 目錄讀唔到就拋錯；唔係 exists() 會全部 False，扮晒「唔見咗」
+        paused = R.paused_launchd_labels(strict=True)
+        missing = R.missing_plists(agents, paused=paused)
+        aux = R.required_auxiliary_status(agents, paused_labels=paused)
+        labels = [label for group in (*R.DOMAIN_LABELS.values(), R.CENTRAL_LABELS) for label in group]
+        labels += list(R.REQUIRED_AUXILIARY_LABELS)
+    except Exception as exc:  # noqa: BLE001
+        return {"error": f"{type(exc).__name__}: {exc}"}
+    missing += [item["label"] for item in aux if item["status"] == "missing"]
+    invalid = [item["label"] for item in aux if item["status"] == "invalid"]
+    return {"labels": [label for label in labels if label not in paused], "missing": missing, "invalid": invalid, "paused": [label for label in labels if label in paused]}
+
+
 def tennis_output_checks(day: str, db: Path | None = None, now: float | None = None) -> list[dict]:
     """Compare the latest scheduled settlement date with its seven preceding days."""
     from statistics import median
@@ -1164,7 +1187,7 @@ def build(day: str | None = None, now: float | None = None) -> dict:
         experiments = {"error": str(exc)}
     rep = {"version": VERSION, "date": day, "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
            "sources": src, "field_alerts": fa, "coverage_gaps": cg, "stale_jobs": schedule_freshness(job_levels),
-           "job_levels": job_levels,
+           "job_levels": job_levels, "required_schedules": required_schedule_check(),
            "runtime_checks": [au_sectional_check(now), *hk_live_price_checks(now)],
            "source_observations": daily_observations(day, now), "experiment_branches": experiments}
     errors = [s for s in src if s["status"] in ("error", "warn")]
@@ -1178,12 +1201,18 @@ def build(day: str | None = None, now: float | None = None) -> dict:
     for d, v in cg.items():
         if isinstance(v, dict) and v.get("error"):
             check_errors.append(f"coverage[{d}]: {v['error']}")
+    rs = rep["required_schedules"]
+    if rs.get("error"):
+        check_errors.append(f"必要排程未能核對：{rs['error']}")
+    missing_jobs = len(rs.get("missing") or []) + len(rs.get("invalid") or [])
     runtime_bad = [r for r in rep["runtime_checks"] if r.get("status") in ("error", "warn", "dead", "failed")]
     nfa = sum(len(v) for v in fa.values() if isinstance(v, list))
     rep["summary"] = {"dead_sources": len(dead), "error_sources": len(errors), "check_errors": check_errors,
                       "dormant_domains": sorted({s["domain"] for s in src if s["status"] == "dormant"}),
                       "field_alerts": nfa, "stale_jobs": len(rep["stale_jobs"]), "runtime_issues": len(runtime_bad),
-                      "ok": not dead and not errors and not check_errors and not runtime_bad and nfa == 0 and not rep["stale_jobs"]}
+                      "missing_schedules": missing_jobs,
+                      "ok": not dead and not errors and not check_errors and not runtime_bad and nfa == 0
+                      and not rep["stale_jobs"] and not missing_jobs}
     return rep
 
 
@@ -1198,6 +1227,7 @@ def render(rep: dict) -> str:
     for name, branches in sorted(experiments.get("missing", {}).items()):
         L.append(f"  ⚠️ docs/experiments/{name} 未見於 origin/main（未 fetch）：{', '.join(sorted(branches))}")
     L.append(f"死來源 {s['dead_sources']}｜讀唔到／未能確認 {s.get('error_sources', 0)}｜欄位警報 {s['field_alerts']}｜過期排程 {s['stale_jobs']}"
+             + f"｜必要排程缺漏 {s.get('missing_schedules', 0)}"
              + (f"｜休季／冇賽事：{'、'.join(s['dormant_domains'])}" if s["dormant_domains"] else ""))
     for e in s.get("check_errors", []):
         L.append(f"  ❌ 檢查本身出錯：{e}")
@@ -1221,6 +1251,11 @@ def render(rep: dict) -> str:
                 L.append(f"  ❌ [{d}] 欄位 {a['field']}：{a.get('kind')} {a.get('detail', '')}")
     for j in rep["stale_jobs"]:
         L.append(f"  ❌ 排程 {j.get('label')}：{j.get('message')}")
+    rs = rep.get("required_schedules") or {}
+    for label in rs.get("missing") or []:
+        L.append(f"  ❌ 必要排程 {label.removeprefix('com.antigravity.')}：plist 唔見咗（要人手核實裝返；刻意停就放入 paused-launchd）")
+    for label in rs.get("invalid") or []:
+        L.append(f"  ❌ 必要排程 {label.removeprefix('com.antigravity.')}：plist 讀唔到／格式壞")
     for d, g in rep["coverage_gaps"].items():
         if isinstance(g, dict) and g.get("gaps"):
             L.append(f"  📝 [{d}] 填唔滿嘅輸入欄 {len(g['gaps'])} 個（{g['date']}，<{g.get('threshold', 0):.0%}），最低：" +
@@ -1255,6 +1290,18 @@ def _alarm_state(rep: dict) -> dict[str, str]:
             m[k] = "gone"
     for j in rep["stale_jobs"]:
         m[f"job:{j.get('label')}"] = "bad"
+    rs = rep.get("required_schedules") or {}
+    if rs.get("error"):
+        m[f"sched:{REQUIRED_SCHEDULE_UNVERIFIED}"] = "bad"     # 未能核對 ≠ 正常；亦唔將任何 label 當恢復
+    elif rs:
+        m[f"sched:{REQUIRED_SCHEDULE_UNVERIFIED}"] = "ok"
+        for label in rs.get("paused") or []:
+            m[f"sched:{label}"] = "gone"
+        bad = set(rs.get("missing") or []) | set(rs.get("invalid") or [])
+        for label in rs.get("labels") or []:
+            m[f"sched:{label}"] = "bad" if label in bad else "ok"
+        for label in bad - set(rs.get("labels") or []):
+            m[f"sched:{label}"] = "bad"
     return m
 
 

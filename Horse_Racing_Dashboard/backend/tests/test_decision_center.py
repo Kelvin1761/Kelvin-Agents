@@ -245,3 +245,12 @@ def test_kelvin_projection_is_whitelisted_and_survives_bad_file(tmp_path):
     assert out['status'] == 'error' and out['errors'] == 1
     assert out['pending'][0]['title'] == '決定'
     assert 'actor' not in out['pending'][0] and 'created_at' not in out['pending'][0]
+
+
+def test_missing_required_schedule_reaches_dashboard(tmp_path):
+    write(tmp_path / 'data_health/latest.json', {'date': '2026-12-19', 'generated_at': '2026-12-19T00:00:00+00:00',
+        'sources': [{'domain': 'nba', 'source': 'schedule', 'status': 'ok'}], 'stale_jobs': [],
+        'required_schedules': {'labels': ['nba'], 'missing': ['nba'], 'invalid': []},
+        'summary': {'check_errors': [], 'missing_schedules': 1, 'ok': False}})
+    out = center._health(tmp_path, health, NOW)
+    assert out['system'] == 'warning' and out['errors'] == 1

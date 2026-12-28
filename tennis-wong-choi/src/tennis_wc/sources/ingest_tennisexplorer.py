@@ -133,6 +133,7 @@ def _best_fixture(result: ParsedResult, fixtures) -> tuple:
             result.player_b_name,
             fixture["player_a_name"],
             fixture["player_b_name"],
+            preserve_ambiguous_score=True,
         )
         if score > best_score:
             runner_up = best_score
@@ -141,7 +142,7 @@ def _best_fixture(result: ParsedResult, fixtures) -> tuple:
             runner_up = score
     if best is None or best_score < MIN_PAIR_SCORE:
         return None, None, "unmatched"
-    if best_score - runner_up < AMBIGUITY_MARGIN:
+    if best_direction is None or best_score - runner_up < AMBIGUITY_MARGIN:
         return None, None, "ambiguous"
     return best, best_direction, "ok"
 

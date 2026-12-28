@@ -160,3 +160,71 @@ def test_tml_same_initial_swapped_winner_is_stored_on_correct_side(monkeypatch):
         assert (score['player_a_sets'], score['player_b_sets']) == (0, 2)
         assert (score['player_a_aces'], score['player_b_aces']) == (1, 9)
     conn.close()
+
+
+def test_pair_tie_in_both_directions_is_refused_not_direct():
+    """兩邊都係「A. Smith」對 Aaron／Alex Smith：兩個方向都 1.9 同分，舊版當 direct 估，而家拒收。"""
+    from tennis_wc.sources.name_matching import match_pair_score
+
+    assert match_pair_score('A. Smith', 'A. Smith', 'Aaron Smith', 'Alex Smith') == (0.0, None)
+    # 正常唔同姓名零變
+    assert match_pair_score('Matteo Arnaldi', 'Rafael Jodar', 'Matteo Arnaldi', 'Rafael Jodar') == (2.0, 'direct')
+    assert match_pair_score('Rafael Jodar', 'Matteo Arnaldi', 'Matteo Arnaldi', 'Rafael Jodar') == (2.0, 'swapped')
+
+
+def test_opponent_from_winner_refuses_tie_instead_of_side_a():
+    """贏家「A. Smith」兩邊都對到而同分：舊版先對 A 邊 → 補出 loser=Alex，再被當 direct 結算 Aaron 贏。"""
+    from tennis_wc.settle import results
+
+    match = {'player_a_name': 'Aaron Smith', 'player_b_name': 'Alex Smith'}
+    assert results._opponent_from_winner(match, 'A. Smith') is None
+    # 正常唔同姓名零變
+    normal = {'player_a_name': 'Matteo Arnaldi', 'player_b_name': 'Rafael Jodar'}
+    assert results._opponent_from_winner(normal, 'Arnaldi, Matteo') == 'Rafael Jodar'
+    assert results._opponent_from_winner(normal, 'R. Jodar') == 'Matteo Arnaldi'
+
+
+def test_event_resolver_tie_inserts_nothing(monkeypatch):
+    """經 sportsbook event resolver 嘅完整路徑：同分就唔寫 match_results。"""
+    from tennis_wc.settle import results
+
+    inserted = []
+
+    class Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def execute(self, *a):
+            inserted.append(a)
+
+    monkeypatch.setattr(results, 'get_connection', lambda: Conn())
+    match = {'id': 1, 'player_a_id': 10, 'player_b_id': 20,
+             'player_a_name': 'Aaron Smith', 'player_b_name': 'Alex Smith'}
+    winner = 'A. Smith'
+    assert results._insert_resolved_result_from_names(
+        match, winner, results._opponent_from_winner(match, winner), 'sportsbook_event_resolver', {}) == 0
+    assert inserted == []
+
+
+def test_ambiguous_direction_keeps_score_for_fixture_comparison():
+    from types import SimpleNamespace
+    from tennis_wc.sources.ingest_tennisexplorer import _best_fixture
+    result = SimpleNamespace(player_a_name='Aaron Smith', player_b_name='Alexander Smith')
+    ambiguous = {'player_a_name': 'A. Smith', 'player_b_name': 'A. Smith'}
+    other = {'player_a_name': 'Adam Smith', 'player_b_name': 'Alexander Smyth'}
+    assert _best_fixture(result, [ambiguous, other])[0] is None
+    assert _best_fixture(result, [ambiguous])[0] is None
+
+
+def test_tennismylife_ambiguous_fixture_competes_with_other_candidate():
+    from tennis_wc.sources.ingest_tennismylife import _match_by_names_for_dates
+    ambiguous = {'player_a_name': 'A. Smith', 'player_b_name': 'A. Smith'}
+    other = {'player_a_name': 'Adam Smith', 'player_b_name': 'Alexander Smyth'}
+    match = lambda fixtures: _match_by_names_for_dates(None, {'2026-12-28'}, 'Aaron Smith', 'Alexander Smith', fixtures=fixtures)
+    assert match([ambiguous, other]) is None
+    assert match([ambiguous]) is None
+    assert match([other]) == other
+    assert match([]) is None

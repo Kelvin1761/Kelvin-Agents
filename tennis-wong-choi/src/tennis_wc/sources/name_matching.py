@@ -76,6 +76,7 @@ def match_pair_score(
     result_opponent: str | None,
     match_player_a: str | None,
     match_player_b: str | None,
+    *, preserve_ambiguous_score: bool = False,
 ) -> tuple[float, str | None]:
     direct_a = player_name_score(result_player, match_player_a)
     direct_b = player_name_score(result_opponent, match_player_b)
@@ -83,7 +84,11 @@ def match_pair_score(
     swapped_b = player_name_score(result_opponent, match_player_a)
     direct = direct_a + direct_b
     swapped = swapped_a + swapped_b
-    if direct >= 1.84 and direct >= swapped:
+    if direct >= 1.84 and direct == swapped:
+        # 兩個方向都過門檻而同分（例如兩邊都係「A. Smith」對 Aaron／Alex Smith）：分唔到邊個係邊個，
+        # 拒收留畀其他來源或者下次重試，唔准當 direct 估。
+        return (direct if preserve_ambiguous_score else 0.0), None
+    if direct >= 1.84 and direct > swapped:
         return direct, "direct"
     if swapped >= 1.84:
         return swapped, "swapped"

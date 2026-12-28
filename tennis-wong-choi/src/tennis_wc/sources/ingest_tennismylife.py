@@ -446,6 +446,7 @@ def _match_by_names_for_dates(conn, match_dates: set[str], player_name: str | No
     best_row = None
     best_score = 0.0
     runner_up = 0.0
+    best_direction = None
     for row in rows:
         if source_row is not None:
             # Tournament names are NOT compared here: see _tournament_names_look_alike.
@@ -453,18 +454,19 @@ def _match_by_names_for_dates(conn, match_dates: set[str], player_name: str | No
                 continue
             if _rounds_conflict(source_row.get("round"), row["round"], source_row.get("draw_size")):
                 continue
-        score, _direction = match_pair_score(player_name, opponent_name, row["player_a_name"], row["player_b_name"])
+        score, direction = match_pair_score(player_name, opponent_name, row["player_a_name"], row["player_b_name"], preserve_ambiguous_score=True)
         if score > best_score:
             runner_up = best_score
             best_row = row
             best_score = score
+            best_direction = direction
         elif score > runner_up:
             runner_up = score
     # The tournament window admits several days of fixtures at once, so a pair
     # that meets twice inside it would otherwise be resolved by "best score
     # wins" -- and the loser of that comparison gets settled against the wrong
     # match. Refuse instead.
-    if best_score - runner_up < 0.02:
+    if best_direction is None or best_score - runner_up < 0.02:
         return None
     return best_row
 

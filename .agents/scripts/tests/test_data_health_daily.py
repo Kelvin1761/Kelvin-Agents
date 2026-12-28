@@ -1110,6 +1110,133 @@ def test_daily_report_includes_experiment_branch_warning_without_failing(monkeyp
     monkeypatch.setattr(D, "au_sectional_check", lambda now: {"status": "ok"})
     monkeypatch.setattr(D, "hk_live_price_checks", lambda now: [])
     monkeypatch.setattr(D, "daily_observations", lambda *args: {})
+    monkeypatch.setattr(D, "required_schedule_check", lambda: {"labels": [], "missing": [], "invalid": []})
     rep = D.build("2026-12-26", NOW)
     assert rep["summary"]["ok"]
     assert "EXP-中文.md" in D.render(rep) and "origin/topic" in D.render(rep)
+
+
+# ---- 必要排程缺漏（沿用 runtime_launchd 清單）-------------------------------------
+
+def _quiet_build(monkeypatch):
+    monkeypatch.setattr(D, "build_sources", lambda now: [])
+    monkeypatch.setattr(D, "check_sources", lambda *args: [])
+    monkeypatch.setattr(D, "tennis_output_checks", lambda *args, **kwargs: [])
+    monkeypatch.setattr(D, "field_alerts", lambda day: {})
+    monkeypatch.setattr(D, "coverage_gaps", lambda day: {})
+    monkeypatch.setattr(D, "schedule_freshness", lambda levels: [])
+    monkeypatch.setattr(D, "au_sectional_check", lambda now: {"status": "ok"})
+    monkeypatch.setattr(D, "hk_live_price_checks", lambda now: [])
+    monkeypatch.setattr(D, "daily_observations", lambda *args: {})
+    import experiment_branch_audit as audit
+    monkeypatch.setattr(audit, "missing_experiments", lambda repo: {})
+
+
+def _install(agents, labels):
+    import plistlib
+    for label in labels:
+        (agents / f"{label}.plist").write_bytes(plistlib.dumps({"Label": label}))
+
+
+def test_required_schedule_missing_plist_is_reported_from_shared_list(tmp_path, monkeypatch):
+    """舊版每日板淨係 schedule_freshness：plist 唔見咗 = removed、靜靜清警報。而家用 runtime_launchd 同一份清單報缺。"""
+    import runtime_launchd as R
+    monkeypatch.setenv("WC_PAUSED_LAUNCHD_ROOT", str(tmp_path / "control"))
+    agents = tmp_path / "LaunchAgents"
+    agents.mkdir()
+    required = [l for g in (*R.DOMAIN_LABELS.values(), R.CENTRAL_LABELS) for l in g] + list(R.REQUIRED_AUXILIARY_LABELS)
+    gone_main, gone_aux = "com.antigravity.nba-wong-choi.production", R.REQUIRED_AUXILIARY_LABELS[0]
+    _install(agents, [l for l in required if l not in (gone_main, gone_aux)])
+    result = D.required_schedule_check(agents)
+    assert sorted(result["missing"]) == sorted([gone_main, gone_aux]) and result["invalid"] == []
+
+    _quiet_build(monkeypatch)
+    monkeypatch.setattr(D, "required_schedule_check", lambda: result)
+    rep = D.build("2026-12-28", NOW)
+    assert rep["summary"]["ok"] is False and rep["summary"]["missing_schedules"] == 2
+    assert "必要排程 nba-wong-choi.production：plist 唔見咗" in D.render(rep)
+    state = D._alarm_state(rep)
+    assert state[f"sched:{gone_main}"] == "bad" and state["sched:com.antigravity.au-wong-choi.bot"] == "ok"
+
+
+def test_required_schedule_paused_label_is_not_missing(tmp_path, monkeypatch):
+    import runtime_launchd as R
+    control = tmp_path / "control"
+    (control / R.PAUSED_DIRNAME).mkdir(parents=True)
+    paused = "com.antigravity.central-wong-choi.research-review"
+    (control / R.PAUSED_DIRNAME / f"{paused}.plist").write_bytes(b"")
+    monkeypatch.setenv("WC_PAUSED_LAUNCHD_ROOT", str(control))
+    agents = tmp_path / "LaunchAgents"
+    agents.mkdir()
+    required = [l for g in (*R.DOMAIN_LABELS.values(), R.CENTRAL_LABELS) for l in g] + list(R.REQUIRED_AUXILIARY_LABELS)
+    _install(agents, [l for l in required if l != paused])
+    result = D.required_schedule_check(agents)
+    assert result["missing"] == [] and result["invalid"] == [] and paused not in result["labels"]
+
+
+def test_required_schedule_unreadable_is_unverified_not_ok(tmp_path, monkeypatch):
+    """LaunchAgents 讀唔到 → 未能核對（check_errors＋Telegram bad），唔可以當正常、亦唔當逐個 label 恢復。"""
+    result = D.required_schedule_check(tmp_path / "no-such-dir")
+    assert "error" in result
+
+    _quiet_build(monkeypatch)
+    monkeypatch.setattr(D, "required_schedule_check", lambda: result)
+    rep = D.build("2026-12-28", NOW)
+    assert rep["summary"]["ok"] is False
+    assert any("必要排程未能核對" in e for e in rep["summary"]["check_errors"])
+    assert "必要排程未能核對" in D.render(rep)
+    state = D._alarm_state(rep)
+    assert state[f"sched:{D.REQUIRED_SCHEDULE_UNVERIFIED}"] == "bad"
+    assert not any(k.startswith("sched:com.") for k in state)
+
+
+def test_required_schedule_import_failure_is_unverified(monkeypatch, tmp_path):
+    monkeypatch.setitem(sys.modules, "runtime_launchd", None)
+    (tmp_path / "LaunchAgents").mkdir()
+    assert "error" in D.required_schedule_check(tmp_path / "LaunchAgents")
+
+
+def test_paused_directory_permission_failure_is_unverified(tmp_path, monkeypatch):
+    import runtime_launchd as R
+    agents = tmp_path / 'agents'
+    agents.mkdir()
+    monkeypatch.setenv('WC_PAUSED_LAUNCHD_ROOT', str(tmp_path))
+    original = Path.iterdir
+    def fail(path):
+        if path.name == R.PAUSED_DIRNAME:
+            raise PermissionError('denied')
+        return original(path)
+    monkeypatch.setattr(Path, 'iterdir', fail)
+    assert 'error' in D.required_schedule_check(agents)
+
+
+def test_paused_schedule_clears_old_alarm(tmp_path, monkeypatch):
+    import runtime_launchd as R
+    agents = tmp_path / 'agents'
+    agents.mkdir()
+    control = tmp_path / 'control'
+    paused = control / R.PAUSED_DIRNAME
+    paused.mkdir(parents=True)
+    label = next(iter(R.CENTRAL_LABELS))
+    (paused / f'{label}.plist').touch()
+    monkeypatch.setenv('WC_PAUSED_LAUNCHD_ROOT', str(control))
+    result = D.required_schedule_check(agents)
+    state = D._alarm_state({'required_schedules': result, 'stale_jobs': [], 'sources': []})
+    assert state[f'sched:{label}'] == 'gone'
+
+
+def test_required_schedule_missing_paused_and_missing_again_alerts(tmp_path, monkeypatch):
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(tmp_path))
+    sent = _tg(monkeypatch, OK_SENT)
+    def report(paused):
+        rep = _rep([])
+        rep['required_schedules'] = {'labels': [] if paused else ['job'], 'missing': [] if paused else ['job'],
+                                     'invalid': [], 'paused': ['job'] if paused else []}
+        return rep
+    D.write_and_notify(report(False), telegram=True)
+    D.write_and_notify(report(False), telegram=True)
+    assert len(sent) == 1
+    D.write_and_notify(report(True), telegram=True)
+    assert len(sent) == 1
+    D.write_and_notify(report(False), telegram=True)
+    assert len(sent) == 2

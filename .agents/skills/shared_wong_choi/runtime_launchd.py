@@ -119,7 +119,7 @@ PAUSED_DIRNAME = "paused-launchd"
 OK_STATUSES = frozenset({"aligned", "paused"})
 
 
-def paused_launchd_labels(control_state_root: Path | None = None) -> frozenset[str]:
+def paused_launchd_labels(control_state_root: Path | None = None, *, strict: bool = False) -> frozenset[str]:
     """Labels Kelvin paused by parking their plist in ``<control>/paused-launchd``.
 
     A paused job must stay uninstalled; runtime checks report it as ``paused``
@@ -133,7 +133,11 @@ def paused_launchd_labels(control_state_root: Path | None = None) -> frozenset[s
     folder = Path(root).expanduser() / PAUSED_DIRNAME
     try:
         names = [entry.name for entry in folder.iterdir() if entry.is_file()]
+    except FileNotFoundError:
+        return frozenset()
     except OSError:
+        if strict:
+            raise
         return frozenset()
     return frozenset(name[: -len(".plist")] for name in names if name.endswith(".plist"))
 
