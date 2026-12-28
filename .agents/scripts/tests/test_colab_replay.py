@@ -5,6 +5,9 @@ import datetime as dt
 import gzip
 import hashlib
 import json
+import os
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,6 +17,34 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import colab_job  # noqa: E402
 import colab_replay  # noqa: E402
+
+
+def test_au_replay_bundle_reads_race_l600_for_pf_and_s2(tmp_path):
+    bundle = tmp_path / "repo.tar.gz"
+    colab_job.build_bundle(colab_replay.REPO_ROOT, colab_replay.AU_REPO_BUNDLE, bundle, allow_dirty=True)
+    shutil.unpack_archive(bundle, tmp_path)
+    scripts = tmp_path / colab_replay.AU_AUTO_SCRIPTS.relative_to(colab_replay.REPO_ROOT)
+    meeting = tmp_path / "2026-08-07 Moe Race 1-1"
+    meeting.mkdir()
+    line = ("Moe R2 2026-08-06 1200m cond:Good margin:1L WinningTime:1:12.00 "
+            "RaceL600:35.50 PF[Source: sportsbet_race_context L600 Delta: 0.4]")
+    (meeting / "Race 1 Formguide.md").write_text("[1] Alpha (1)\n" + line)
+    code = """
+from pathlib import Path
+from au_racing_engine.data_prep import refresh_pf_own_l600
+from au_racing_engine.sb_full_time import block_runs
+
+logic = {"horses": {"1": {}}}
+assert refresh_pf_own_l600(logic, Path.cwd() / "Race 1 Facts.md") == 1
+run, = logic["horses"]["1"]["_data"]["pf_metrics"]["pf_runs"]
+assert (run["race_l600"], run["own_l600_delta"]) == (35.5, 0.57)
+assert refresh_pf_own_l600(logic, Path.cwd() / "Race 1 Facts.md") == 0
+guide = Path("Race 1 Formguide.md").read_text()
+assert block_runs(guide, "2026-08-06") == []
+assert block_runs(guide, "2026-08-07") == [("moe", "2026-08-06", 2, 1200)]
+"""
+    subprocess.run([sys.executable, "-B", "-c", code], cwd=meeting, check=True,
+                   env=dict(os.environ, PYTHONPATH=str(scripts)))
 
 
 def _dump(path: Path, races: list[dict]) -> Path:

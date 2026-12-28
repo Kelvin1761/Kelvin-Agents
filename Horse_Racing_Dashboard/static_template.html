@@ -5957,6 +5957,8 @@ function wcRunStatus(x) {
         && x.placeholder_impact+' 匹末段計算受 999 秒異常值影響',
       Number.isSafeInteger(x.placeholder_unverified) && x.placeholder_unverified>0 && x.placeholder_unverified<=x.horses
         && x.placeholder_unverified+' 匹有 999 秒異常值，未能核實有冇影響',
+      Number.isSafeInteger(x.input_error) && x.input_error>0 && x.input_error<=x.horses
+        && x.input_error+' 匹分段輸入讀取失敗',
       Number.isSafeInteger(x.partial_races) && x.partial_races>0 && x.partial_races<=x.sealed
         && Number.isSafeInteger(x.partial_missing_horses) && x.partial_missing_horses>=x.partial_races
         && x.partial_missing_horses<=x.horses && x.partial_races+' 場有部分馬匹欠分段頁，共 '+x.partial_missing_horses+' 匹',

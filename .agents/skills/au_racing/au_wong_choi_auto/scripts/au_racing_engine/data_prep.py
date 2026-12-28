@@ -16,6 +16,7 @@ from collections import Counter
 from datetime import date, datetime
 from pathlib import Path
 
+from .formguide import formguide_race_l600
 from .formguide_dedupe import duplicate_alias_row
 
 from .preparation_cycle import preparation_cycle
@@ -317,9 +318,11 @@ def _formguide_run_context(line: str) -> dict:
     if winning:
         minutes = int(winning.group(1) or 0)
         out["winning_time"] = round(minutes * 60 + float(winning.group(2)), 3)
-    race_l600 = _RUN_RACE_L600_RE.search(line)
-    if race_l600:
-        out["race_l600"] = float(race_l600.group(1))
+    if _RUN_RACE_L600_RE.search(line):
+        # PF context accepts two-digit seconds. Validate the complete token too.
+        race_l600 = formguide_race_l600(line)
+        if race_l600 is not None:
+            out["race_l600"] = race_l600
     venue = _RUN_VENUE_RE.match(line)
     if venue:
         out["venue"] = venue.group(1).strip()
@@ -338,6 +341,7 @@ def _parse_formguide_pf_metrics(
     if not target_date:
         date_match = re.search(r"(\d{4}-\d{2}-\d{2})", _meeting_dir(facts_path).name)
         target_date = date_match.group(1) if date_match else ""
+    cutoff = _strict_iso_date(target_date)
     output: dict = {}
     headers = list(_FG_HORSE_HDR_RE.finditer(text))
     for index, header in enumerate(headers):
@@ -358,7 +362,7 @@ def _parse_formguide_pf_metrics(
             run_distance = int(distance_match.group(1)) if distance_match else None
             # With a known meeting date, undated PF evidence cannot prove it is
             # pre-race and therefore stays out of ranking.
-            if target_date and (not run_date or run_date >= target_date):
+            if cutoff is None or not run_date or run_date >= target_date:
                 continue
             # 本駒喺嗰場輸幾多馬位。同一條 form line 上面，覆蓋 97.8%
             # （85,939 條 PF 往績行嘅 84,008 條，全語料 1,891 場）。
@@ -492,7 +496,15 @@ def _pf_backfill_for_race(facts_path: Path, race_number: int | None) -> dict:
     race = races.get(str(race_number)) if isinstance(races, dict) else None
     if not isinstance(race, dict):
         return {}
-    target_date = str(meeting.get("target_date") or "")
+    folder_day = _parse_iso_date(meeting_dir.name)
+    if folder_day is None:
+        logging.warning("PF cache for %s: invalid or missing meeting date; history excluded", meeting_dir.name)
+        return {}
+    cutoff = folder_day.date()
+    target_date = cutoff.isoformat()
+    if meeting.get("target_date") and meeting["target_date"] != target_date:
+        logging.warning("PF cache date %r conflicts with %s", meeting["target_date"], meeting_dir.name)
+        return {}
     output: dict = {}
     for horse_number, entry in race.items():
         if not isinstance(entry, dict):
@@ -502,7 +514,8 @@ def _pf_backfill_for_race(facts_path: Path, race_number: int | None) -> dict:
             for run in (entry.get("runs") or [])
             if isinstance(run, dict)
             # point-in-time: a run on or after race day cannot inform it
-            and (not target_date or str(run.get("run_date") or "") < target_date)
+            and (run_date := _strict_iso_date(run.get("run_date"))) is not None
+            and run_date < cutoff
         ]
         if not runs:
             continue
@@ -542,6 +555,8 @@ def _prize_map_from_formguide(text: str, meeting_date: str) -> dict[str, dict]:
     on those would be reading the future.
     """
     out: dict[str, dict] = {}
+    if _strict_iso_date(meeting_date) is None:
+        return out
     heads = list(_FORMGUIDE_HORSE_HEADER.finditer(text))
     for index, head in enumerate(heads):
         end = heads[index + 1].start() if index + 1 < len(heads) else len(text)
@@ -549,7 +564,7 @@ def _prize_map_from_formguide(text: str, meeting_date: str) -> dict[str, dict]:
         for entry in _parse_formguide_entries(text[head.end():end], head.group(2)):
             if entry["is_trial"] or not entry["prize"]:
                 continue
-            if not entry["date"] or (meeting_date and entry["date"] >= meeting_date):
+            if not entry["date"] or entry["date"] >= meeting_date:
                 continue
             prizes[(entry["date"], int(entry["distance"]))] = int(entry["prize"])
         out[head.group(1)] = prizes
@@ -1644,7 +1659,7 @@ def _load_formguide_digests(facts_path: Path, race_number: int = 0) -> dict[str,
     if _strict_iso_date(meeting_date) is None:
         logging.warning(
             "Formguide %s (meeting folder %s): point-in-time filtering cannot be validated; "
-            "history later than the current race may be included",
+            "Formguide digest history excluded",
             formguide_path.name, _meeting_dir(facts_path).name,
         )
     sections = list(re.finditer(r"^\[(\d+)\]\s+(.+?) \((\d+)\)\s*$", text, re.M))
@@ -1744,22 +1759,19 @@ def _summarize_formguide_section(
     # 兩種前綴都收：Racecard 寫 `Gear:`、Formguide 寫 `SportsbetGear:`。
     gear_line = _capture(section, r"^(?:Sportsbet)?Gear:\s*(?:Changes:)?\s*(.+)$")
     gear_changes = _capture(gear_line, r"Changes:\s*(.+)$") or gear_line
-    entries = _parse_formguide_entries(section, horse_name)
     # Apply one point-in-time boundary to every digest consumer. Previously
     # only Performance Quality censored post-target rows, while jockey history,
     # recent shape and timing summaries could ingest a refreshed target result.
     cutoff = _strict_iso_date(meeting_date)
     if cutoff is not None:
-        entries = [entry for entry in entries
+        entries = [entry for entry in _parse_formguide_entries(section, horse_name)
                    if (run_date := _strict_iso_date(entry.get("date"))) is not None
                    and run_date < cutoff]
     else:
         if _warn_invalid_date:
             logging.warning("Formguide %s: invalid or missing meeting date %r; "
-                            "point-in-time filtering cannot be validated", horse_name, meeting_date)
-        # Preserve the legacy behaviour for callers without a valid cutoff.
-        if meeting_date:
-            entries = [entry for entry in entries if str(entry.get("date") or "") < meeting_date]
+                            "point-in-time filtering cannot be validated; history excluded", horse_name, meeting_date)
+        entries = []
     official_entries = [entry for entry in entries if not entry["is_trial"]]
     trial_entries = [entry for entry in entries if entry["is_trial"]]
     latest_official = official_entries[0] if official_entries else {}
@@ -1927,6 +1939,7 @@ def refresh_trial_runs(logic_data: dict, facts_path: Path | None) -> int:
         formguide = None
     date_match = re.search(r"(\d{4}-\d{2}-\d{2})", _meeting_dir(Path(facts_path)).name)
     meeting_date = date_match.group(1) if date_match else ""
+    cutoff = _strict_iso_date(meeting_date)
     found = {}
     if formguide and formguide.exists():
         text = formguide.read_text(encoding="utf-8")
@@ -1934,7 +1947,7 @@ def refresh_trial_runs(logic_data: dict, facts_path: Path | None) -> int:
         for i, head in enumerate(heads):
             section = text[head.start(): heads[i + 1].start() if i + 1 < len(heads) else len(text)]
             entries = [e for e in _parse_formguide_entries(section, head.group(2).strip())
-                       if str(e.get("date") or "") < meeting_date]
+                       if cutoff is not None and str(e.get("date") or "") < meeting_date]
             found[head.group(1)] = (
                 [{"date": e.get("date"), "finish_pos": e.get("finish_pos"), "starters": e.get("starters")}
                  for e in entries if e["is_trial"]],
@@ -1971,7 +1984,7 @@ def refresh_form_quality(logic_data: dict, facts_path: Path | None, *, meeting_d
         date_match = re.search(r"(\d{4}-\d{2}-\d{2})", _meeting_dir(Path(facts_path)).name)
         meeting_date = date_match.group(1) if date_match else ""
     digests = {}
-    if formguide and formguide.exists():
+    if formguide and formguide.exists() and _strict_iso_date(meeting_date) is not None:
         text = formguide.read_text(encoding="utf-8")
         heads = list(re.finditer(r"^\[(\d+)\]\s+(.+?) \((\d+)\)\s*$", text, re.M))
         for i, head in enumerate(heads):

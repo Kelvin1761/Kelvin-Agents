@@ -6,10 +6,12 @@ import statistics
 from datetime import datetime
 
 import au_mobile_sectionals as ams
+from au_racing_engine.formguide import formguide_race_l600
 
 WEIGHT = 0.10
 LPOS_A, LPOS_B = -1.1008497873571432, -0.10976351609298357
 LAST_N = 4
+LPOS_STATUSES = frozenset(("ok", "no_history", "identity_mismatch", "no_prerace_page", "input_error"))
 
 
 def valid_prerace_snapshot(record: dict, *, event_id: int | None, race_day: str,
@@ -56,10 +58,9 @@ def formguide_runs(text: str) -> dict:
             d = re.search(r"\bR\d+\s+(\d{4}-\d{2}-\d{2})\s+\d{3,4}m\s+cond:", line)
             if not d or "(TRIAL)" in line:
                 continue
-            rl = re.search(r"RaceL600:([\d.]+)", line)
             p8 = re.search(r"(\d+)(?:st|nd|rd|th)@800m", line)
             st = re.search(r"starters:(\d+)", line)
-            runs[d.group(1)] = {"race_l600": float(rl.group(1)) if rl else None,
+            runs[d.group(1)] = {"race_l600": formguide_race_l600(line),
                                 "pos800": int(p8.group(1)) if p8 else None,
                                 "starters": int(st.group(1)) if st else None}
         out[_norm(h.group(2))] = runs

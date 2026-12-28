@@ -124,7 +124,7 @@ def data_root() -> Path:
         marker = parent / ".wongchoi_au_data_root"
         if marker.exists():
             return Path(marker.read_text(encoding="utf-8").strip())
-    raise SystemExit("搵唔到 AU 資料根（WONGCHOI_AU_DATA_ROOT／.wongchoi_au_data_root）")
+    raise FileNotFoundError("搵唔到 AU 資料根（WONGCHOI_AU_DATA_ROOT／.wongchoi_au_data_root）")
 
 
 def store_dir(root: Path | None = None) -> Path:
