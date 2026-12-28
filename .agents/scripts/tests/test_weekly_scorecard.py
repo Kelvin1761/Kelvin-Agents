@@ -528,6 +528,21 @@ def test_damaged_backup_state_is_reported_not_raised(monkeypatch):
     assert bad and '讀唔到' in lines[0]
 
 
+@pytest.mark.parametrize('extra,shown,bad', [
+    ({'drill_overdue': False}, '還原演練：通過', False),
+    ({'drill_overdue': True}, '還原演練：通過（逾期，未按時演練）', True),
+    ({'drill_overdue': None}, '還原演練：通過（有冇逾期未能核對）', True),
+    ({}, '還原演練：通過（有冇逾期未能核對）', True),
+])
+def test_backup_reports_overdue_restore_drill(monkeypatch, extra, shown, bad):
+    import offsite_backup
+    s = {'configured': True, 'last_success': '2026-12-21T00:00:00+00:00', 'age_hours': 3.0, 'fresh': True,
+         'last_drill_ok': True, **extra}
+    monkeypatch.setattr(offsite_backup, 'status', lambda now: s)
+    lines, problem = REAL_BACKUP(NOW)
+    assert (lines[1], problem) == (shown, bad)
+
+
 def test_review_saved_under_the_wrong_day_is_not_counted_twice(tmp_path):
     review(tmp_path, '2026-12-20', .45, .50, 10)
     wrong = json.loads((tmp_path / 'reviews/hkjc/2026-12-20.json').read_text())

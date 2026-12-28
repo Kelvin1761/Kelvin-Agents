@@ -67,8 +67,8 @@ def test_zero_condition_template_and_preflight(monkeypatch):
 
 
 def test_research_colab_helper_is_not_scripts_namesake():
-    assert Path(p.dev_paired.colab_job.__file__).resolve() == Path(p.dev_paired.__file__).with_name('colab_job.py').resolve()
-    assert callable(p.dev_paired.colab_job.resolution_iterations)
+    assert Path(p.dev_paired.day_bootstrap.__file__).resolve() == Path(p.dev_paired.__file__).with_name('day_bootstrap.py').resolve()
+    assert callable(p.dev_paired.day_bootstrap.resolution_iterations)
 
 
 def test_score_preflight_counts_missing_races_and_power_threshold():

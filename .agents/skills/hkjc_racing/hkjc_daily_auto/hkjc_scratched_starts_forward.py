@@ -14,6 +14,7 @@ def collect(root, since, today, *, excluded=None):
     """Pair sealed pre-race shadows with official starters; fail closed on gaps."""
     from hkjc_forward_tracker import _meetings, _results_races
     from hkjc_shadow_monitor import _prerace_snapshot
+    from hkjc_result_position import is_unsealed_withdrawal, normalize_horse_name
 
     days = {}
     for meeting in _meetings(Path(root), since):
@@ -50,10 +51,17 @@ def collect(root, since, today, *, excluded=None):
             if len(field) != len(rows) or not any(row['new_starts'] != row['legacy_starts'] for row in rows):
                 raise ValueError(f'{meeting.name} race {race}: invalid shadow field')
             result_rows = results[race]['results']
-            result_map = {str(row['horse_no']): str(row['pos']).strip().upper() for row in result_rows}
+            result_map = {str(row['horse_no']): str(row['pos'] or '').strip().upper() for row in result_rows}
             if len(result_map) != len(result_rows):
                 raise ValueError(f'{meeting.name} race {race}: duplicate result')
             withdrawn = {n for n, pos in result_map.items() if pos in {'退出', 'W'} or pos.startswith(('WV', 'WX'))}
+            # 臨場退出：官方有馬號，但名次同所有成績欄都明確空白（12-26 沙田第 1 場 3 號）。
+            for row in result_rows:
+                number = str(row['horse_no'] or '').strip()
+                if number in field and is_unsealed_withdrawal({**row, 'horse_no': ''}, ()):
+                    if normalize_horse_name(row['horse_name']) != normalize_horse_name(field[number].get('horse_name')):
+                        raise ValueError(f'{meeting.name} race {race}: withdrawn horse mismatch')
+                    withdrawn.add(number)
             starters = set(result_map) - withdrawn
             if not starters or starters != set(field) - withdrawn or any(not result_map[n] for n in starters):
                 raise ValueError(f'{meeting.name} race {race}: incomplete starter pairing')

@@ -81,3 +81,31 @@ def test_only_affected_runner_withdrawn_excludes_day(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, 'hkjc_forward_tracker', types.SimpleNamespace(_meetings=lambda *a: [meeting], _results_races=lambda *a: {'1': {'results': [{'horse_no': 1, 'pos': 'WV'}, {'horse_no': 2, 'pos': '1'}]}}))
     monkeypatch.setitem(sys.modules, 'hkjc_shadow_monitor', types.SimpleNamespace(_prerace_snapshot=lambda *a: (meeting, {'files': [{'name': filename, 'sha256': hashlib.sha256(raw).hexdigest()}]})))
     assert collect(tmp_path, '2026-12-17', '2026-12-17') == {}
+
+
+@pytest.mark.parametrize('blank,number,name,pos,error', [
+    ('---', '3', '大才(G192)', '', None), ('7', '3', '大才(G192)', '', 'incomplete starter pairing'),
+    ('7', '3', '大才(G192)', None, 'incomplete starter pairing'), ('---', '3', '另一匹(L001)', '', 'withdrawn horse mismatch'),
+    ('---', '', '大才(G192)', '', 'incomplete starter pairing')])
+def test_numbered_blank_row_is_a_late_withdrawal(tmp_path, monkeypatch, blank, number, name, pos, error):
+    """12-26 沙田第 1 場：臨場退出馬保留馬號，名次同成績全部空白；有任何成績就照舊停。"""
+    meeting = tmp_path / '2026-12-26_ShaTin'
+    meeting.mkdir()
+    rows = [dict(horse_no=n, horse_name='大才' if n == 3 else f'馬{n}', new_starts=2, legacy_starts=3, new_win_probability=new, legacy_win_probability=old)
+            for n, new, old in [(1, .2, .4), (2, .3, .4), (3, .5, .2)]]
+    raw = json.dumps({'meeting': meeting.name, 'races': {'1': rows}, 'control_mismatch': []}).encode()
+    filename = 'HKJC_Scratched_Starts_Shadow.json'
+    (meeting / filename).write_bytes(raw)
+    gone = dict(horse_no=number, pos=pos, horse_name=name, draw='---', lbw='---', running_positions=blank,
+                finish_time='---', win_odds='---')
+    official = {'1': {'results': [{'horse_no': '1', 'pos': '1'}, {'horse_no': '2', 'pos': '2'}, gone,
+                                *([{'horse_no': '3', 'pos': '3'}] if not number else [])]}}   # 後備馬頂咗 3 號
+    monkeypatch.setitem(sys.modules, 'hkjc_forward_tracker', types.SimpleNamespace(
+        _meetings=lambda *a: [meeting], _results_races=lambda *a: official))
+    monkeypatch.setitem(sys.modules, 'hkjc_shadow_monitor', types.SimpleNamespace(
+        _prerace_snapshot=lambda *a: (meeting, {'files': [{'name': filename, 'sha256': hashlib.sha256(raw).hexdigest()}]})))
+    if error is None:
+        assert collect(tmp_path, '2026-12-26', '2026-12-26')['2026-12-26'][0] == pytest.approx((.4, .5))
+    else:
+        with pytest.raises(ValueError, match=error):
+            collect(tmp_path, '2026-12-26', '2026-12-26')

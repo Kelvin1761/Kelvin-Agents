@@ -304,9 +304,12 @@ def backup(now):
         return [f'備份狀態讀唔到（{type(exc).__name__}）'], True
     if not s['configured'] or not s['last_success']:
         return ['目前目的地未有成功備份紀錄'], True
+    drill, overdue = {True: '通過', False: '失敗'}.get(s['last_drill_ok'], '未做過'), s.get('drill_overdue')
+    if s['last_drill_ok'] is not None:        # 有演練紀錄先問逾期；None／欄位冇 = 核對唔到，當有問題
+        drill += {True: '（逾期，未按時演練）', False: ''}.get(overdue, '（有冇逾期未能核對）')
     lines = [f"最近一次成功：{s['age_hours']:.0f} 小時前{'' if s['fresh'] else '（過期）'}",
-             '還原演練：' + {True: '通過', False: '失敗'}.get(s['last_drill_ok'], '未做過')]
-    return lines, not s['fresh'] or s['last_drill_ok'] is not True
+             '還原演練：' + drill]
+    return lines, not s['fresh'] or s['last_drill_ok'] is not True or overdue is not False
 
 
 def system_card(control, now):

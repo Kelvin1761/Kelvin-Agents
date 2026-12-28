@@ -12,15 +12,11 @@ import pandas as pd
 import pytest
 
 HERE = Path(__file__).resolve().parents[1]
-# 隊列用 .agents/scripts/colab_job.py，同呢個資料夾嘅 colab_job.py 撞名：載入時暫時讓路，完咗還原畀其他測試。
-_path, _clash = list(sys.path), sys.modules.pop('colab_job', None)
+_path = list(sys.path)
 sys.path.insert(0, str(HERE))
 import dimension_daily as D  # noqa: E402
 import dimension_deep_remote as R  # noqa: E402
 sys.path[:] = _path
-sys.modules.pop('colab_job', None)
-if _clash is not None:
-    sys.modules['colab_job'] = _clash
 
 SYD = ZoneInfo('Australia/Sydney')
 NOW = datetime(2026, 12, 24, 7, 0, tzinfo=SYD)

@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import dev_judge
-import colab_job
+import day_bootstrap
 
 
 def test_triage_keeps_drafts_and_sports_pending(tmp_path):
@@ -43,12 +43,12 @@ def test_pack_checks_all_dates_and_duplicates(monkeypatch, tmp_path):
 
 def test_paired_bootstrap_direction_and_validation():
     pairs = [{'id': str(i), 'date': f'2024-01-{i:02d}', 'baseline_loss': 1., 'candidate_loss': .9} for i in range(1, 6)]
-    result = colab_job.paired_bootstrap(pairs, seed=7, iterations=1000)
+    result = day_bootstrap.paired_bootstrap(pairs, seed=7, iterations=1000)
     assert result['effect_candidate_minus_baseline'] == pytest.approx(-.1)
     assert result['p_one_sided'] == pytest.approx(1 / 1001)
-    assert colab_job.paired_bootstrap(pairs, seed=7, iterations=1000) == result
+    assert day_bootstrap.paired_bootstrap(pairs, seed=7, iterations=1000) == result
     with pytest.raises(ValueError, match='duplicate'):
-        colab_job.paired_bootstrap(pairs + [pairs[0]], seed=7)
+        day_bootstrap.paired_bootstrap(pairs + [pairs[0]], seed=7)
 
 
 def test_queue_requires_specificity_and_explicit_path(tmp_path, monkeypatch, capsys):

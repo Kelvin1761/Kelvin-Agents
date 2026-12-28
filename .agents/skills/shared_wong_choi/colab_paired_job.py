@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, '/content/repo/.agents/skills/shared_wong_choi')
-from colab_job import paired_bootstrap
+from day_bootstrap import paired_bootstrap
 
 
 def main():

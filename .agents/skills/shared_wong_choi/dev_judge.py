@@ -244,7 +244,7 @@ def _judge_fixed(records, proposal, *, allowed_dates, state, seed=20261215, simu
     """Exploratory fixed tilt; caller is responsible for preregistration."""
     import numpy as np
     import dev_paired
-    colab_job = dev_paired.colab_job
+    day_bootstrap = dev_paired.day_bootstrap
     import lord
     if simulations < 1 or bootstrap_iterations < 100:
         raise ValueError('insufficient simulation or bootstrap iterations')
@@ -269,7 +269,7 @@ def _judge_fixed(records, proposal, *, allowed_dates, state, seed=20261215, simu
                 'power': None, 'delta': None, 'ci': None, 'p': None,
                 'lord': {'status': 'underpowered', 'reason': 'min_sample'}}, state
     alpha = lord.next_alpha(state)
-    bootstrap_iterations = colab_job.resolution_iterations(alpha, bootstrap_iterations)
+    bootstrap_iterations = day_bootstrap.resolution_iterations(alpha, bootstrap_iterations)
     if bootstrap_iterations is None:
         return {'n_races': len(candidates), 'n_days': len(days), 'n_subgroup_runners': subgroup_runners,
                 'power': None, 'delta': None, 'ci': None, 'p': None,
@@ -283,7 +283,7 @@ def _judge_fixed(records, proposal, *, allowed_dates, state, seed=20261215, simu
     power_hits = 0
     for _ in range(simulations):
         values = np.array([v[rng.choice(len(q), p=q)] for (_, _, q), v in zip(candidates, losses)])
-        _, simulated_p = colab_job.bootstrap_samples(day_ids, values, indices)
+        _, simulated_p = day_bootstrap.bootstrap_samples(day_ids, values, indices)
         power_hits += int(simulated_p <= alpha)
     power = power_hits / simulations
     if power < lord.MIN_POWER or preflight_only:
@@ -293,7 +293,7 @@ def _judge_fixed(records, proposal, *, allowed_dates, state, seed=20261215, simu
                 'simulations': simulations, 'bootstrap_iterations': bootstrap_iterations}, state
     observed = np.array([v[next(i for i, row in enumerate(race['rows']) if row.get('pos') == 1)]
                          for (race, _, _), v in zip(candidates, losses)])
-    boot, p = colab_job.bootstrap_samples(day_ids, observed, indices)
+    boot, p = day_bootstrap.bootstrap_samples(day_ids, observed, indices)
     state, decision = lord.advance(state, power_at_dev=power, p_value=p, proposal=proposal)
     return {'n_races': len(candidates), 'n_days': len(days), 'n_subgroup_runners': subgroup_runners,
             'power': power, 'delta': float(observed.mean()), 'ci': [float(x) for x in np.quantile(boot, [.025, .975])],

@@ -8,12 +8,7 @@ import statistics
 import operator
 from datetime import date
 
-# Load the adjacent research helper explicitly: .agents/scripts has a namesake.
-import importlib.util
-from pathlib import Path
-_spec = importlib.util.spec_from_file_location('_learning_colab_job', Path(__file__).with_name('colab_job.py'))
-colab_job = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(colab_job)
+import day_bootstrap
 import lord
 import learning_specificity
 
@@ -120,7 +115,7 @@ def evaluate(records, proposal, *, allowed_dates, power_at_dev, state, seed=2026
     if power_at_dev < lord.MIN_POWER:
         return [], None, state, {'status': 'underpowered', 'reason': 'power'}
     alpha = lord.next_alpha(state)
-    iterations = colab_job.resolution_iterations(alpha, iterations)
+    iterations = day_bootstrap.resolution_iterations(alpha, iterations)
     if iterations is None:
         return [], None, state, {'status': 'compute_budget', 'reason': 'bootstrap_resolution', 'alpha': alpha}
     pairs = [pairs_for_race(race, proposal) for race, _ in candidates]
@@ -133,7 +128,7 @@ def evaluate(records, proposal, *, allowed_dates, power_at_dev, state, seed=2026
         values = np.array([p['candidate_loss'] - p['baseline_loss'] for p in pairs])
         rng = np.random.default_rng(seed)
         indices = rng.integers(0, len(days), size=(iterations, len(days)))
-        boot, p = colab_job.bootstrap_samples(day_ids, values, indices)
+        boot, p = day_bootstrap.bootstrap_samples(day_ids, values, indices)
         result = {'p_one_sided': p, 'effect_candidate_minus_baseline': float(values.mean()),
                   'ci_95': [float(x) for x in np.quantile(boot, [.025, .975])],
                   'pairs': len(pairs), 'days': len(days), 'seed': seed, 'iterations': iterations}

@@ -94,6 +94,7 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
     # 同程全場 300 場；分級賽約 6%、泥地約 10%，各用 1000 場累積足夠目標場次。
     ForwardTest("samedist_figure_shadow", "同程表現數字（shadow）", "EXP-20261124-05", "harness_ab", 300,
                 since="2026-11-26", arm="docs/experiments/patches/hkjc_arm_samedist_figure_shadow.py",
+                decided="2026-12-29 Kelvin 停 forward（D24）：四季回放 Δlog-loss −0.00006 跨零，分唔到改善",
                 action="自動判：三項點估計非負，Good 或 NDCG CI 下界大於零先支持候選；任何 CI 上界小於零即候選較差，其餘未分到",
                 extra={"pass_verdict": "建議上線（等你決定）"}),
     ForwardTest("group_rating_shadow", "分級賽評分負磅（shadow）", "EXP-20261124-10", "harness_ab", 1000,
@@ -403,6 +404,7 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
     # 12-24 先補登記（I126）：兩個影子由 9／10 月起每場都計，但結算帳本唔認得個名，靜靜跳過，一直冇人判。
     ForwardTest("incident_reliability", "多仗能力＋異常仗可靠度（影子）", "EXP-20260910-02", "shadow_profile", 120,
                 profile="incident_reliability",
+                decided="2026-12-29 Kelvin 停 forward（D24）：3/120 場，已由 I126 後續做法取代",
                 history="12-24 補對：51 場有郁，NDCG −0.006 [−0.027, +0.018]，分唔到"),
     ForwardTest("distance_suitability_v2", "路程適應 v2（同馬目標路程減全路程，影子）", "EXP-20261007-05", "shadow_profile", 300,
                 profile="distance_suitability_v2",

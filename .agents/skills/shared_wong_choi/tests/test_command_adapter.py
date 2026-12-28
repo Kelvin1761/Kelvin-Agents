@@ -100,3 +100,29 @@ def test_temporary_failure_without_json_still_leaves_a_reason(tmp_path: Path) ->
     warnings = json.loads(Path(result.artifacts[0]).read_text(encoding="utf-8"))["warnings"]
     assert result.state is RunState.PARTIAL
     assert "退出碼 75，冇結果輸出；最後一行：trade journal unreadable" in warnings
+
+
+def test_run_records_start_and_end_code_version(tmp_path: Path, monkeypatch) -> None:
+    """I357：長班中途換版要喺帳面睇得到，三條完結路都要有；唔影響 run 結果。"""
+    def ok(command):
+        return subprocess.CompletedProcess(command, 0, stdout='{"status":"complete"}\n', stderr="")
+
+    def slow(command):
+        raise subprocess.TimeoutExpired(command, 1)
+
+    def broken(command):
+        raise OSError("boom")
+
+    for slot, runner in (("22:30", ok), ("22:31", slow), ("22:32", broken)):
+        adapter = create_adapter(Domain.AU, REPO_ROOT, tmp_path, runner=runner)
+        versions = iter(["a" * 40, "b" * 40])
+        monkeypatch.setattr(adapter, "_code_version", lambda: next(versions))
+        result = adapter.execute(RunRequest(
+            identity=RunIdentity(Domain.AU, "evening", date(2026, 12, 22), slot, 1), operation=Operation.PREDICT))
+        saved = json.loads(Path(result.artifacts[0]).read_text(encoding="utf-8"))
+        recorded = [op["detail"]["code_version"] for op in saved["operations"] if "code_version" in op.get("detail", {})]
+        assert recorded == [{"start": "a" * 40, "end": "b" * 40}], slot
+    plain = create_adapter(Domain.AU, REPO_ROOT, tmp_path)
+    assert len(plain._code_version()) == 40
+    plain.repo_root = tmp_path          # 唔係 git 目錄：記 None，唔拋錯
+    assert plain._code_version() is None

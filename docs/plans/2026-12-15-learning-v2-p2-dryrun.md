@@ -16,7 +16,7 @@ AU log-loss 尺係全語料逐週 walk-forward，冇獨立 holdout 日期。dev_
 S='/Volumes/Kelvin Hardisk 1/WongChoi-Archive/scratch/learning-v2-p2-dryrun'
 python3 .agents/scripts/colab_job.py run \
   --script .agents/skills/shared_wong_choi/colab_paired_job.py \
-  --repo-bundle .agents/skills/shared_wong_choi/colab_job.py \
+  --repo-bundle .agents/skills/shared_wong_choi/day_bootstrap.py \
   --input "$S/pairs.json" --holdout-after 2024-07-31 --gpu none --timeout 3600 \
   --output "/content/paired-results.json:$S/paired-results.json" \
   --title 'HKJC preregistered dev paired calculation'

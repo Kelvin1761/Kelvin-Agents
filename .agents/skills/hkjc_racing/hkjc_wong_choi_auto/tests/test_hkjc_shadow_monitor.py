@@ -79,8 +79,8 @@ def test_monitor_uses_immutable_snapshot_and_upserts_idempotently(tmp_path: Path
     first = monitor.update_ledger(meeting, ledger)
     second = monitor.update_ledger(meeting, ledger)
 
-    assert len(first["rows"]) == len(monitor.PROFILE_MINIMUMS)
-    assert len(second["rows"]) == len(monitor.PROFILE_MINIMUMS)
+    assert len(first["rows"]) == len(monitor.PROFILE_MINIMUMS) - len(monitor.STOPPED_PROFILES)
+    assert len(second["rows"]) == len(monitor.PROFILE_MINIMUMS) - len(monitor.STOPPED_PROFILES)
     assert all(row["delta"]["gold"] == 1.0 for row in second["rows"])
     assert second["summary"]["weight_refit_t02"]["active_races"] == 1
     assert second["summary"]["weight_refit_t02"]["status"] == "collecting"
@@ -89,6 +89,17 @@ def test_monitor_uses_immutable_snapshot_and_upserts_idempotently(tmp_path: Path
     assert second["summary"]["race_shape_legacy_unbounded"]["decision_role"] == "whole_field_robustness_rollback_comparator"
     assert second["summary"]["pre_race_draw_context_v2"]["decision_role"] == "all_turf_pre_race_draw_candidate"
     assert second["summary"]["pre_race_draw_context_v1_generic"]["decision_role"] == "rail_draw_v1_rollback_comparator"
+
+
+def test_stopped_profile_keeps_old_rows_but_takes_no_new_race(tmp_path: Path) -> None:
+    """D24（Kelvin 2026-12-29）：停收之後舊紀錄照留，唔再加新場次。"""
+    meeting, ledger = _fixture(tmp_path), tmp_path / "ledger.json"
+    rows = [row for row in monitor.update_ledger(meeting, ledger)["rows"] if row["profile"] == "weight_refit_t02"]
+    old = {**rows[0], "profile": "incident_reliability", "key": "2026-09-09_ShaTin::1::incident_reliability"}
+    ledger.write_text(json.dumps({"rows": [old]}), encoding="utf-8")
+    output = monitor.update_ledger(meeting, ledger)
+    assert [row for row in output["rows"] if row["profile"] == "incident_reliability"] == [old]
+    assert output["summary"]["incident_reliability"]["status"] == "stopped"
 
 
 def test_monitor_rejects_snapshot_tampering(tmp_path: Path) -> None:

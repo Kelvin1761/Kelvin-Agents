@@ -87,3 +87,11 @@ def test_modules_keep_the_queue_colab_job(folder, module):
     out = subprocess.run([sys.executable, "-c", code, str(root / ".agents/skills" / folder), str(root / ".agents/scripts"), module],
                          cwd=root, capture_output=True, text=True, check=True).stdout.strip()
     assert Path(out).resolve() == (root / ".agents/scripts/colab_job.py").resolve()
+
+
+def test_shared_and_scripts_have_no_same_name_modules():
+    """兩個資料夾都會上 sys.path，同名 .py 一變搜尋次序就叫錯（舊時 colab_job.py 撞名）。"""
+    root = Path(__file__).resolve().parents[4]
+    scripts = {p.name for p in (root / ".agents/scripts").glob("*.py")}
+    shared = {p.name for p in (root / ".agents/skills/shared_wong_choi").glob("*.py")}
+    assert scripts & shared == set()

@@ -146,6 +146,15 @@ class ManifestCommandAdapter(ABC):
     def _lock_path(self, request: RunRequest) -> Path:
         return run_lock_path(self.state_root, request.identity)
 
+    def _code_version(self) -> str | None:
+        """生產目錄而家嘅 commit。開工同收工唔同 = 呢班中途換過版（I357：只記錄，唔影響結果）。"""
+        try:
+            out = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.repo_root, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                 encoding="utf-8", errors="replace", timeout=10).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return out if re.fullmatch(r"[0-9a-f]{40}", out) else None
+
     def execute(self, request: RunRequest) -> OperationResult:
         command = self.command(request)
         if request.dry_run:
@@ -181,6 +190,7 @@ class ManifestCommandAdapter(ABC):
             manifest = RunManifest.create(path, request.identity)
             manifest.transition(RunState.RUNNING)
             timeout = self.run_timeout_seconds(request)
+            started_on = self._code_version()
             try:
                 if self._runner is not None:
                     completed = self._runner(command)
@@ -206,6 +216,7 @@ class ManifestCommandAdapter(ABC):
                     ),
                 }
                 detail["run_log"] = run_log.save(path, exc.stdout, exc.stderr)
+                detail["code_version"] = {"start": started_on, "end": self._code_version()}
                 manifest.record_operation(request.operation, status, detail=detail)
                 manifest.transition(
                     RunState.FAILED,
@@ -222,7 +233,8 @@ class ManifestCommandAdapter(ABC):
                 manifest.record_operation(
                     request.operation,
                     status,
-                    detail={"error": run_log.redact(str(exc))},
+                    detail={"error": run_log.redact(str(exc)),
+                            "code_version": {"start": started_on, "end": self._code_version()}},
                 )
                 manifest.transition(RunState.FAILED, error=run_log.redact(f"{type(exc).__name__}: {exc}"))
                 return OperationResult(
@@ -250,6 +262,7 @@ class ManifestCommandAdapter(ABC):
                 "exit_code": completed.returncode,
                 "source_payload": run_log.redact_all(payload),
                 "stderr_tail": run_log.clip(completed.stderr, 2000),
+                "code_version": {"start": started_on, "end": self._code_version()},
             }
             if target is RunState.FAILED and completed.returncode != 0 and not payload:
                 detail["stdout_tail"] = run_log.clip(completed.stdout, 2000)

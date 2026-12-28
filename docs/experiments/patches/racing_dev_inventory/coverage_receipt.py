@@ -38,7 +38,7 @@ def _code():
              local.parent / 'racing_calibration' / 'calibration_dev.py',
              Path(dimensions.__file__), base / 'shared_wong_choi' / 'resources' / 'learning_field_catalogue.json']
     for name in ('research_worklist', 'research_screen', 'research_counts', 'learning_chain',
-                 'learning_split', 'learning_specificity', 'lord', 'dev_paired', 'colab_job',
+                 'learning_split', 'learning_specificity', 'lord', 'dev_paired', 'day_bootstrap',
                  'research_loop', 'dev_judge', 'hypothesis_factory'):
         paths.append(base / 'shared_wong_choi' / (name + '.py'))
     paths.append(base / 'shared_wong_choi' / 'resources' / 'knowledge_sources.json')

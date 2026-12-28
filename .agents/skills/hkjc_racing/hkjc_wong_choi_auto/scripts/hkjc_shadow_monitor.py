@@ -41,6 +41,8 @@ PROFILE_MINIMUMS = {
     "incident_reliability": 120,
     "distance_suitability_v2": 300,
 }
+# Kelvin 決定停收：唔再加新場次，舊紀錄照留（D24，2026-12-29）。
+STOPPED_PROFILES = frozenset({"incident_reliability"})
 METRICS = (
     "gold",
     "good",
@@ -178,7 +180,7 @@ def settle_meeting(meeting_dir: Path) -> list[dict[str, Any]]:
             continue
         baseline_metrics = _metrics(mainline, actual_pos)
         for profile, verdict in (logic.get("python_auto_shadow_verdicts") or {}).items():
-            if profile not in PROFILE_MINIMUMS:
+            if profile not in PROFILE_MINIMUMS or profile in STOPPED_PROFILES:
                 continue
             candidate = _ranking(verdict or {})
             if not candidate:
@@ -301,7 +303,8 @@ def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
             "races": len(profile_rows),
             "active_races": len(active_rows),
             "minimum_active_races": minimum,
-            "status": "ready_for_locked_review" if len(active_rows) >= minimum else "collecting",
+            "status": ("stopped" if profile in STOPPED_PROFILES
+                       else "ready_for_locked_review" if len(active_rows) >= minimum else "collecting"),
             "metrics": metrics,
             "promotion_blocked": True,
             "promotion_rule": "Stage-4 v2 review plus paired race bootstrap; never auto-promote",

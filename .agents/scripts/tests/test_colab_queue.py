@@ -2458,3 +2458,20 @@ def test_queue_error_redacts_cookie_and_proxy(tmp_path):
     secret = 'synthetic_password_123'
     cq.atomic(path, {'error': 'Cookie: session=' + secret + '\nproxy=http://user:' + secret + '@host:80'})
     assert secret not in path.read_text()
+
+
+TENNIS_PHASE2 = ('z_switch_diff z_switch_surface_streak z_switch_n30_surface z_fatigue_days_gap z_fatigue_m30 z_fatigue_svg30 '
+                 'z_fatigue_deciding30 z_extra_df_rate z_extra_hold_rate z_extra_break_rate z_extra_bp_conv z_extra_deciding '
+                 'z_extra_comeback z_extra_rank_pts').split()
+
+
+def test_tennis_phase2_columns_registered_exactly(env, tmp_path):
+    """D25（Kelvin 2026-12-29）：只加呢 14 欄，唔係開放成個組。"""
+    source = _domain_csv(tmp_path, 'tennis', header=','.join(TENNIS_PHASE2), cell=','.join('1' * 14))
+    assert _add(env, source, 'tennis')['domain'] == 'tennis'
+
+
+@pytest.mark.parametrize('header', ['z_switch_other', 'z_fatigue_minutes', 'z_extra_rank', 'z_extra_odds', 'z_extra_market', 'z_switch_diff_sp', 'z_extra_note'])
+def test_tennis_phase2_rejects_unlisted_columns(env, tmp_path, header):
+    with pytest.raises(ValueError):
+        _add(env, _domain_csv(tmp_path, 'tennis', header=header, cell='1'), 'tennis')
