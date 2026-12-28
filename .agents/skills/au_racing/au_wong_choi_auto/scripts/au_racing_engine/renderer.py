@@ -288,9 +288,11 @@ def _pace_figure_coverage(horses: dict) -> dict:
 
 
 def _display_tags(auto: dict) -> dict:
-    """Merge the live Lpos signal into the existing AU tag metadata."""
+    """Merge the live Lpos signal and opt-in candidate trial chips into the existing AU tag metadata."""
     original = auto.get("tags")
-    if not auto.get("lpos_sentinel_excluded") and (auto.get("lpos_avg4") is None or not auto.get("lpos_adj")):
+    cand_details = auto.get("prep_candidate_details")
+    has_cand = isinstance(cand_details, dict) and bool(cand_details)
+    if not auto.get("lpos_sentinel_excluded") and (auto.get("lpos_avg4") is None or not auto.get("lpos_adj")) and not has_cand:
         return original if isinstance(original, dict) else {}
     tags = {k: list(v) for k, v in original.items() if isinstance(v, list)} if isinstance(original, dict) else {}
     if auto.get("lpos_sentinel_excluded"):
@@ -309,6 +311,25 @@ def _display_tags(auto: dict) -> dict:
             })
     except (KeyError, TypeError, ValueError):
         pass
+    if has_cand:
+        for group in ("preparation", "track"):
+            for chip in cand_details.get(group) or []:
+                if not isinstance(chip, dict):
+                    continue
+                try:
+                    impact = float(chip["impact"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if not impact or not math.isfinite(impact):
+                    continue
+                tone = chip.get("tone") if chip.get("tone") in ("good", "bad", "note") else ("good" if impact > 0 else "bad")
+                tags.setdefault(tone, []).insert(0, {
+                    "key": str(chip.get("key") or ""),
+                    "label": f"{chip.get('label', '')}（{impact:+.4f} 分）",
+                    "why": str(chip.get("why") or ""),
+                    "scored": True,
+                    "impact": impact,
+                })
     return tags
 
 
@@ -337,6 +358,7 @@ def render_race_markdown(logic_data: dict, meeting_dir: Path | None = None) -> s
         if isinstance((h.get("python_auto") or {}).get("tags"), dict)
         and "_error" not in (h.get("python_auto") or {}).get("tags")
         or (h.get("python_auto") or {}).get("lpos_sentinel_excluded")
+        or bool((h.get("python_auto") or {}).get("prep_candidate_details"))
         or ((h.get("python_auto") or {}).get("lpos_avg4") is not None
             and (h.get("python_auto") or {}).get("lpos_adj"))}}
     encoded_tags = base64.b64encode(json.dumps(tag_metadata, sort_keys=True,
@@ -1953,7 +1975,7 @@ def _tag_lines(auto: dict) -> list[str]:
         return []
     def text(t):
         label = t["label"] + ("" if t.get("scored") else "（未入分）")
-        if label.startswith("末段扣位 Lpos"):
+        if label.startswith("末段扣位 Lpos") or str(t.get("why") or "").startswith("試上線・撤回監察中"):
             return f'<span title="{html.escape(t["why"], quote=True)}">{html.escape(label)}</span>'
         return label
     out = []

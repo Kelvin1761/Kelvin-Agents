@@ -712,6 +712,7 @@ class RacingEngine(NarrativeMixin):
         return ""
 
     def analyze_horse(self):
+        self.prep_candidate_details = {}
         feature_scores, feature_notes = self._score_features()
 
         for key in FEATURE_KEYS:
@@ -975,6 +976,7 @@ class RacingEngine(NarrativeMixin):
             "risk_flags": sorted(set(self.risk_flags)),
             "score_provenance": self.provenance,
             "feature_evidence_state": self.evidence_state,
+            **({"prep_candidate_details": self.prep_candidate_details} if getattr(self, "prep_candidate_details", None) else {}),
         }
 
     def _proven_class_feature(self) -> tuple[float, dict]:
@@ -1810,11 +1812,22 @@ class RacingEngine(NarrativeMixin):
 
     def _preparation_score(self):
         """試閘備戰分 = 60 + 試閘密度兩項（由 `jockey_trainer.fit_parts` 出，喺人馬配搭分度分開）。"""
-        selected = self.preparation_parts
+        selected = list(self.preparation_parts)
         score = 60.0 + sum(a["delta"] for a in selected)
+        note = "；".join(a.get("evidence") or a["factor"] for a in selected)
+        from . import prep_candidates as _pc
+        cand_delta, cand_chips, cand_notes = _pc.preparation_adjustments(self.data, score)
+        if cand_chips:
+            score = clip_score(score + cand_delta)
+            cand_box = getattr(self, "prep_candidate_details", None)
+            if cand_box is None:
+                cand_box = {}
+                self.prep_candidate_details = cand_box
+            cand_box["preparation"] = cand_chips
+            selected.extend({"factor": c["factor"], "delta": c["delta_leaf"], "evidence": c["evidence"]} for c in cand_chips)
+            note = "；".join(part for part in (note, *cand_notes) if part)
         if selected:
             self.preparation_detail = {"base": 60.0, "adjustments": selected, "final": clip_score(score)}
-        note = "；".join(a.get("evidence") or a["factor"] for a in selected)
         return score, note or "未有額外試閘備戰證據", "trial_preparation"
 
     def _formguide_trial_counts(self):
@@ -2827,6 +2840,25 @@ class RacingEngine(NarrativeMixin):
         rec_bits = [f"{label} {r['starts']}:{r['wins']}-{r['seconds']}-{r['thirds']}"
                     for label, r in recs.items() if r["starts"] and r["complete"]]
         tdetail["notes"] = ([f"往績 {' / '.join(rec_bits)}"] if rec_bits else []) + notes
+        from . import prep_candidates as _pc
+        if _pc.synth_live():
+            entries = self._official_entries()
+            last_surface = (
+                _surface_kind(normalise_synthetic_going(entries[0].get("venue"), entries[0].get("going")))
+                if entries else ""
+            )
+            s_delta, s_chip, s_note = _pc.synth_adjustment(self.data, _surface_kind(self._today_going()), last_surface, score)
+            if s_chip is not None:
+                cand_box = getattr(self, "prep_candidate_details", None)
+                if cand_box is None:
+                    cand_box = {}
+                    self.prep_candidate_details = cand_box
+                cand_box["track"] = [s_chip]
+            if s_delta:
+                score = clip_score(score + s_delta)
+                tdetail["final"] = round(score, 2)
+                notes.append(s_note)
+                tdetail["notes"].append(s_note)
         self.track_detail = tdetail
         prefix = "；".join(rec_bits) + "；" if rec_bits else ""
         body = f"{prefix}{'；'.join(notes) if notes else '場地資料未見鮮明優劣'}"

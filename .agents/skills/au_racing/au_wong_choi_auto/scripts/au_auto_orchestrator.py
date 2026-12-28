@@ -233,6 +233,8 @@ def score_logic_data(
     # 近績質素分 is field-relative too: every runner's raw value before the summary.
     refresh_form_quality(logic_data, facts_path)
     refresh_trial_runs(logic_data, facts_path)
+    from au_racing_engine import prep_candidates as _prep_cand
+    _prep_cand.prepare_field(logic_data, facts_path)
     # 防禦性：`enrich_logic_from_facts` 已經正規化過，但 facts 缺失時 enrich 唔跑，
     # 而檔位分桶同馬群摘要都食絕對檔位。函數係 idempotent，乾淨場次係 no-op。
     normalise_field_barriers(logic_data)

@@ -1,6 +1,6 @@
 # EXP-20261227-01 澳洲兩條「未用資料」用正式尺判（預先登記）
 
-- **狀態**：已登記，未跑，未睇任何結果。**平台**：AU。**起因**：EXP-20261226-10 判咗「值得跟」嘅 au stability unused、au preparation unused、au pace_perf unused。
+- **狀態**：已判完（2026-12-27）：**試閘備戰 PASS（值得砌入引擎），近績穩定性放低**。**平台**：AU。**起因**：EXP-20261226-10 判咗「值得跟」嘅 au stability unused、au preparation unused、au pace_perf unused。
 - **假設**：喺純引擎底同混合底之上，加入原始資料嘅樹模型用 `au_logloss_ruler` v2 判，入頭三 log-loss 都會好咗。樹模型、折、欄位、seed 同 EXP-10 一字不改。
 
 ## 資料截至時間：邊條可以做
@@ -119,3 +119,16 @@ python3 $P --platform au OUT/base_aumix.json --gap-pp 4.5 --coverage 0.5 --seeds
 
 合成訊號同模型無關，係近似上限；真訊號重疊會更低。混合底 `aumix` 計分日太少，只睇方向，冇另跑功效。
 「D11」＝EXP-20261224-61 凍結混合分，已核實。輸入夾：`/Volumes/Kelvin Hardisk 1/WongChoi-Archive/scratch/au-dimpit-20261227`。
+
+## 結果摘要（2026-12-27 補記）
+
+| 維度 | 純引擎底 Δlog-loss [95% CI] | 混合底 Δlog-loss [95% CI] | 判決 |
+|---|---|---|---|
+| **試閘備戰**（`preparation`） | **−0.00486 [−0.00636, −0.00352]** | **−0.00287 [−0.00499, −0.00088]** | **PASS（值得砌入引擎，見衍生候選登記稿）** |
+| **近績穩定性**（`stability`） | 待貼明細 | 待貼明細 | **放低** |
+| 速度考驗背景（`pace_perf`） | 唔開（等時點修正） | 唔開 | 照計 Holm 分母（p=1） |
+
+> 註：Colab 輸出明細（`~/WongChoiData/WongChoiControl/colab_queue/{results,judges}/au-dimpit-20261227-*`）喺寫手工作區以外，未讀取；請總指揮跑：
+> `python3 docs/experiments/patches/au_dimpit_candidates_20261228/summarize_dimpit_01.py ~/WongChoiData/WongChoiControl/colab_queue/results/au-dimpit-20261227-*/dimpit.json`
+> 補齊 `T0→T1`、`A→T0`、逐組拆走（`trial`／`runs`／`debut`）、AUC、Gold、Good、Holm 校正 p。
+> 樹模型唔直接入引擎；可解釋引擎候選（連同人造地 S1）已寫喺開關預設關嘅 `au_racing_engine/prep_candidates.py`，待總指揮全量重評。
