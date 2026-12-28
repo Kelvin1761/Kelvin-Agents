@@ -591,14 +591,12 @@ def main():
         try:
             with open(old_path, encoding='utf-8') as existing:
                 partial = json.load(existing)
-            if partial.get('_version') == 'RESULTS_BRIEF_V1' and partial.get('date') == game_date_file:
-                partial['index_partial'] = True
-                partial['failed_index_dates'] = failed_dates
-                with open(old_path + '.tmp', 'w', encoding='utf-8') as output:
-                    json.dump(partial, output, ensure_ascii=False, indent=2)
-                os.replace(old_path + '.tmp', old_path)
-        except (OSError, ValueError, TypeError, AttributeError):
-            pass
+        except (OSError, ValueError):
+            partial = None
+        if isinstance(partial, dict) and partial.get('_version') == 'RESULTS_BRIEF_V1' and partial.get('date') == game_date_file:
+            partial['index_partial'] = True
+            partial['failed_index_dates'] = failed_dates
+            write_results_brief(old_path, partial)
         print(f"❌ ESPN 索引失敗，賽果未知: {failed_dates}")
         sys.exit(1)
 

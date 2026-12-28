@@ -301,12 +301,14 @@ def test_live_max20_milestones_once(tmp_path, monkeypatch, conn):
         yield conn
     monkeypatch.setattr(db, "get_connection", fake_conn)
     cmp = {"live": {"settled": 600}, "roi_diff": .02, "ci_low": -.01, "ci_high": .05,
-           "ece_shadow": .1, "ece_live": .2, "verdict": "保留"}
+           "ece_shadow": .1, "ece_live": .2, "verdict": "保留", "verdict_note": "未分到，維持現狀"}
     monkeypatch.setattr(S, "live_max20_comparison", lambda c: cmp)
     sent = []
     monkeypatch.setattr(T, "notify", lambda msg, audience: sent.append((msg, audience)) or True)
     assert T.shadow_forward_milestones(tmp_path)["pre_max20"] == "保留"
     assert T.shadow_forward_milestones(tmp_path)["pre_max20"] is None
+    assert any("未分到" in msg for msg, _ in sent)
+    cmp.pop("verdict_note")
     cmp["live"]["settled"] = 2500
     cmp["verdict"] = "建議撤回"
     assert T.shadow_forward_milestones(tmp_path)["pre_max20"] == cmp["verdict"]
@@ -364,6 +366,29 @@ def test_live_max20_final_point_verdict_and_ci(monkeypatch, conn, live_profit, e
     cmp = S.live_max20_comparison(conn)
     assert cmp["verdict"] == expected
     assert cmp["confirmed_worse"] is confirmed
+
+
+@pytest.mark.parametrize("days,wins,n,expected", [
+    (10, 4, 599, None), (10, 4, 600, "保留"), (9, 0, 600, "保留"),
+    (10, 0, 600, "建議撤回"), (10, 10, 600, "保留"), (10, 4, 2500, "保留"),
+])
+def test_max20_requires_day_ci(monkeypatch, conn, days, wins, n, expected):
+    dates = [f"2026-12-{i:02d}" for i in range(17, 17 + days)]
+    def row(i, profit):
+        return {"match_date": dates[i % days], "result_status": "WON" if profit > 0 else "LOST",
+                "unit_profit": profit}
+    inp = {"paired_days": dates, "live": [row(i, 1 if i % days < wins else -1) for i in range(n)],
+           "shadow": [row(i, 0) for i in range(days)]}
+    monkeypatch.setattr(S, "gate_inputs", lambda *a: inp)
+    F.ensure_schema(conn)
+    for day in dates:
+        conn.execute("INSERT INTO featured_run_log VALUES (?,?,?,?)", (day, "21:00", day, day))
+        conn.execute("INSERT INTO featured_rule_runs VALUES (?,?)", (day, F.MAX20_RULE))
+    cmp = S.live_max20_comparison(conn)
+    assert cmp["verdict"] == expected
+    if n >= 600 and wins < days / 2 and expected == "保留":
+        assert cmp["roi_diff"] < 0 and (cmp["ci_high"] is None or cmp["ci_high"] >= 0)
+        assert "未分到" in cmp["verdict_note"]
 
 
 def test_new_rule_and_rollback_use_same_frozen_pool(conn, monkeypatch):

@@ -591,6 +591,30 @@ def test_special_gate_frozen_verdict_has_no_shadow_validation_note(tmp_path, mon
         assert (arm['verdict_note'] or "") == note
 
 
+def test_max20_dashboard_uses_frozen_note_and_final_comparison(tmp_path, monkeypatch):
+    from services.tennis_tracking import _shadow_arms
+    from tennis_wc.select import featured as F, featured_shadow as S
+    from tennis_wc.publish import telegram as T
+    monkeypatch.setattr(S, 'ARMS', {'pre_max20': S.ARMS['pre_max20']})
+    monkeypatch.setattr(S, 'picks_with_results', lambda *a, **kw: [])
+    monkeypatch.setattr(S, 'paired_days', lambda *a: [])
+    monkeypatch.setattr(S, '_max20_runs', lambda *a: [])
+    cmp = {'live': {'settled': 2500}, 'shadow': {}, 'paired_days': 100, 'days': 99,
+           'verdict_note': '未分到，維持現狀'}
+    state = {F.max20_state_key(2500): {'settled': 2500, 'verdict': '保留', 'comparison': cmp}}
+    monkeypatch.setattr(T, 'load_forward_state', lambda path: state)
+    def unexpected(*args):
+        raise AssertionError('recomputed frozen comparison')
+    monkeypatch.setattr(S, 'live_max20_comparison', unexpected)
+    arm = _shadow_arms(_shadow_db(), tmp_path)[0]
+    assert (arm['verdict'], arm['verdict_note'], arm['verdict_stage']) == ('保留', cmp['verdict_note'], 'final')
+    # Prior frozen verdicts have no note and keep their original wording.
+    del cmp['verdict_note']
+    state[F.max20_state_key(2500)]['verdict'] = '建議撤回'
+    arm = _shadow_arms(_shadow_db(), tmp_path)[0]
+    assert arm['verdict'] == '建議撤回' and not arm['verdict_note']
+
+
 def test_shadow_description_is_independent_of_first_arm_target():
     import subprocess
     template = (Path(__file__).resolve().parents[1] / 'static_template.html').read_text()

@@ -573,7 +573,12 @@ def live_max20_comparison(conn) -> dict:
             out["ci_low"] = draws[int(.025 * len(draws))]
             out["ci_high"] = draws[int(.975 * len(draws)) - 1]
     if lp["settled"] >= LIVE_MAX20_INTERIM:
-        out["verdict"] = "建議撤回" if out["roi_diff"] < 0 else "保留"
+        upper = out["ci_high"]
+        out["verdict"] = "建議撤回" if upper is not None and upper < 0 else "保留"
+        if upper is None:
+            out["verdict_note"] = "未有可用信賴區間，未分到，維持現狀"
+        elif out["ci_low"] <= 0 <= upper:
+            out["verdict_note"] = "信賴區間包含零，未分到，維持現狀"
     if lp["settled"] >= LIVE_MAX20_FINAL and out["ci_high"] is not None:
         out["confirmed_worse"] = out["ci_high"] < 0
     return out
