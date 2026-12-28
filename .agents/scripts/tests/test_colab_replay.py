@@ -1099,3 +1099,39 @@ def test_pin_clean_head_rejects_dirty_code(monkeypatch):
     answers['status'] = b' M code.py\n'
     with pytest.raises(ValueError, match='未 commit'):
         colab_replay._pin_clean_head()
+
+
+def test_active_trainer_pointer_fails_closed_and_revalidates(tmp_path):
+    resolve = colab_replay._resolve_active_trainer_residual
+    ptr = tmp_path / 'AU_Trainer_Residual.active.json'
+    live = tmp_path / 'AU_Trainer_Residual.json'
+    assert resolve(tmp_path) is None
+    live.write_bytes(b'legacy')
+    assert resolve(tmp_path) == live
+    version = tmp_path / 'version.json'
+    version.write_bytes(b'active')
+    meta = {'file': version.name, 'sha256': hashlib.sha256(version.read_bytes()).hexdigest()}
+    ptr.write_text(json.dumps(meta))
+    assert resolve(tmp_path) == version
+    for bad in ('[', '[]', '{}', json.dumps(dict(meta, file='absent')), json.dumps(dict(meta, sha256='bad'))):
+        ptr.write_text(bad)
+        with pytest.raises(ValueError, match=ptr.name):
+            resolve(tmp_path)
+    ptr.write_text(json.dumps(meta))
+    assert resolve(tmp_path) == version
+    version.write_bytes(b'changed')
+    with pytest.raises(ValueError, match='sha256'):
+        resolve(tmp_path)
+    ptr.unlink()
+    ptr.symlink_to(tmp_path / 'absent')
+    with pytest.raises(ValueError, match=ptr.name):
+        resolve(tmp_path)
+    # pack must abort before discarding an existing dev corpus on retry.
+    out = tmp_path / "output"
+    corpus = out / "corpus"
+    corpus.mkdir(parents=True)
+    saved = corpus / "previous"
+    saved.write_bytes(b"known good")
+    with pytest.raises(ValueError, match=ptr.name):
+        colab_replay.pack_au(out, data_root=tmp_path)
+    assert saved.read_bytes() == b"known good"

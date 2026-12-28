@@ -961,7 +961,8 @@ def settle(
     for key in identity_conflicts:
         wanted[key] = {**wanted[key], 'team': None}
     games = brief.get("games") or []
-    if brief.get("index_partial") is True:
+    from nba_results_brief import partial_index_marker
+    if brief.get("index_partial") is True or partial_index_marker(results_path).exists():
         games = []  # An incomplete scoreboard cannot authorize new settlements.
     sha = hashlib.sha256(raw).hexdigest()
     out = []

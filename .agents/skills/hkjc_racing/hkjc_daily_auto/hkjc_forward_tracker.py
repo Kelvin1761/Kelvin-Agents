@@ -32,6 +32,7 @@ import time
 import hashlib
 import re
 import sys
+from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable
@@ -89,7 +90,7 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
                 since="2026-12-13", action="夠 40 匹次後人手評估（逐維度 vs 中性名次對實際名次）；唔自動改模型",
                 decided="2026-12-27 Kelvin 批准退返中性（D20，EXP-20261227-06）：52 匹，照正式流程重計名次平均差多 0.81 位 [+0.13, +1.75]；正式分停用，紙上續記"),
     ForwardTest("foreign_hk_standard", "外隊馬香港標準計法（紙上）vs 舊換算 vs 全中性", "EXP-20261214-04", "foreign_hk_standard", 60,
-                since="2026-12-15", action="Spearman 低過舊版超過 0.05，或 Gold／Good 低過舊版 → 建議撤回（等 Kelvin 決定）；否則保留紙上記錄（12-27 D20 起正式分用中性；判決字眼「保留試上線」即係保留紙上）"),
+                since="2026-12-15", action="新減舊 Spearman 跌逾 0.05 或 Gold／Good 跌，兼且該項賽日聚類 95% CI 上界 < 0 先建議撤回（等 Kelvin 決定）；否則保留紙上記錄（12-27 D20 起正式分用中性；判決字眼「保留試上線」即係保留紙上）"),
     # 同程全場 300 場；分級賽約 6%、泥地約 10%，各用 1000 場累積足夠目標場次。
     ForwardTest("samedist_figure_shadow", "同程表現數字（shadow）", "EXP-20261124-05", "harness_ab", 300,
                 since="2026-11-26", arm="docs/experiments/patches/hkjc_arm_samedist_figure_shadow.py",
@@ -570,11 +571,14 @@ def _foreign_standard_count(root: Path, since: str) -> int:
 def _foreign_standard_evaluate(root: Path, since: str):
     """Compare paired complete races; undefined correlations never become a keep verdict."""
     shared = Path(__file__).resolve().parents[2] / 'shared_racing'
-    if str(shared) not in sys.path:
-        sys.path.insert(0, str(shared))
+    for folder in (shared, shared / 'scripts'):
+        if str(folder) not in sys.path:
+            sys.path.insert(0, str(folder))
     from eval_metrics import race_metrics
+    from market_ruler import bootstrap_mean
     arms = ('new', 'old', 'neutral')
     scores = {a: {'gold': [], 'good': [], 'rho': []} for a in arms}
+    race_days = []
     count = 0
     errors = []
     def ranks(values):
@@ -618,6 +622,7 @@ def _foreign_standard_evaluate(root: Path, since: str):
                 ordered = sorted(eligible, key=tie_key)
                 corr = rho([field[n][arm] for n in ordered], [-positions[n] for n in ordered])
                 scores[arm]['rho'].append(corr)
+            race_days.append(meeting[:10])
         except (KeyError, TypeError, ValueError, OverflowError) as exc:
             errors.append(f'{meeting} R{race}: {exc}')
     if errors:
@@ -629,9 +634,20 @@ def _foreign_standard_evaluate(root: Path, since: str):
     metrics = {a: {'gold': sum(scores[a]['gold']) / len(scores[a]['gold']),
                    'good': sum(scores[a]['good']) / len(scores[a]['good']),
                    'spearman': sum(scores[a]['rho'][i] for i in valid) / len(valid)} for a in arms}
-    new, old = metrics['new'], metrics['old']
-    rollback = new['spearman'] < old['spearman'] - 0.05 or new['gold'] < old['gold'] or new['good'] < old['good']
-    return {'count': count, 'metrics': metrics, 'rho_races': len(valid),
+    delta_ci = {}
+    rollback = False
+    for name, field, indices in (('spearman', 'rho', valid), ('gold', 'gold', range(len(race_days))),
+                                 ('good', 'good', range(len(race_days)))):
+        by_day = defaultdict(list)
+        for i in indices:
+            by_day[race_days[i]].append(scores['new'][field][i] - scores['old'][field][i])
+        ci = bootstrap_mean(by_day, seed=0)[1] if len(by_day) >= 2 else None
+        delta_ci[name] = ci
+        margin = 0.05 if name == 'spearman' else 0
+        if ci is not None and ci[1] < 0 and metrics['new'][name] < metrics['old'][name] - margin:
+            rollback = True
+    return {'count': count, 'metrics': metrics, 'rho_races': len(valid), 'races': len(race_days),
+            'days': len(set(race_days)), 'delta_ci': delta_ci,
             'verdict': '建議撤回（等 Kelvin 決定）' if rollback else '保留試上線'}
 
 
@@ -1562,7 +1578,11 @@ def _judge_foreign(test, judged, root, stamp):
     result = _foreign_standard_evaluate(root, test.since)
     if result.get('error'):
         return f"{test.label}（{test.experiment}）{result['count']} 匹次：未能判決：{result['error']}"
-    line = f"{test.label}（{test.experiment}）{result['count']} 匹次：{result['metrics']} → {result['verdict']}"
+    intervals = "、".join(
+        f"{name} [{ci[0]:+.4f}, {ci[1]:+.4f}]" if ci is not None else f"{name} 賽日不足"
+        for name, ci in result['delta_ci'].items())
+    line = (f"{test.label}（{test.experiment}）{result['count']} 匹次，{result['races']} 場／{result['days']} 個賽日；"
+            f"三臂指標：{result['metrics']}；新減舊 95% CI：{intervals} → {result['verdict']}。歷史未做 dev 成效驗證；D20 起只作紙上對照。")
     judged[test.key] = {**result, 'line': line, 'decided_at': stamp(), 'first_enough_notify': True}
     return line
 

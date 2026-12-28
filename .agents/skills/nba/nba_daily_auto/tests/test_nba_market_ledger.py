@@ -647,6 +647,11 @@ def test_partial_index_does_not_settle_old_cross_day_game(root, tmp_path, monkey
     data['games'].append(previous['games'][0])
     brief.write_text(json.dumps(data))
     assert ledger.settle(DAY, brief, root=root)['appended'] == 0
+    # The failed archive can leave the old final bytes as the primary file.
+    from nba_results_brief import partial_index_marker
+    partial_index_marker(brief).touch()
+    brief.write_text(json.dumps(previous))
+    assert ledger.settle(DAY, brief, root=root)['appended'] == 0
     assert not [row for row in ledger.read_rows(root, DAY) if row['row_type'] == 'settlement']
 
 

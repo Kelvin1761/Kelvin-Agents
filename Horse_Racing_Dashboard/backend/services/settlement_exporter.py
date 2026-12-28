@@ -20,7 +20,7 @@ from .multisport_exporter import export_nba_snapshot, nba_no_firewall
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / ".agents" / "skills" / "nba"))
 from nba_game_void import combo_outcome, game_void_reason
-from nba_results_brief import EVIDENCE_ARCHIVE_FROM, results_brief_bytes_by_sha
+from nba_results_brief import EVIDENCE_ARCHIVE_FROM, partial_index_marker, results_brief_bytes_by_sha
 from nba_daily_auto import nba_market_ledger
 from nba_reflector.scripts.verify_props_hits import participation, get_leg_player_actual
 
@@ -348,6 +348,8 @@ def export_nba_settlements(analysis_dir: Path) -> Dict[str, Any]:
     current_error = None
     try:
         current_results = json.loads(current_path.read_bytes()) if current_path else {}
+        if current_path and partial_index_marker(current_path).exists():
+            current_results = {"index_partial": True}
     except OSError as exc:
         current_error = exc
         current_results = {}

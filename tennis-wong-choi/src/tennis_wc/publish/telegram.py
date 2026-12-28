@@ -384,6 +384,8 @@ def shadow_forward_milestones(log_dir: Path) -> dict[str, str | None]:
                         verdict = cmp["verdict"]
                         confirmation = ("；確認變差" if cmp.get("confirmed_worse") else
                                         "；未確認變差" if cmp.get("confirmed_worse") is False else "")
+                        if cmp.get("verdict_note"):
+                            confirmation += "；" + cmp["verdict_note"]
                         message = (f"🎾 網球 max20 試上線 {milestone} 注：{verdict}；"
                                    f"同日配對 ROI 差（現役−pre_max20）{cmp['roi_diff']}，95% CI [{cmp['ci_low']}, {cmp['ci_high']}]；"
                                    f"EXP-20261216-09{confirmation}，等 Kelvin 決定。")
@@ -677,12 +679,18 @@ def publish_forward_board(log_dir: Path) -> int:
                            **perf_fields(gp, lambda _p: featured.gate_display_verdict(gate_cmp, state))))
         for arm in featured_shadow.ARMS.values():
             if arm.name == "pre_max20":
-                cmp = featured_shadow.live_max20_comparison(conn)
-                key = featured.max20_state_key(featured_shadow.LIVE_MAX20_FINAL)
-                rows.append(fb.row("shadow_pre_max20", arm.label, arm.experiment,
-                                   count=cmp["live"]["settled"], minimum=featured_shadow.LIVE_MAX20_FINAL,
-                                   unit="注", status=status(cmp["live"]["settled"], featured_shadow.LIVE_MAX20_FINAL, key),
-                                   verdict=state.get(key, {}).get("verdict")))
+                first, last = featured_shadow.LIVE_MAX20_INTERIM, featured_shadow.LIVE_MAX20_FINAL
+                interim = state.get(featured.max20_state_key(first))
+                final = state.get(featured.max20_state_key(last))
+                frozen = final or interim or {}
+                target = last if frozen else first
+                count = final["settled"] if final else featured_shadow.live_max20_comparison(conn)["live"]["settled"]
+                note = (frozen.get("comparison") or {}).get("verdict_note", "")
+                if interim and not final:
+                    note = f"{first} 注中期判決。{note}"
+                rows.append(fb.row("shadow_pre_max20", arm.label, arm.experiment, count=count, minimum=target,
+                                   unit="注", status=status(count, target, featured.max20_state_key(target)),
+                                   verdict=frozen.get("verdict"), note=note))
                 continue
             if arm.name == "no_data_gate":
                 continue  # 判決已併入 featured_gated（同日整個 arm 比較）

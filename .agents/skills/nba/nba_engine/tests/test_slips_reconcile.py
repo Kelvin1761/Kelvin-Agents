@@ -316,6 +316,10 @@ def test_observation_must_share_folder_with_archived_bytes(tmp_path, monkeypatch
     assert not errors
     assert evidence['previous_results'][sha] == old
     assert sha not in evidence['previous_observed_at']
+    from nba_results_brief import partial_index_marker
+    partial_index_marker(second / 'Results_Brief_2026-12-14.json').touch()
+    evidence, errors = reconcile._raw_evidence('2026-12-15')
+    assert errors == ['invalid or partial results brief'] and evidence['results_bytes'] is None
 
 
 def test_raw_evidence_reads_availability_like_tracking(tmp_path, monkeypatch):

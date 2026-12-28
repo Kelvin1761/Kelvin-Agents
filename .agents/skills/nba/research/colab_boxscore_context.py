@@ -1276,15 +1276,15 @@ def write_context_outputs(
 
 def default_local_output_dir() -> Path:
     """Resolve ~/WongChoiData/Wong Choi NBA Analysis/research/boxscore_context/."""
-    try:
-        repo_root = Path(__file__).resolve().parents[4]
-        if (repo_root / "wongchoi_paths.py").is_file():
-            if str(repo_root) not in sys.path:
-                sys.path.insert(0, str(repo_root))
+    for root in Path(__file__).resolve().parents:
+        module = root / "wongchoi_paths.py"
+        if module.is_file():
+            if str(root) not in sys.path:
+                sys.path.insert(0, str(root))
             import wongchoi_paths
             return Path(wongchoi_paths.NBA_ANALYSIS) / "research" / "boxscore_context"
-    except Exception:  # noqa: BLE001
-        pass
+        if (root / ".agents" / "skills" / "nba" / "research").is_dir():
+            raise FileNotFoundError(f"Missing repository path configuration: {module}")
     return Path.home() / "WongChoiData" / "Wong Choi NBA Analysis" / "research" / "boxscore_context"
 
 
