@@ -1,109 +1,109 @@
 {
   "platform": "hkjc",
-  "engine_fingerprint": "fafc63aca968",
+  "engine_fingerprint": "00f84445324f",
   "calibrated_from": {
     "races": 150,
-    "horses": 1878,
+    "horses": 1882,
     "files": 150,
-    "first_meeting": "2026-11-01_HappyValley",
-    "last_meeting": "2026-12-23_HappyValley"
+    "first_meeting": "2026-11-08_ShaTin",
+    "last_meeting": "2026-12-29_HappyValley"
   },
   "fields": {
     "class_score": {
-      "horses": 1878,
-      "neutral_rate": 0.1826,
-      "mean_within_race_spread": 4.1616,
+      "horses": 1882,
+      "neutral_rate": 0.1849,
+      "mean_within_race_spread": 4.2511,
       "min": 54.0,
       "max": 73.51
     },
     "confidence_score": {
-      "horses": 1878,
+      "horses": 1882,
       "neutral_rate": 0.0,
-      "mean_within_race_spread": 2.6245,
+      "mean_within_race_spread": 2.607,
       "min": 63.23,
       "max": 83.0
     },
     "consistency_score": {
-      "horses": 1878,
-      "neutral_rate": 0.0106,
-      "mean_within_race_spread": 9.1782,
+      "horses": 1882,
+      "neutral_rate": 0.009,
+      "mean_within_race_spread": 9.2766,
       "min": 34.0,
       "max": 78.6
     },
     "distance_score": {
-      "horses": 1878,
+      "horses": 1882,
       "neutral_rate": 0.0,
-      "mean_within_race_spread": 7.3355,
+      "mean_within_race_spread": 7.2909,
       "min": 54.0,
       "max": 72.0
     },
     "draw_score": {
-      "horses": 1878,
+      "horses": 1882,
       "neutral_rate": 0.0,
-      "mean_within_race_spread": 10.5131,
-      "min": 46.95,
-      "max": 80.5
+      "mean_within_race_spread": 10.4534,
+      "min": 47.04,
+      "max": 80.61
     },
     "form_score": {
-      "horses": 1878,
-      "neutral_rate": 0.0612,
-      "mean_within_race_spread": 12.0478,
+      "horses": 1882,
+      "neutral_rate": 0.0632,
+      "mean_within_race_spread": 12.0995,
       "min": 40.0,
       "max": 100.0
     },
     "formline_strength_score": {
-      "horses": 1878,
-      "neutral_rate": 0.2439,
-      "mean_within_race_spread": 11.0326,
+      "horses": 1882,
+      "neutral_rate": 0.2481,
+      "mean_within_race_spread": 10.9711,
       "min": 60.0,
       "max": 96.0
     },
     "jockey_score": {
-      "horses": 1878,
-      "neutral_rate": 0.0059,
-      "mean_within_race_spread": 6.332,
-      "min": 47.79,
+      "horses": 1882,
+      "neutral_rate": 0.0048,
+      "mean_within_race_spread": 6.0747,
+      "min": 48.15,
       "max": 87.6
     },
     "race_shape_context_score": {
-      "horses": 1878,
+      "horses": 1882,
       "neutral_rate": 0.0005,
-      "mean_within_race_spread": 8.6185,
-      "min": 45.67,
+      "mean_within_race_spread": 8.5189,
+      "min": 45.46,
       "max": 80.11
     },
     "risk_score": {
-      "horses": 1878,
-      "neutral_rate": 0.0101,
-      "mean_within_race_spread": 3.9691,
+      "horses": 1882,
+      "neutral_rate": 0.009,
+      "mean_within_race_spread": 3.9285,
       "min": 48.0,
       "max": 76.0
     },
     "speed_score": {
-      "horses": 1878,
-      "neutral_rate": 0.0501,
-      "mean_within_race_spread": 8.5598,
-      "min": 31.56,
+      "horses": 1882,
+      "neutral_rate": 0.0574,
+      "mean_within_race_spread": 8.4559,
+      "min": 31.23,
       "max": 89.12
     },
     "track_going_score": {
-      "horses": 1878,
+      "horses": 1882,
       "neutral_rate": 1.0,
       "mean_within_race_spread": 0.0,
       "min": 60.0,
       "max": 60.0
     },
     "trainer_score": {
-      "horses": 1878,
+      "horses": 1882,
       "neutral_rate": 0.0117,
-      "mean_within_race_spread": 2.1313,
+      "mean_within_race_spread": 2.1303,
       "min": 56.17,
       "max": 68.17
     },
     "weight_score": {
-      "horses": 1878,
+      "horses": 1882,
       "neutral_rate": 0.0,
-      "mean_within_race_spread": 4.7844,
+      "mean_within_race_spread": 4.8542,
       "min": 54.0,
       "max": 70.0
     }
