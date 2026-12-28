@@ -444,6 +444,12 @@ def export_tennis_tracking(db_path, log_dir=None):
                     result["elo_v2_trial"] = match_model.ELO_V2_LABEL
             except (ImportError, AttributeError):
                 pass
+            try:   # EXP-20261227-02 A：開關開住而且凍結模型讀得到先標
+                from tennis_wc.model import ml_alone
+                if ml_alone.active():
+                    result["ml_alone_trial"] = {"label": ml_alone.LABEL, "tooltip": ml_alone.TOOLTIP}
+            except (ImportError, AttributeError):
+                pass
             result.update(
                 status="valid" if any(v is not None for v in sources.values()) else "unavailable",
                 records=records,

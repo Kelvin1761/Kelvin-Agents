@@ -30,6 +30,21 @@ replay (`docs/experiments/patches/tennis_rebuild/`).
 - 退回：`model/match.py` 將 `ELO_VERSION` 改返 `"v1"`，標籤同規則會跟住退。
 - 證據同限制（更準，但**未贏到市場**）：[EXP-20261224-38](../docs/experiments/EXP-20261224-38-tennis-elo-shadow-forward.md)。
 
+## 機器學習勝率（試上線・forward 監察）
+
+- Kelvin 已批准試用 EXP-20261227-02 A。Manifest 嘅現行公式對比、12% 收縮、年度凍結同程式一致性都過閘。12-28 核對時正式資料根未有模型檔，A 未啟用，照用現行公式。
+  33,327 場配對嘅每場 log-loss 差（A 減現行公式）係 −0.007806 [−0.009603, −0.006010]；兩邊同做 12% 收縮後係 −0.006853 [−0.008389, −0.005318]；年度凍結係 −0.007733 [−0.009594, −0.005872]。
+- 輸入由 `model/features/ml_inputs.py` 砌，同訓練表（tennis2）同一份 code；模型係凍結純數字樹（`model/ml_alone.py` 純 Python 計），
+  檔放資料根 `models/`，repo 只放 `model/resources/ml_alone_manifest.json`（sha256、樹數、訓練截止日、輸入欄、上線閘結果）。
+- 正式快照冇場地時，A 用已喺定價同開賽之前入庫嘅往年同站場地版本。`pricing.model.ml_alone.surface_source` 記低來自正式場地定往年版本。舊公式照用正式快照。
+- 舊公式（v2 底＋加減分）照計；只有成功使用 A 嘅場次先記 `pricing.model.ml_alone.formula_probability`。冇開波前 v2 評分、級別／巡迴賽唔喺訓練範圍、
+  模型讀唔到或者 sha 對唔上 → 該場用返舊公式，`ml_alone.reason` 寫明原因。manifest 未填或者未證明好過正式勝率 → 全部用舊公式。
+- 撤回監察（上線前寫死，`select/ml_forward.py`）：3,000 場（最少 20 個賽日），A 減舊公式 log-loss 95% CI 下界 >0 就建議撤回，夠數推 Telegram。
+  v2 實力分監察（`elo_forward.py`）照舊比 v2 公式對 v1，唔受 A 影響。
+- 退回：環境變數 `TENNIS_ML_ALONE=0`。
+- 模型用到 2025-12-17，年度凍結實測最長 399 日，2027-01-21 前要重新凍結。387 場程式一致性核對最大 logit 差係 0，歷史賽前入庫時點仍未證實。
+  **未證明贏到莊家**。淡季冇有效 A 精選對照，精選影響靠撤回監察。精選序列照用 `featured-elo2-cap3-max20-v1`，A 定價嘅注可由預測嘅 `ml_alone.used` 識別。
+
 ## Commands
 
 ```bash
@@ -43,7 +58,7 @@ PYTHONPATH=src .venv/bin/python -m pytest -q
 | When | Job | Telegram |
 |---|---|---|
 | 21:00 | price tomorrow, record 精選 (frozen at this price) | none |
-| 23:00 | re-price tomorrow, record new 精選 | **main card** to Kelvin + Heison (always, 0–10 picks, the 21:00 ones included; Kelvin 2026-11-20) |
+| 23:00 | re-price tomorrow, record new 精選 | **main card** to Kelvin + Heison (always, 0 or more picks, no daily cap from 2026-12-29, the 21:00 ones included; Kelvin 2026-11-20) |
 | 09:00 | re-price today | 補充精選, only if new picks |
 | 18:00 | settle yesterday, ROI board, archive, warm tomorrow; Sundays the timing check | ROI board row (if settled picks); weekly check to Kelvin |
 | 10:30, 12:30 | recovery of a failed 09:00 run | failures only |

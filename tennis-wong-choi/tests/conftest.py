@@ -101,3 +101,5 @@ def _pin_elo_version(monkeypatch):
     monkeypatch.setattr(match, "ELO_VERSION", "v1")
     monkeypatch.setattr(match, "ELO_V2_SINCE", None)
     monkeypatch.setattr(featured, "RULE", featured.MAX20_RULE)
+    # 機器學習勝率（EXP-20261227-02）測試預設閂；新行為由測試自己明確開
+    monkeypatch.setenv("TENNIS_ML_ALONE", "0")

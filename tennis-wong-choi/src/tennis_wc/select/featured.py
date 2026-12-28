@@ -50,7 +50,7 @@ FAMILIES = frozenset({
     "player_set_handicap",
     "player_total_games",
 })
-MAX_PER_DAY = 10
+MAX_PER_DAY = 10   # 只限 K253 之前嘅日子同舊規則對照 arm；新規則冇每日上限（daily_cap）
 
 # Forward test (section D of the plan). It starts with the first pick ever written
 # to featured_picks; replays are never written there.
@@ -149,9 +149,9 @@ def _sort_key(c: Candidate) -> tuple:
 
 
 def choose(candidates: list[Candidate], already_featured_matches: set[int],
-           slots_left: int) -> list[Candidate]:
-    """Pure rule: best bet per new match, best matches first, within the cap."""
-    if slots_left <= 0:
+           slots_left: int | None) -> list[Candidate]:
+    """Pure rule: best bet per new match, best matches first, within the cap (None = no cap)."""
+    if slots_left is not None and slots_left <= 0:
         return []
     best: dict[int, Candidate] = {}
     for c in candidates:
@@ -182,7 +182,7 @@ MAX20_RULE = "featured-cap3-max20-v1"
 # 實力分換新版 = 揀注輸入變咗，當新規則由零計，唔同舊序列混（EXP-20261224-38）。
 ELO2_RULE = "featured-elo2-cap3-max20-v1"
 # K253 第 2 點（Kelvin 2026-12-28 批）：唯一揀注規則 = 數據完整度（candidates）＋只做巡迴賽／WTA125／挑戰賽
-# ＋賠率 <3＋差距 ≤20pp（rule_pool）＋一場一注、每日最多 10 注（choose）。門檻數值一個都冇改，只加級別限制。
+# ＋賠率 <3＋差距 ≤20pp（rule_pool）＋一場一注（choose），合資格就全部出：Kelvin 2026-12-28 開始收數之前取消每日 10 注上限（K256）。其餘門檻數值冇改。
 # 新規則名、由零計；實力分退回舊版 = 輸入唔同，另一條序列。舊帳、已封存注唔改。
 K253_SINCE = "2026-12-29"
 K253_RULE = "featured-k253-v1"
@@ -201,10 +201,20 @@ def max20_active() -> bool:
     return RULE in MAX20_RULES
 
 
+def count_label(n: int, match_date: str) -> str:
+    cap = daily_cap(match_date)
+    return f"{n} 注" if cap is None else f"{n}／{cap} 注"
+
+
 def rule_for_date(match_date: str) -> str:
     if RULE in K253_RULES and match_date < K253_SINCE:
         return ELO2_RULE if RULE == K253_RULE else MAX20_RULE
     return RULE
+
+
+def daily_cap(match_date: str) -> int | None:
+    """每日最多幾多注；None = 冇上限（K253 規則，K256）。"""
+    return None if rule_for_date(match_date) in K253_RULES else MAX_PER_DAY
 
 
 MAX_DISAGREEMENT = 0.20
@@ -384,8 +394,10 @@ def candidates(conn, match_date: str, now: datetime, *, pending_only: bool = Tru
             _live_quality(r["pricing_evidence_json"]), r["edge"], r["ev"],
         ):
             continue
-        if pending_only and RULE in V2_PRICED_RULES and not _priced_under_v2(conn, r["match_id"], r["pricing_evidence_json"]):
-            continue
+        if pending_only:
+            prediction_gate = _priced_under_v2 if RULE in V2_PRICED_RULES else _prediction_allowed
+            if not prediction_gate(conn, r["match_id"], r["pricing_evidence_json"]):
+                continue
         if require_complete and not data_complete(r["pricing_evidence_json"], (r["player_a_id"], r["player_b_id"])):
             continue
         out.append(Candidate(
@@ -402,6 +414,18 @@ def candidates(conn, match_date: str, now: datetime, *, pending_only: bool = Tru
     return out
 
 
+def _prediction_allowed(conn, match_id, evidence_json) -> bool:
+    from tennis_wc.store.evidence import read_evidence
+    from tennis_wc.model.ml_alone import prediction_allowed
+    evidence = read_evidence(evidence_json) or {}
+    prediction_id = evidence.get("match_prediction_id")
+    if prediction_id is None:
+        return True
+    row = conn.execute("SELECT pricing_json FROM predictions WHERE id=? AND match_id=?",
+                       (prediction_id, match_id)).fetchone()
+    return row is not None and prediction_allowed(row[0])
+
+
 def _priced_under_v2(conn, match_id, evidence_json) -> bool:
     """只認定價嗰刻封印嘅證據：程式同所用預測都要係新版；切版前留低嘅舊價唔准入新序列。"""
     from tennis_wc.store.evidence import read_evidence
@@ -413,9 +437,24 @@ def _priced_under_v2(conn, match_id, evidence_json) -> bool:
     row = conn.execute("SELECT pricing_json FROM predictions WHERE id=? AND match_id=?",
                        (evidence["match_prediction_id"], match_id)).fetchone()
     try:
-        return json.loads(row[0])["pricing"]["model"].get("elo_code") == "v2"
+        from tennis_wc.model.ml_alone import prediction_allowed
+        return prediction_allowed(row[0]) and json.loads(row[0])["pricing"]["model"].get("elo_code") == "v2"
     except (AttributeError, KeyError, TypeError, ValueError):
         return False
+
+
+def prediction_allowed_pool(conn, pool: list[Candidate]) -> list[Candidate]:
+    """候選池由前一步傳入時，落帳前用原定價證據再驗一次 A 撤回開關。"""
+    out = []
+    for candidate in pool:
+        try:
+            frozen = json.loads(candidate.frozen_evidence_json or "{}")
+            evidence_json = frozen.get("prop", {}).get("pricing_evidence_json")
+        except (AttributeError, TypeError, ValueError):
+            continue
+        if _prediction_allowed(conn, candidate.match_id, evidence_json):
+            out.append(candidate)
+    return out
 
 
 def max20_state_key(milestone: int) -> str:
@@ -494,8 +533,11 @@ def record(conn, match_date: str, run_label: str, now: datetime | None = None,
     used_props = {int(r[0]) for r in conn.execute("SELECT prop_id FROM featured_picks")}
     next_rank = max((int(r["rank"]) for r in existing), default=0) + 1
     # 傳入嘅 pool 再過一次 rule_pool（冪等）：規則只喺 rule_pool 定義。
-    pool = rule_pool(conn, candidates(conn, match_date, now) if pool is None else pool, match_date)
-    picks = choose([c for c in pool if c.prop_id not in used_props], taken, MAX_PER_DAY - len(existing))
+    pool = rule_pool(conn, candidates(conn, match_date, now) if pool is None
+                     else prediction_allowed_pool(conn, pool), match_date)
+    cap = daily_cap(match_date)
+    picks = choose([c for c in pool if c.prop_id not in used_props], taken,
+                   None if cap is None else cap - len(existing))
     added = []
     for offset, c in enumerate(picks):
         row = {
@@ -863,7 +905,7 @@ def telegram_message(match_date: str, picks: list[dict], *, kind: str, perf: dic
         if view is not None:
             from tennis_wc.publish.daily_view import telegram_prediction_lines
             predictions = [""] + telegram_prediction_lines(view) + ["", "值得考慮嘅注"]
-        head_count = f"聽日精選 {len(picks)}／{MAX_PER_DAY} 注（每注 1 單位，收到就可以落；按開賽時間排）"
+        head_count = f"聽日精選 {count_label(len(picks), match_date)}（每注 1 單位，收到就可以落；按開賽時間排）"
         tail = [head_count]
         if not picks:
             reason = (view or {}).get("no_pick_text")
@@ -888,6 +930,9 @@ def telegram_message(match_date: str, picks: list[dict], *, kind: str, perf: dic
         if elo2_perf is not None:
             roi = f"{elo2_perf['roi']:+.1%}" if elo2_perf["roi"] is not None else "—"
             head.append(f"{ZERO_BASED_RULES[active_rule]}（由零計）：{elo2_perf['settled']} 注已結算｜ROI {roi}")
+    from tennis_wc.model import ml_alone
+    if ml_alone.active():
+        head.append(f"{ml_alone.LABEL}（只代表機率準咗，未證明贏莊家）")
     footer = ["", _progress_line(perf, gated_perf), MODEL_EDGE_NOTICE,
               "未證實賺錢，只係紙上前向測試，唔好落真錢。" if verdict is None
               else f"前向判決：{verdict}（落唔落真錢由 Kelvin 決定）"]

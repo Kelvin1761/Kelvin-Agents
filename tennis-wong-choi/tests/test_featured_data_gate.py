@@ -758,3 +758,84 @@ def test_withdrawn_individual_market_excluded_from_live_and_shadow(monkeypatch):
     c.execute('UPDATE raw_api_responses SET response_json=?', (json.dumps({'market_coverage': {'groups_failed': []}}),))
     assert not featured.record(c, day, '21:00', _now(day))
     assert all(not rows for rows in featured_shadow.record(c, day, '21:00', _now(day)).values())
+
+
+def test_rollback_rejects_stale_ml_prediction_under_both_elo_rules(monkeypatch):
+    from tennis_wc.model import ml_alone
+    monkeypatch.setattr(featured, 'meets_formal_profile', lambda *a, **k: True)
+    monkeypatch.setattr('tennis_wc.pricing.families.family_for_market', lambda *a, **k: 'first_set_winner')
+    monkeypatch.setattr(ml_alone, 'active', lambda: False)
+    conn = _db()
+    _seed(conn, '2026-12-02', complete=True)
+    conn.execute('CREATE TABLE predictions (id INTEGER, match_id INTEGER, pricing_json TEXT)')
+    pricing = json.dumps({'pricing': {'model': {'elo_code': 'v2', 'ml_alone': {'used': True}}}})
+    conn.execute('INSERT INTO predictions VALUES (1, 1, ?)', (pricing,))
+    evidence = json.loads(conn.execute('SELECT pricing_evidence_json FROM prop_tracker').fetchone()[0])
+    evidence.update(elo_code='v2', match_prediction_id=1)
+    conn.execute('UPDATE prop_tracker SET pricing_evidence_json=?', (json.dumps(evidence),))
+    for rule in (featured.ELO2_RULE, featured.MAX20_RULE):
+        monkeypatch.setattr(featured, 'RULE', rule)
+        assert featured.live_candidates(conn, '2026-12-02', _now('2026-12-02')) == []
+    conn.execute('UPDATE predictions SET pricing_json=?', (json.dumps({'pricing': {'model': {'elo_code': 'v2'}}}),))
+    assert len(featured.live_candidates(conn, '2026-12-02', _now('2026-12-02'))) == 1
+
+
+def test_live_old_rule_rejects_withdrawn_ml_prediction(monkeypatch):
+    from tennis_wc.model import ml_alone
+    day = '2026-12-02'
+    conn = _db()
+    _seed(conn, day, complete=True)
+    conn.execute('CREATE TABLE predictions (id INTEGER, match_id INTEGER, pricing_json TEXT)')
+    evidence = json.loads(ev({'11': prof(20), '12': prof(20)}))
+    evidence.update(elo_code='v2', match_prediction_id=1)
+    conn.execute('UPDATE prop_tracker SET pricing_evidence_json=?', (json.dumps(evidence),))
+    conn.execute('INSERT INTO predictions VALUES (1, 1, ?)', (json.dumps({'pricing': {'model': {'elo_code': 'v2', 'ml_alone': {'used': True}}}}),))
+    monkeypatch.setattr(featured, 'RULE', featured.MAX20_RULE)
+    monkeypatch.setattr(featured, 'meets_formal_profile', lambda *a, **k: True)
+    monkeypatch.setattr('tennis_wc.pricing.families.family_for_market', lambda *a, **k: 'first_set_winner')
+    monkeypatch.setenv(ml_alone.SWITCH, '0')
+    assert featured.live_candidates(conn, day, _now(day)) == []
+    conn.execute('UPDATE predictions SET match_id=2')
+    assert featured.live_candidates(conn, day, _now(day)) == []
+    conn.execute('UPDATE predictions SET match_id=1, pricing_json=?', ('{}',))
+    assert featured.live_candidates(conn, day, _now(day)) == []
+    conn.execute('UPDATE predictions SET pricing_json=?', (json.dumps({'pricing': {'model': {'elo_code': 'v1'}}}),))
+    assert len(featured.live_candidates(conn, day, _now(day))) == 1
+    assert len(featured.live_candidates(conn, day, _now(day))) == 1
+    assert featured.live_candidates(conn, day, datetime.fromisoformat(f'{day}T10:00:00+00:00')) == []
+
+
+def test_rollback_rechecks_supplied_candidate_pools_at_recording(monkeypatch):
+    from tennis_wc.model import ml_alone
+    from tennis_wc.select import featured_shadow
+
+    day = '2026-12-02'
+    now = _now(day)
+    conn = _db()
+    _seed(conn, day, complete=True)
+    conn.execute('CREATE TABLE predictions (id INTEGER, match_id INTEGER, pricing_json TEXT)')
+    payload = {'pricing': {'model': {'elo_code': 'v2', 'ml_alone': {'used': True}}}}
+    conn.execute('INSERT INTO predictions VALUES (1, 1, ?)', (json.dumps(payload),))
+    evidence = json.loads(conn.execute('SELECT pricing_evidence_json FROM prop_tracker').fetchone()[0])
+    evidence.update(elo_code='v2', match_prediction_id=1)
+    conn.execute('UPDATE prop_tracker SET pricing_evidence_json=?', (json.dumps(evidence),))
+    monkeypatch.setattr(featured, 'meets_formal_profile', lambda *a, **k: True)
+    monkeypatch.setattr('tennis_wc.pricing.families.family_for_market', lambda *a, **k: 'first_set_winner')
+    monkeypatch.setattr(ml_alone, 'active', ml_alone.enabled)
+
+    monkeypatch.setenv(ml_alone.SWITCH, '1')
+    pool = featured.live_candidates(conn, day, now)
+    assert len(pool) == 1
+    monkeypatch.setenv(ml_alone.SWITCH, '0')
+    assert featured.record(conn, day, 'retry', now, pool=pool) == []
+    assert all(not rows for rows in featured_shadow.record(conn, day, 'retry', now, candidates=pool, complete_pool=pool).values())
+    assert featured.picks_with_results(conn) == []
+
+    payload['pricing']['model']['ml_alone']['used'] = False
+    conn.execute('INSERT INTO predictions VALUES (2, 1, ?)', (json.dumps(payload),))
+    evidence['match_prediction_id'] = 2
+    conn.execute('UPDATE prop_tracker SET pricing_evidence_json=?', (json.dumps(evidence),))
+    new_pool = featured.live_candidates(conn, day, now)
+    assert len(new_pool) == 1
+    assert len(featured.record(conn, day, 'new price', now, pool=new_pool)) == 1
+    assert featured.record(conn, day, 'retry', now, pool=new_pool) == []

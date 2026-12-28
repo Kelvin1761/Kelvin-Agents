@@ -199,7 +199,10 @@ def record(conn, match_date: str, run_label: str, now: datetime | None = None,
             state = False  # 狀態讀唔到只停依賴凍結狀態嘅 arm
     ensure_schema(conn)
     # shadow arm 一律用冇數據門檻嘅候選池：現有 arm 嘅預先登記規則係「舊規則＋自己嘅篩選」，唔隨 live 改變。
-    pool = candidates if candidates is not None else featured.candidates(conn, match_date, now, require_complete=False)
+    pool = (featured.candidates(conn, match_date, now, require_complete=False) if candidates is None
+            else featured.prediction_allowed_pool(conn, candidates))
+    if complete_pool is not None:
+        complete_pool = featured.prediction_allowed_pool(conn, complete_pool)
     added: dict[str, list[dict]] = {}
     for arm in ARMS.values():
         if arm.since and match_date < arm.since:

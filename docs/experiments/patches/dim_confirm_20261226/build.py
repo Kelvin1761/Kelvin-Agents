@@ -70,8 +70,7 @@ def nba():
 
 def tennis():
     sys.path.insert(0, str(ROOT / 'tennis-wong-choi/src'))
-    from tennis_wc.model.elo_history import start_of_day_rating
-    from tennis_wc.model.features.elo import elo_probability
+    from tennis_wc.model.features.ml_inputs import v2_probabilities      # 同正式每日賽前同一份 code（EXP-20261227-02 上線時搬）
     t = read('research/tennis-dimension-table-20261224d', 'tennis.*.csv')
     c = sqlite3.connect('file:/Users/imac/Antigravity-repo/tennis-wong-choi/tennis_wc.db?mode=ro', uri=True)
     c.row_factory = sqlite3.Row
@@ -83,13 +82,8 @@ def tennis():
         if hashlib.sha256(str(r.match_id).encode()).digest()[0] & 1:
             a, b = b, a
         assert day == r.date and (won if me == a else 1 - won) == r.y, r.match_id
-        o = [start_of_day_rating(c, x, r.date) for x in (a, b)]
-        if None in o:
-            out.append((np.nan, np.nan))
-            continue
-        s = [start_of_day_rating(c, x, r.date, r.surface) for x in (a, b)]
-        s = [q if q is not None else k for q, k in zip(s, o)]
-        out.append((elo_probability(*map(float, s)), elo_probability(*map(float, o))))
+        p = v2_probabilities(c, a, b, r.date, r.surface)
+        out.append((np.nan, np.nan) if p is None else p)
     v = logit(np.array(out, float))
     old = .65 * t.z_rating_surface.fillna(0) + .35 * t.z_rating_overall.fillna(0)
     assert t.z_rating_model.abs().max() < np.log(.98 / .02) - 1e-6                               # 原表冇一場掂到上下限，先可以咁減返加減分出嚟

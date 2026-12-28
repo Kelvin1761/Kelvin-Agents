@@ -252,10 +252,55 @@ def send_roi_board(match_date: str, today: str) -> bool:
     return notify(board.render(updated="tennis", today=today), audience="content")
 
 
+def ml_forward_milestone(log_dir: Path) -> str | None:
+    """機器學習勝率試上線（EXP-20261227-02 A）夠 3,000 場凍結判決，通知失敗會重試；開關閂咗就唔讀唔發。"""
+    from tennis_wc.model import ml_alone
+    from tennis_wc.select import ml_forward
+    from tennis_wc.store.db import get_connection
+
+    if not ml_alone.enabled():
+        return None
+    path = log_dir / FORWARD_STATE
+    state = json.loads(path.read_text()) if path.exists() else {}
+    for n in ml_forward.MILESTONES:
+        if f"ml_alone:{n}" in state:
+            continue
+        with get_connection() as conn:
+            result = ml_forward.comparison(conn, limit=n)
+        verdict = ml_forward.verdict(result)
+        if result["n"] < n or verdict is None:
+            continue
+        ci = result["rollback"]["ci"]
+        message = (f"🎾 網球機器學習勝率（試上線）{n} 場檢查：{verdict}（實際 {result['n']} 場、{result['days']} 日）。"
+                   f"A 減舊公式 Δlog-loss {result['rollback']['delta']:+.4f}，95% CI [{ci[0]:+.4f}, {ci[1]:+.4f}]，"
+                   "負數＝A 準啲；下界 >0 先撤回。只係機率準唔準，未證明贏莊家。")
+        if result["market"]["delta"] is not None:
+            message += f"A 減市場 {result['market']['delta']:+.4f}（{result['market_n']} 場）。"
+        state[f"ml_alone:{n}"] = {"verdict": verdict, "comparison": result, "message": message, "notification_pending": True}
+        _atomic_json(path, state)
+    sent = None
+    for n in ml_forward.MILESTONES:
+        item = state.get(f"ml_alone:{n}")
+        if item and item.get("notification_pending"):
+            try:
+                if notify(item["message"], audience="primary"):
+                    item["notification_pending"] = False
+                    item["sent_at"] = datetime.now().isoformat()
+                    _atomic_json(path, state)
+                    sent = item["verdict"]
+            except Exception:
+                _LOG.exception("ML forward notification failed")
+    return sent
+
+
 def forward_milestone(log_dir: Path) -> str | None:
-    """新版精選同實力分各自夠數時凍結，通知失敗會重試。"""
+    """新版精選、實力分同機器學習勝率各自夠數時凍結，通知失敗會重試。"""
     from tennis_wc.select import featured
 
+    try:                      # 會寫同一個狀態檔，要喺下面讀檔之前行；出錯唔阻其他監察
+        ml_forward_milestone(log_dir)
+    except Exception:
+        _LOG.exception("ML forward milestone failed")
     path = log_dir / FORWARD_STATE
     state = load_forward_state(log_dir, strict=True)
     k253_active = featured.RULE in featured.K253_RULES or featured.K253_FORWARD_KEY in state
@@ -756,6 +801,17 @@ def publish_forward_board(log_dir: Path) -> int:
                            status=status(cmp["n"] if cmp.get("days", 0) >= elo_forward.MIN_DAYS else 0, final, f"elo_v2:{final}"),
                            verdict=(state.get(f"elo_v2:{final}") or state.get(f"elo_v2:{elo_forward.MILESTONES[0]}")
                                     or {}).get("verdict")))
+    from tennis_wc.model import ml_alone
+    if ml_alone.active():
+        from tennis_wc.select import ml_forward
+        with get_connection() as conn:
+            cmp = ml_forward.comparison(conn)
+        final = ml_forward.MILESTONES[-1]
+        rows.append(fb.row("ml_alone", ml_alone.LABEL, ml_forward.EXPERIMENT,
+                           count=cmp["n"], minimum=final, unit="場",
+                           status=status(cmp["n"] if cmp.get("days", 0) >= ml_forward.elo_forward.MIN_DAYS else 0, final, f"ml_alone:{final}"),
+                           note="A 減舊公式 log-loss；95% CI 下界 >0 撤回；未證明贏莊家",
+                           verdict=(state.get(f"ml_alone:{final}") or {}).get("verdict")))
     from tennis_wc.select import earliest_price, earliest_price_eval
     with get_connection() as conn:
         ep_rows = earliest_price.outcome_rows(conn)

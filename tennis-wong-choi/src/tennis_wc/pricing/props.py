@@ -84,7 +84,7 @@ def _match_meta(conn, match_id: int, as_of: str | None = None) -> dict | None:
     if not row:
         return None
     meta = dict(row)
-    from tennis_wc.sources.confirmed_metadata import curated_row_applies, _metadata_key
+    from tennis_wc.sources.confirmed_metadata import curated_row_applies, historical_fixture_surface
     rows = conn.execute("""
         SELECT * FROM tournament_levels
         WHERE tournament_id = ? AND source_provider != 'historical_challenger_surface'
@@ -94,26 +94,9 @@ def _match_meta(conn, match_id: int, as_of: str | None = None) -> dict | None:
         conn, r, meta['tournament_name'], meta['tour'], meta['match_date'], as_of)]
     meta['tournament_level'] = valid[0]['level'] if valid else None
     meta['surface'] = next((r['surface'] for r in valid if r['surface'] is not None), None)
-    if meta['surface'] is None and meta['tour'] in ('ATP', 'WTA') and as_of and conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='historical_fixture_surfaces'"
-    ).fetchone() and 'match_date' in {r['name'] for r in conn.execute(
-        'PRAGMA table_info(historical_fixture_surfaces)'
-    )} and 'competition_name' in {r['name'] for r in conn.execute(
-        'PRAGMA table_info(historical_fixture_surfaces)'
-    )}:
-        # Edition boundaries are unavailable here: only the date explicitly
-        # recorded at backfill is provable; legacy undated rows are ignored.
-        fallback = conn.execute("""
-            SELECT surface FROM historical_fixture_surfaces
-            WHERE tournament_id = (SELECT tournament_id FROM matches WHERE id = ?)
-              AND tour = ? AND season = substr(?, 1, 4) AND match_date = ?
-              AND competition_name = ?
-              AND julianday(created_at) < julianday(?)
-            ORDER BY julianday(created_at) DESC, id DESC LIMIT 1
-        """, (match_id, meta['tour'], meta['match_date'], meta['match_date'],
-              _metadata_key(meta['tournament_name']), as_of)).fetchone()
-        if fallback:
-            meta['surface'] = fallback['surface'] or None
+    if meta['surface'] is None:
+        meta['surface'] = historical_fixture_surface(conn, meta['tournament_id'], meta['tournament_name'],
+                                                     meta['tour'], meta['match_date'], as_of)
     return meta
 
 
@@ -204,13 +187,15 @@ def _match_probabilities_witnessed(conn, match_date: str) -> tuple[dict[int, flo
     a moment later can never be mis-attributed to a price.
     """
     rows = conn.execute("""
-        SELECT p.match_id, p.id AS prediction_id,
+        SELECT p.match_id, p.id AS prediction_id, p.pricing_json,
                CASE WHEN p.selection_player_id = m.player_a_id
                     THEN p.model_probability ELSE 1.0 - p.model_probability END AS p_a
         FROM predictions p JOIN matches m ON m.id = p.match_id
         WHERE m.match_date = ? AND p.id IN (SELECT MAX(id) FROM predictions GROUP BY match_id)
         """, (match_date,)).fetchall()
-    kept = [r for r in rows if r["p_a"] is not None and abs(float(r["p_a"]) - 0.5) > 1e-12]
+    from tennis_wc.model.ml_alone import prediction_allowed
+    kept = [r for r in rows if r["p_a"] is not None and abs(float(r["p_a"]) - 0.5) > 1e-12
+            and prediction_allowed(r["pricing_json"])]
     return ({r["match_id"]: r["p_a"] for r in kept},
             {r["match_id"]: int(r["prediction_id"]) for r in kept})
 

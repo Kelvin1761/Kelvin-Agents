@@ -80,6 +80,26 @@ def historical_challenger_surface(conn, competition: str, tour: str, match_date:
             'source_url': f"{row['source_provider']}:{row['external_id']}"}
 
 
+def historical_fixture_surface(conn, tournament_id: int, competition: str, tour: str,
+                               match_date: str, as_of: str | None,
+                               *, start_time: str | None = None) -> str | None:
+    """讀返定價時已知嘅場地版本。空版本代表撤銷推斷；舊版欠日期／站名嘅表唔用。"""
+    if tour not in ('ATP', 'WTA') or not as_of:
+        return None
+    columns = {r[1] for r in conn.execute('PRAGMA table_info(historical_fixture_surfaces)')}
+    if not {'match_date', 'competition_name'} <= columns:
+        return None
+    row = conn.execute("""
+        SELECT surface FROM historical_fixture_surfaces
+        WHERE tournament_id = ? AND tour = ? AND season = substr(?, 1, 4) AND match_date = ?
+          AND competition_name = ?
+          AND julianday(created_at) < min(julianday(?), julianday(?))
+        ORDER BY julianday(created_at) DESC, id DESC LIMIT 1
+    """, (tournament_id, tour, match_date, match_date, _metadata_key(competition),
+          as_of, start_time or as_of)).fetchone()
+    return (row[0] or None) if row else None
+
+
 def tennisdata_competition_meta(competition: str | None, tour: str | None) -> dict | None:
     """Resolve (level, surface) from the historical tennis-data index, tour-aware.
 
