@@ -172,6 +172,8 @@ def _shadow_arms(c, log_dir=None):
         reading = (featured.frozen_arm_reading(load_forward_state(log_dir), arm.name)
                    if arm.name not in {"pre_max20", "no_data_gate", "no_odds_cap"} else None)
         verdict = reading.result["verdict"] if reading and reading.valid else None
+        if arm.name == "cap3" and verdict == "CONTINUE_TO_600":
+            verdict = "未證實；250 注終止收集"
         target = featured.FORWARD_FIRST_VERDICT
         # 同總板一樣：凍結判決分中期／終判；中期照收集，另外顯示最新帳本進度。
         stage = verdict_settled = latest_settled = None
@@ -232,6 +234,9 @@ def _shadow_arms(c, log_dir=None):
             # 有效凍結：進度用判決時樣本數；最新帳本另列 latest_settled（只供參考）。
             progress = {"settled": verdict_settled if cap.valid else cmp["live_settled"], "target": target,
                         "paired_days": cmp["paired_days"], "days": cmp["days"]}
+        stop = featured_shadow.stop_note(arm, load_forward_state(log_dir))
+        if stop:
+            verdict_note = "；".join(x for x in (verdict_note, stop) if x)
         arms.append({
             "name": arm.name, "label": arm.label or arm.name, "experiment": arm.experiment,
             "since": dates[0] if dates else None, "target": target,

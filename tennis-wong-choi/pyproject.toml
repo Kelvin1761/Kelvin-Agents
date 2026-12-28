@@ -28,6 +28,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "tennis_wc.research_kernel" = ["slam_rules.json"]
+"tennis_wc.pricing" = ["wta_internal_code_map.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

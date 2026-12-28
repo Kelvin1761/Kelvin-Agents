@@ -107,12 +107,16 @@ def _default_log_dir() -> Path:
     return Path(os.environ.get("TENNIS_LOG_DIR") or (Path(__file__).resolve().parents[3] / "data" / "logs"))
 
 
-def load_forward_state(log_dir: Path | None = None) -> dict:
+def load_forward_state(log_dir: Path | None = None, *, strict: bool = False) -> dict:
     path = (log_dir or _default_log_dir()) / FORWARD_STATE
     try:
         state = json.loads(path.read_text()) if path.exists() else {}
     except (OSError, ValueError):
+        if strict:
+            raise
         return {}
+    if not isinstance(state, dict) and strict:
+        raise ValueError("forward state is not an object")
     return state if isinstance(state, dict) else {}
 
 
@@ -147,12 +151,17 @@ def publish_featured(match_date: str, run_label: str, *, main: bool, before_send
         run_id = featured.default_run_id(run_label, now)   # 同一輪 live／shadow 共用，逐輪配對（EXP-20261130-01）
         pool = featured.candidates(conn, match_date, now, require_complete=False)
         complete_pool = featured.complete_candidates(pool) if match_date >= featured.DATA_GATE_SINCE else pool
-        live_pool = [c for c in complete_pool if match_date < featured.ODDS_CAP_SINCE or c.odds < featured.ODDS_CAP]
+        live_pool = featured.rule_pool(conn, complete_pool, match_date)   # 揀注規則只喺 featured.rule_pool 定義（K253）
         added = featured.record(conn, match_date, run_label, now=now, run_id=run_id, pool=live_pool)
         try:
             # Paper-only shadow arms (EXP-20261116-14); never sent, never block 精選.
+            try:
+                shadow_state = load_forward_state(log_dir, strict=True)
+            except (OSError, ValueError) as exc:
+                _LOG.warning("shadow 凍結狀態讀唔到：%s", exc)
+                shadow_state = False
             featured_shadow.record(conn, match_date, run_label, now=now, run_id=run_id,
-                                   candidates=pool, complete_pool=complete_pool)
+                                   candidates=pool, complete_pool=complete_pool, state=shadow_state)
         except Exception as exc:  # noqa: BLE001
             _LOG.warning("精選 shadow arms skipped: %s", exc)
         try:
@@ -167,8 +176,8 @@ def publish_featured(match_date: str, run_label: str, *, main: bool, before_send
         perf = featured.performance(featured_shadow.old_rule_series(conn))
         gated_perf = featured.performance(featured_shadow.gated_live_series(conn))
         elo2_perf = featured.performance(
-            [r for r in featured.picks_with_results(conn) if r.get("rule") == featured.ELO2_RULE]
-        ) if featured.RULE == featured.ELO2_RULE else None
+            [r for r in featured.picks_with_results(conn) if r.get("rule") == featured.rule_for_date(match_date)]
+        ) if featured.rule_for_date(match_date) in featured.ZERO_BASED_RULES else None
         # 主卡「今日預測」＋零注原因（K253 第 4 點）；同 dashboard、報告同一份。只讀，讀唔到會寫讀唔到。
         from tennis_wc.publish import daily_view
         view = daily_view.build(conn, match_date) if main and send else None
@@ -244,15 +253,47 @@ def send_roi_board(match_date: str, today: str) -> bool:
 
 
 def forward_milestone(log_dir: Path) -> str | None:
-    """新版實力分夠數時凍結判決，通知失敗會重試。"""
+    """新版精選同實力分各自夠數時凍結，通知失敗會重試。"""
+    from tennis_wc.select import featured
+
+    path = log_dir / FORWARD_STATE
+    state = load_forward_state(log_dir, strict=True)
+    k253_active = featured.RULE in featured.K253_RULES or featured.K253_FORWARD_KEY in state
+    verdict = _k253_forward_milestone(path, state) if k253_active else None
+    return _elo_forward_milestone(path, state) or verdict
+
+
+def _k253_forward_milestone(path: Path, state: dict) -> str | None:
+    from tennis_wc.select import featured
+    from tennis_wc.store.db import get_connection
+
+    key = featured.K253_FORWARD_KEY
+    if key not in state:
+        with get_connection() as conn:
+            rows = featured.k253_forward_sample(conn)
+        if len(rows) < featured.K253_FORWARD_TARGET:
+            return None
+        perf = featured.performance(rows)
+        verdict = featured.k253_forward_verdict(perf)
+        message = (f"🎾 網球精選 {featured.K253_RULE}：{perf['settled']} 注結算，"
+                   f"ROI {perf['roi']:+.1%}，95% CI [{perf['ci_low']:+.1%}, {perf['ci_high']:+.1%}]。"
+                   f"{verdict}。結果已凍結，系統唔會自動改精選規則。")
+        spec = featured.k253_forward_spec()
+        state[key] = {"frozen_spec": spec.version, "verdict": verdict, "settled": perf["settled"],
+                      "performance": perf, "sample": [[r["prop_id"], r["result_status"], r["unit_profit"]] for r in rows],
+                      "message": message, "notification_pending": True}
+        _atomic_json(path, state)
+    sent = _send_frozen(path, state, key, featured.k253_forward_spec())
+    return sent if sent and not state[key]["notification_pending"] else None
+
+
+def _elo_forward_milestone(path: Path, state: dict) -> str | None:
     from tennis_wc.model import match
     from tennis_wc.select import elo_forward
     from tennis_wc.store.db import get_connection
 
     if match.ELO_VERSION != "v2" or match.ELO_V2_SINCE is None:
         return None
-    path = log_dir / FORWARD_STATE
-    state = json.loads(path.read_text()) if path.exists() else {}
     milestones = elo_forward.MILESTONES
     missing = [n for n in milestones if f"elo_v2:{n}" not in state]
     if missing:
@@ -316,7 +357,7 @@ def _send_shadow(path: Path, state: dict, arm: str) -> str | None:
     from tennis_wc.select import featured
 
     first = featured.frozen_core().check(state.get(f"{arm}:{featured.FORWARD_FIRST_VERDICT}"), featured.shadow_spec(featured.FORWARD_FIRST_VERDICT))
-    milestones = (featured.FORWARD_FIRST_VERDICT,) if arm == "cap3" and first.valid and first.result["verdict"] in featured.FIRST_TERMINAL else (featured.FORWARD_FIRST_VERDICT, featured.FORWARD_FINAL_VERDICT)
+    milestones = (featured.FORWARD_FIRST_VERDICT,) if arm == "cap3" and first.valid else (featured.FORWARD_FIRST_VERDICT, featured.FORWARD_FINAL_VERDICT)
     sent = [_send_frozen(path, state, f"{arm}:{n}", featured.shadow_spec(n)) for n in milestones]
     return next((v for v in reversed(sent) if v), None)
 
@@ -396,7 +437,7 @@ def shadow_forward_milestones(log_dir: Path) -> dict[str, str | None]:
                          else featured.FORWARD_FIRST_VERDICT if settled >= featured.FORWARD_FIRST_VERDICT else None)
             key = f"{arm.name}:{milestone}"
             first = featured.frozen_core().check(state.get(f"{arm.name}:{featured.FORWARD_FIRST_VERDICT}"), featured.shadow_spec(featured.FORWARD_FIRST_VERDICT))
-            if arm.name == "cap3" and first.valid and first.result["verdict"] in featured.FIRST_TERMINAL:
+            if arm.name == "cap3" and first.valid:
                 out[arm.name] = _send_shadow(state_path, state, arm.name)
                 continue
             if milestone is None or key in state:
@@ -405,6 +446,7 @@ def shadow_forward_milestones(log_dir: Path) -> dict[str, str | None]:
             verdict = featured.forward_verdict(perf)
             real = featured_shadow.real_arm_same_dates(conn, all_rows, arm.name)   # 剔前日子，剔同一批爭議賽果
             exclusion = featured_shadow.exclusion_record(all_rows, rows, disputed)
+            missing_rounds = featured_shadow.missing_rounds(conn, arm.name) if arm.name == "cap3" else 0
 
             def fmt(p):
                 roi = f"{p['roi']:+.1%}" if p["roi"] is not None else "—"
@@ -418,12 +460,16 @@ def shadow_forward_milestones(log_dir: Path) -> dict[str, str | None]:
                        f"同期 {len(real['disputed_exclusion']['excluded'])} 注\n"
                        f"預先登記判決：{verdict}\n"
                        f"{arm.experiment}。紙上測試，系統唔會自動改精選規則，由 Kelvin 決定。")
+            if missing_rounds:
+                message += f"\n有 {missing_rounds} 輪狀態讀唔到，同期對照可能唔齊。"
             # 先凍結樣本同判決再發，之後先結算嘅注唔會改到第一次夠數嘅結果。
             state[key] = {"verdict": verdict, "settled": settled, "performance": perf, "baseline": real,
                           "sample": [[r.get("prop_id"), r["result_status"], r["unit_profit"]] for r in rows
                                      if r["unit_profit"] is not None and r["result_status"] != "VOID"],
                           "disputed_exclusion": exclusion,
                           "message": message, "notification_pending": True}
+            if missing_rounds:
+                state[key]["missing_rounds"] = missing_rounds
             _atomic_json(state_path, state)
             out[arm.name] = _send_shadow(state_path, state, arm.name)
     return out
@@ -599,6 +645,27 @@ def publish_forward_board(log_dir: Path) -> int:
                            count=267, minimum=featured.FORWARD_FINAL_VERDICT, unit="注",
                            status="stop", note="REJECT，Kelvin 2026-12-08",
                            roi=-0.20912734082397014, ci=(-0.3263483146067418, -0.08878277153558055)))
+        key = featured.K253_FORWARD_KEY
+        target = featured.K253_FORWARD_TARGET
+        if key in state:
+            reading = fv.check(state[key], featured.k253_forward_spec())
+            if reading.valid:
+                frozen = reading.result
+                note = f"{target} 注結果已凍結"
+                if frozen.get("notification_pending"):
+                    note += "；通知待重試"
+                rows.append(fb.row(featured.K253_RULE, "網球精選 K253 新規則", "K253",
+                                   count=frozen["settled"], minimum=target, unit="注", status="decided", note=note,
+                                   **perf_fields(frozen["performance"], lambda _p: frozen["verdict"])))
+            else:
+                rows.append(fb.row(featured.K253_RULE, "網球精選 K253 新規則", "K253",
+                                   count=0, minimum=target, unit="注", status="error", note=reading.note()))
+        else:
+            p = featured.performance(featured.k253_forward_sample(conn))
+            rows.append(fb.row(featured.K253_RULE, "網球精選 K253 新規則", "K253",
+                               count=p["settled"], minimum=target, unit="注", status=status(p["settled"], target, None),
+                               note=f"{featured.K253_SINCE} 起獨立計；{target} 注結算後報 ROI 同 95% CI",
+                               **perf_fields(p, lambda _p: None)))
         gate_inputs = featured_shadow.gate_inputs(conn)
         gate_cmp = featured.gate_comparison(gate_inputs["live"], gate_inputs["shadow"], gate_inputs["paired_days"])
         settled_days = set(gate_cmp["settled_days"])
@@ -640,27 +707,33 @@ def publish_forward_board(log_dir: Path) -> int:
             if frozen and featured.frozen_is_final(arm.name, frozen):
                 # 終判已凍結：只用凍結內容，唔再讀最新帳
                 rows.append(fb.row(f"shadow_{arm.name}", label, arm.experiment, count=frozen["settled"],
-                                   minimum=featured.FORWARD_FINAL_VERDICT, unit="注", status="decided",
-                                   note=f"判決凍結喺 {frozen['settled']} 注",
-                                   **perf_fields(frozen["performance"], lambda _p: frozen["verdict"])))
+                                   minimum=featured.FORWARD_FIRST_VERDICT if arm.name == "cap3" else featured.FORWARD_FINAL_VERDICT, unit="注", status="decided",
+                                   note=("K253：250 注終止收集；原判決證據保留" if arm.name == "cap3" else f"判決凍結喺 {frozen['settled']} 注"),
+                                   **perf_fields(frozen["performance"], lambda _p: ("未證實；已停收" if arm.name == "cap3" and frozen["verdict"] == "CONTINUE_TO_600" else frozen["verdict"]))))
                 continue
+            target = featured.FORWARD_FIRST_VERDICT if arm.name == "cap3" else featured.FORWARD_FINAL_VERDICT
             try:   # 同凍結同一個剔後數字
                 p = featured.performance(featured_shadow.without_disputed(
                     conn, featured_shadow.picks_with_results(conn, arm.name))[0])
             except featured_shadow.DisputeCheckUnavailable as exc:
                 rows.append(fb.row(f"shadow_{arm.name}", label, arm.experiment,
-                                   count=frozen["settled"] if frozen else 0, minimum=featured.FORWARD_FINAL_VERDICT,
+                                   count=frozen["settled"] if frozen else 0, minimum=target,
                                    unit="注", status="error", note=f"爭議賽果讀唔到，唔計進度：{exc}"))
                 continue
             shown = {**p, "roi": None, "ci_low": None, "ci_high": None, **frozen["performance"]} if frozen else p
             latest = f"{p['roi']:+.1%}" if p["roi"] is not None else "—"
             rows.append(fb.row(f"shadow_{arm.name}", label, arm.experiment,
-                               count=frozen["settled"] if frozen else p["settled"], minimum=featured.FORWARD_FINAL_VERDICT, unit="注",
-                               status="error" if reading.note() else status(p["settled"], featured.FORWARD_FINAL_VERDICT, None),
+                               count=frozen["settled"] if frozen else p["settled"], minimum=target, unit="注",
+                               status="error" if reading.note() else status(p["settled"], target, None),
                                note=reading.note() or (f"{frozen['settled']} 注中期判決 {frozen['verdict']}；最新 {p['settled']} 注 ROI {latest}（只供參考）"
                                                        if frozen else ""),
                                interim=bool(frozen) and not reading.note(),   # 健康報告照顯示中期判決＋最新進度
                                **perf_fields(shown, lambda _p: None)))   # 中期結果唔係終判，唔觸發停收
+        for r in rows:   # K253 第 3 點：停收嘅 arm 由「收集中」改標「已停」；唔加判決。夠數待判（ready）、已判、錯誤照原樣
+            name = "no_data_gate" if r["key"] == "featured_gated" else r["key"].removeprefix("shadow_")
+            note = featured_shadow.stop_note(featured_shadow.ARMS.get(name), state)
+            if note and r["status"] == "collecting":
+                r["status"], r["note"] = "stop", "；".join(x for x in (note, r["note"]) if x)
         p = featured.performance(sharp_forward.picks_with_results(conn))
         if sharp_forward.STOPPED:
             rows.append(fb.row("sharp", "Sportsbet 對 Betfair 紙上測試", sharp_forward.EXPERIMENT,

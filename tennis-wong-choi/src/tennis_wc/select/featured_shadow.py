@@ -55,6 +55,10 @@ class ShadowArm:
     since: str | None = None  # no rows for match dates before this (None = no limit)
     cohort: tuple[str, ...] = ()
     direction: str = ""
+    # K253 第 3 點：停收新注（紀錄、已凍結判決照留）。stopped_since = 呢日（賽日）起唔再寫新注、唔再寫輪次紀錄；
+    # stop_after = 剔爭議賽果後「已結算＋未結算」夠呢個數就唔再收（cap3：舊注結算夠 250 先判，判完停）。
+    stopped_since: str | None = None
+    stop_after: int | None = None
 
 
 ARM_LABELS = {
@@ -69,16 +73,46 @@ ARM_LABELS = {
 
 ARMS: dict[str, ShadowArm] = {
     "pre_max20": ShadowArm("pre_max20", float("inf"), "EXP-20261216-09", label=ARM_LABELS["pre_max20"], since="2026-12-16"),
-    "no_odds_cap": ShadowArm("no_odds_cap", float("inf"), "EXP-20261212-03", label=ARM_LABELS["no_odds_cap"], since=featured.ODDS_CAP_SINCE),
-    "cap3": ShadowArm("cap3", 3.0, "EXP-20261116-14", label=ARM_LABELS["cap3"]),
+    "no_odds_cap": ShadowArm("no_odds_cap", float("inf"), "EXP-20261212-03", label=ARM_LABELS["no_odds_cap"], since=featured.ODDS_CAP_SINCE,
+                             stopped_since=featured.K253_SINCE),
+    "cap3": ShadowArm("cap3", 3.0, "EXP-20261116-14", label=ARM_LABELS["cap3"], stop_after=featured.FORWARD_FIRST_VERDICT),
     "no_game_hcp": ShadowArm("no_game_hcp", float("inf"), "EXP-20261120-51",
-                             frozenset({"player_game_handicap"}), label=ARM_LABELS["no_game_hcp"]),
+                             frozenset({"player_game_handicap"}), label=ARM_LABELS["no_game_hcp"],
+                             stopped_since=featured.K253_SINCE),
     "max_disagree20": ShadowArm("max_disagree20", float("inf"), "EXP-20261125-10",
-                                label=ARM_LABELS["max_disagree20"], max_disagreement=0.20),
+                                label=ARM_LABELS["max_disagree20"], max_disagreement=0.20,
+                                stopped_since=featured.K253_SINCE),
     # 2026-11-30：live 加數據完整度門檻之後，紙上追蹤「冇門檻會揀咩」。
     "no_data_gate": ShadowArm("no_data_gate", float("inf"), "EXP-20261130-01", label=ARM_LABELS["no_data_gate"],
-                                since=featured.DATA_GATE_SINCE),
+                                since=featured.DATA_GATE_SINCE, stopped_since=featured.K253_SINCE),
 }
+
+
+def stop_note(arm: ShadowArm | None, state: dict | None = None, *, as_of: str | None = None) -> str | None:
+    """總板用：已停 arm 嘅一句（冇停就 None）。唔出新判決；已凍結判決由原本嗰行照顯示。"""
+    if arm is None:
+        return None
+    if as_of is None:
+        from zoneinfo import ZoneInfo
+        as_of = datetime.now(ZoneInfo('Australia/Sydney')).date().isoformat()
+    if arm.stopped_since and as_of >= arm.stopped_since:
+        return f"已停（K253，{arm.stopped_since} 起唔再收新注；紀錄保留）"
+    if arm.stop_after and f"{arm.name}:{arm.stop_after}" in (state or {}):
+        return f"已停（K253：{arm.stop_after} 注判決凍結後唔再收新注，唔會判 {featured.FORWARD_FINAL_VERDICT}；紀錄保留）"
+    return None
+
+
+def _slots_before_stop(conn, arm: ShadowArm) -> int | None:
+    """stop_after 仲爭幾多注（None = 冇上限）。同里程碑一樣：剔爭議賽果、唔計 VOID；未結算嘅計埋，唔會收過龍。"""
+    if not arm.stop_after:
+        return None
+    rows = picks_with_results(conn, arm.name)
+    try:
+        rows = without_disputed(conn, rows)[0]
+    except DisputeCheckUnavailable:
+        pass   # 讀唔到爭議：用未剔數（只會早停唔會收多）；下次讀到再補
+    perf = featured.performance(rows)
+    return max(0, arm.stop_after - perf["settled"] - perf["pending"])
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS featured_shadow_picks (
@@ -125,6 +159,15 @@ def ensure_schema(conn) -> None:
     if cols and "run_id" not in cols:
         conn.execute("DROP TABLE featured_shadow_runs")  # 未上線嘅第一版 run log（冇 run_id），重建
     conn.execute(RUN_LOG_SCHEMA)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS featured_shadow_missing_rounds (
+            arm TEXT NOT NULL,
+            match_date TEXT NOT NULL,
+            run_label TEXT NOT NULL,
+            run_id TEXT NOT NULL,
+            PRIMARY KEY (arm, match_date, run_label, run_id)
+        )
+    """)
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_featured_shadow_arm_date "
         "ON featured_shadow_picks(arm, match_date)"
@@ -141,13 +184,19 @@ def arm_candidates(arm: ShadowArm, candidates: list[featured.Candidate]) -> list
 
 def record(conn, match_date: str, run_label: str, now: datetime | None = None,
            *, candidates: list[featured.Candidate] | None = None, run_id: str | None = None,
-           complete_pool: list[featured.Candidate] | None = None) -> dict[str, list[dict]]:
+           complete_pool: list[featured.Candidate] | None = None, state: dict | None = None) -> dict[str, list[dict]]:
     """Freeze new shadow picks for every arm; return the newly added rows per arm.
 
     ``run_id`` 要同同一輪 featured.record 一樣（publish_featured 傳同一個），先可以逐輪配對。
     """
     now = now or datetime.now(timezone.utc)
     run_id = run_id or featured.default_run_id(run_label, now)
+    if state is None:
+        from tennis_wc.publish.telegram import load_forward_state
+        try:
+            state = load_forward_state(strict=True)
+        except (OSError, ValueError):
+            state = False  # 狀態讀唔到只停依賴凍結狀態嘅 arm
     ensure_schema(conn)
     # shadow arm 一律用冇數據門檻嘅候選池：現有 arm 嘅預先登記規則係「舊規則＋自己嘅篩選」，唔隨 live 改變。
     pool = candidates if candidates is not None else featured.candidates(conn, match_date, now, require_complete=False)
@@ -155,6 +204,26 @@ def record(conn, match_date: str, run_label: str, now: datetime | None = None,
     for arm in ARMS.values():
         if arm.since and match_date < arm.since:
             added[arm.name] = []
+            continue
+        if arm.stopped_since and match_date >= arm.stopped_since:
+            added[arm.name] = []   # 已停：唔寫注、唔寫輪次（冇輪次 = 唔會變成配對日）
+            continue
+        active_stop = arm.stop_after and match_date >= featured.K253_SINCE
+        if active_stop and state is False:
+            # 只記實際讀取失敗；重試同一輪唔加多次，亦唔當成功配對。
+            conn.execute("INSERT OR IGNORE INTO featured_shadow_missing_rounds VALUES (?, ?, ?, ?)",
+                         (arm.name, match_date, run_label, run_id))
+            added[arm.name] = []
+            continue
+        frozen = active_stop and f'{arm.name}:{arm.stop_after}' in state
+        if frozen:
+            added[arm.name] = []
+            continue
+        remaining = _slots_before_stop(conn, arm) if active_stop else None
+        if remaining == 0:
+            added[arm.name] = []
+            conn.execute('INSERT OR IGNORE INTO featured_shadow_runs (arm, match_date, run_label, run_id, ran_at) VALUES (?,?,?,?,?)',
+                         (arm.name, match_date, run_label, run_id, featured._iso(now)))
             continue
         existing = conn.execute(
             "SELECT match_id, rank FROM featured_shadow_picks WHERE arm = ? AND match_date = ?",
@@ -169,8 +238,9 @@ def record(conn, match_date: str, run_label: str, now: datetime | None = None,
         if arm.name == "pre_max20":
             base = complete_pool if complete_pool is not None else (featured.live_candidates(conn, match_date, now) if candidates is None else pool)
             arm_pool = [c for c in base if match_date < featured.ODDS_CAP_SINCE or c.odds < featured.ODDS_CAP]
+        slots = featured.MAX_PER_DAY - len(existing)
         picks = featured.choose([c for c in arm_candidates(arm, arm_pool) if c.prop_id not in used_props],
-                                taken, featured.MAX_PER_DAY - len(existing))
+                                taken, slots if remaining is None else min(slots, remaining))
         rows = []
         for offset, c in enumerate(picks):
             row = {
@@ -192,6 +262,12 @@ def record(conn, match_date: str, run_label: str, now: datetime | None = None,
                      "VALUES (?,?,?,?,?)", (arm.name, match_date, run_label, run_id, featured._iso(now)))
     conn.commit()
     return added
+
+
+def missing_rounds(conn, arm: str) -> int:
+    if not _has_table(conn, "featured_shadow_missing_rounds"):
+        return 0
+    return conn.execute("SELECT COUNT(*) FROM featured_shadow_missing_rounds WHERE arm=?", (arm,)).fetchone()[0]
 
 
 def picks_with_results(conn, arm: str, *, read_only: bool = False) -> list[dict]:

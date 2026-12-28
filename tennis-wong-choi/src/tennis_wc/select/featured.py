@@ -181,12 +181,30 @@ PRE_MAX20_RULE = "featured-cap3-v1"
 MAX20_RULE = "featured-cap3-max20-v1"
 # 實力分換新版 = 揀注輸入變咗，當新規則由零計，唔同舊序列混（EXP-20261224-38）。
 ELO2_RULE = "featured-elo2-cap3-max20-v1"
-MAX20_RULES = (MAX20_RULE, ELO2_RULE)
-RULE = ELO2_RULE if match.ELO_VERSION == "v2" else MAX20_RULE
+# K253 第 2 點（Kelvin 2026-12-28 批）：唯一揀注規則 = 數據完整度（candidates）＋只做巡迴賽／WTA125／挑戰賽
+# ＋賠率 <3＋差距 ≤20pp（rule_pool）＋一場一注、每日最多 10 注（choose）。門檻數值一個都冇改，只加級別限制。
+# 新規則名、由零計；實力分退回舊版 = 輸入唔同，另一條序列。舊帳、已封存注唔改。
+K253_SINCE = "2026-12-29"
+K253_RULE = "featured-k253-v1"
+K253_ELO1_RULE = "featured-k253-elo1-v1"
+K253_RULES = (K253_RULE, K253_ELO1_RULE)
+K253_FORWARD_TARGET = 250
+K253_FORWARD_KEY = f"{K253_RULE}:{K253_FORWARD_TARGET}"
+MAX20_RULES = (MAX20_RULE, ELO2_RULE, *K253_RULES)
+RULE = K253_RULE if match.ELO_VERSION == "v2" else K253_ELO1_RULE
+# 由零計嘅序列（主卡顯示「由零計」嗰行）；值 = 顯示名。
+ZERO_BASED_RULES = {ELO2_RULE: "換新版之後", K253_RULE: "新揀注規則（K253）", K253_ELO1_RULE: "新揀注規則（K253）"}
+V2_PRICED_RULES = (ELO2_RULE, K253_RULE)   # 呢啲規則只收實力分新版定嘅價
 
 
 def max20_active() -> bool:
     return RULE in MAX20_RULES
+
+
+def rule_for_date(match_date: str) -> str:
+    if RULE in K253_RULES and match_date < K253_SINCE:
+        return ELO2_RULE if RULE == K253_RULE else MAX20_RULE
+    return RULE
 
 
 MAX_DISAGREEMENT = 0.20
@@ -366,7 +384,7 @@ def candidates(conn, match_date: str, now: datetime, *, pending_only: bool = Tru
             _live_quality(r["pricing_evidence_json"]), r["edge"], r["ev"],
         ):
             continue
-        if pending_only and RULE == ELO2_RULE and not _priced_under_v2(conn, r["match_id"], r["pricing_evidence_json"]):
+        if pending_only and RULE in V2_PRICED_RULES and not _priced_under_v2(conn, r["match_id"], r["pricing_evidence_json"]):
             continue
         if require_complete and not data_complete(r["pricing_evidence_json"], (r["player_a_id"], r["player_b_id"])):
             continue
@@ -402,7 +420,7 @@ def _priced_under_v2(conn, match_id, evidence_json) -> bool:
 
 def max20_state_key(milestone: int) -> str:
     """max20 判決按規則版本分開凍結；舊版沿用原有鍵。"""
-    return f"{ELO2_RULE}:pre_max20:{milestone}" if RULE == ELO2_RULE else f"pre_max20:{milestone}"
+    return f"{RULE}:pre_max20:{milestone}" if RULE in (ELO2_RULE, *K253_RULES) else f"pre_max20:{milestone}"
 
 
 def default_run_id(run_label: str, now: datetime) -> str:
@@ -410,11 +428,38 @@ def default_run_id(run_label: str, now: datetime) -> str:
 
 
 def live_candidates(conn, match_date: str, now: datetime) -> list[Candidate]:
-    """The exact pool used by the current featured selection."""
+    """舊正式規則（數據完整度＋賠率上限按日子）嘅候選池；pre_max20 對照用。現行揀注 = rule_pool(candidates(...))。"""
     pool = candidates(conn, match_date, now)
     if match_date >= ODDS_CAP_SINCE:
         pool = [c for c in pool if c.odds < ODDS_CAP]
     return pool
+
+
+def main_tier(conn, match_id: int, as_of: str | None = None) -> bool:
+    """主要賽事（巡迴賽，包括資格賽、團體賽、WTA125；挑戰賽）：同每日頁、定價一樣經 ``props.match_tier``，唔另寫分類。
+    級別未明（例如只得內部編號名）唔算主要賽事。"""
+    from tennis_wc.pricing.props import BETTABLE_TIERS, match_tier
+
+    return match_tier(conn, match_id, as_of)[0] in BETTABLE_TIERS
+
+
+def rule_pool(conn, pool: list[Candidate], match_date: str, as_of: str | None = None, *, rule_override: str | None = None) -> list[Candidate]:
+    """現行揀注規則喺候選池上嘅篩選（唯一定義；publish_featured、record 同重播共用）。
+
+    數據完整度喺 ``candidates``／``complete_candidates``；一場一注、每日上限喺 ``choose``。
+    舊規則：賠率上限按賽日（ODDS_CAP_SINCE）；K253：賠率上限、差距、級別一律適用（重播舊日子都一樣）。
+    """
+    k253 = (rule_override or rule_for_date(match_date)) in K253_RULES
+    out = [c for c in pool if not (k253 or match_date >= ODDS_CAP_SINCE) or c.odds < ODDS_CAP]
+    if max20_active():
+        out = [c for c in out if c.edge <= MAX_DISAGREEMENT]
+    if k253:
+        tiers: dict[int, bool] = {}
+        for c in out:
+            if c.match_id not in tiers:
+                tiers[c.match_id] = main_tier(conn, c.match_id, as_of)
+        out = [c for c in out if tiers[c.match_id]]
+    return out
 
 
 def complete_candidates(pool: list[Candidate]) -> list[Candidate]:
@@ -448,9 +493,8 @@ def record(conn, match_date: str, run_label: str, now: datetime | None = None,
     taken = {int(r[0]) for r in conn.execute("SELECT match_id FROM featured_picks")}
     used_props = {int(r[0]) for r in conn.execute("SELECT prop_id FROM featured_picks")}
     next_rank = max((int(r["rank"]) for r in existing), default=0) + 1
-    pool = live_candidates(conn, match_date, now) if pool is None else pool
-    if max20_active():
-        pool = [c for c in pool if c.edge <= MAX_DISAGREEMENT]
+    # 傳入嘅 pool 再過一次 rule_pool（冪等）：規則只喺 rule_pool 定義。
+    pool = rule_pool(conn, candidates(conn, match_date, now) if pool is None else pool, match_date)
     picks = choose([c for c in pool if c.prop_id not in used_props], taken, MAX_PER_DAY - len(existing))
     added = []
     for offset, c in enumerate(picks):
@@ -461,7 +505,7 @@ def record(conn, match_date: str, run_label: str, now: datetime | None = None,
             "feed_market_name": c.feed_market_name, "feed_selection_name": c.feed_selection_name,
             "start_time_utc": c.start_time_utc, "odds": c.odds, "edge": c.edge,
             "ev": c.ev, "model_prob": c.model_prob, "featured_at": _iso(now),
-            "frozen_evidence_json": c.frozen_evidence_json, "rule": RULE,
+            "frozen_evidence_json": c.frozen_evidence_json, "rule": rule_for_date(match_date),
         }
         cur = conn.execute(
             f"INSERT OR IGNORE INTO featured_picks ({', '.join(row)}) "
@@ -474,7 +518,7 @@ def record(conn, match_date: str, run_label: str, now: datetime | None = None,
             added.append(row)
     conn.execute("INSERT OR IGNORE INTO featured_run_log (match_date, run_label, run_id, ran_at) VALUES (?,?,?,?)",
                  (match_date, run_label, run_id, _iso(now)))
-    conn.execute("INSERT OR IGNORE INTO featured_rule_runs (run_id, rule) VALUES (?,?)", (run_id, RULE))
+    conn.execute("INSERT OR IGNORE INTO featured_rule_runs (run_id, rule) VALUES (?,?)", (run_id, rule_for_date(match_date)))
     conn.commit()
     return added
 
@@ -517,6 +561,13 @@ def picks_with_results(conn, since: str | None = None, until: str | None = None,
         row["unit_profit"] = unit_profit(row.get("result_status"), float(row["odds"]))
         rows.append(row)
     return rows
+
+
+def k253_forward_sample(conn) -> list[dict]:
+    """只計 K253 新版已結算嘅紙上注。一次過跨過 250 時，按賽日同原封存順位取首 250 注。"""
+    rows = picks_with_results(conn, since=K253_SINCE, read_only=True)
+    return [r for r in rows if r["match_date"] >= K253_SINCE and r.get("rule") == K253_RULE
+            and r["result_status"] in ("WON", "LOST")][:K253_FORWARD_TARGET]
 
 
 def performance(rows: list[dict]) -> dict:
@@ -647,12 +698,13 @@ def frozen_core():
     return frozen_verdict
 
 
-def shadow_spec(milestone: int):
-    """shadow arm 250／600 凍結判決：樣本數三方一致，判決由凍結表現重算吻合。"""
+def _forward_sample_spec(version: str, milestone: int, verdict_for, *, exact: bool = False):
     fv = frozen_core()
 
     def again(r):
         fv.need(r["settled"] == r["performance"]["settled"] == len(r["sample"]), "凍結樣本數唔一致")
+        if exact:
+            fv.need(r["settled"] == milestone, f"凍結樣本應為 {milestone} 注")
         fv.need(all(isinstance(x, list) and len(x) == 3 and x[0] is not None and
                     x[1] in ("WON", "LOST") and type(x[2]) in (int, float) and math.isfinite(x[2])
                     for x in r["sample"]), "凍結樣本內容唔啱")
@@ -664,11 +716,28 @@ def shadow_spec(milestone: int):
         for field in ("wins", "pnl", "roi", "ci_low", "ci_high"):
             fv.need(field in r["performance"] and math.isclose(r["performance"][field], calculated[field], rel_tol=1e-9, abs_tol=1e-9),
                     f"{field} 同樣本唔一致")
-        return forward_verdict(r["performance"])
-    return fv.Spec(f"tennis-shadow-{milestone}-v1", (
+        return verdict_for(r["performance"])
+    return fv.Spec(version, (
         ("verdict", "str"), ("settled", "int"), ("sample", "list"), ("message", "str"),
         ("performance.settled", "int"), ("performance.ci_low", "num"), ("performance.ci_high", "num")),
         again, minimum=(("settled", milestone),))
+
+
+def shadow_spec(milestone: int):
+    """shadow arm 250／600 凍結判決：樣本數三方一致，判決由凍結表現重算吻合。"""
+    return _forward_sample_spec(f"tennis-shadow-{milestone}-v1", milestone, forward_verdict)
+
+
+def k253_forward_verdict(perf: dict) -> str:
+    if perf["ci_low"] > 0:
+        return "95% CI 全段高於零"
+    if perf["ci_high"] < 0:
+        return "95% CI 全段低於零"
+    return "未證實（95% CI 包含零）"
+
+
+def k253_forward_spec():
+    return _forward_sample_spec(K253_FORWARD_KEY, K253_FORWARD_TARGET, k253_forward_verdict, exact=True)
 
 
 def cap3_spec():
@@ -689,14 +758,14 @@ def frozen_arm_reading(state: dict | None, arm: str):
     fv = frozen_core()
     first, final = ((state or {}).get(f"{arm}:{n}") for n in (FORWARD_FIRST_VERDICT, FORWARD_FINAL_VERDICT))
     one = fv.check(first, shadow_spec(FORWARD_FIRST_VERDICT)) if first is not None else fv.Reading(fv.UNJUDGED)
-    if final is None or (arm == "cap3" and one.valid and one.result["verdict"] in FIRST_TERMINAL):
+    if final is None or (arm == "cap3" and one.valid):
         return one
     return fv.check(final, shadow_spec(FORWARD_FINAL_VERDICT))
 
 
 def frozen_is_final(arm: str, frozen: dict) -> bool:
     """總板同 dashboard 共用：有效凍結判決係咪終判（600 注，或者 cap3 250 注 REJECT／ELIGIBLE）；否則係中期判決，照收集。"""
-    return frozen["settled"] >= FORWARD_FINAL_VERDICT or (arm == "cap3" and frozen["verdict"] in FIRST_TERMINAL)
+    return frozen["settled"] >= FORWARD_FINAL_VERDICT or (arm == "cap3" and frozen["settled"] >= FORWARD_FIRST_VERDICT)
 
 
 def frozen_arm_verdict(state: dict | None, arm: str) -> dict:
@@ -810,11 +879,15 @@ def telegram_message(match_date: str, picks: list[dict], *, kind: str, perf: dic
     verdict = display_verdict(perf, state)
     if max20_active():
         head.append("試上線：唔揀同市場差距 >20pp（forward 監察中）")
-    if RULE == ELO2_RULE:
-        head.append(f"{match.ELO_V2_LABEL}（forward 監察中）")
+    active_rule = rule_for_date(match_date)
+    if active_rule in K253_RULES:
+        head.append("只揀巡迴賽／WTA125／挑戰賽（K253 新規則）")
+    if active_rule in ZERO_BASED_RULES:
+        if active_rule in V2_PRICED_RULES:
+            head.append(f"{match.ELO_V2_LABEL}（forward 監察中）")
         if elo2_perf is not None:
             roi = f"{elo2_perf['roi']:+.1%}" if elo2_perf["roi"] is not None else "—"
-            head.append(f"換新版之後（由零計）：{elo2_perf['settled']} 注已結算｜ROI {roi}")
+            head.append(f"{ZERO_BASED_RULES[active_rule]}（由零計）：{elo2_perf['settled']} 注已結算｜ROI {roi}")
     footer = ["", _progress_line(perf, gated_perf), MODEL_EDGE_NOTICE,
               "未證實賺錢，只係紙上前向測試，唔好落真錢。" if verdict is None
               else f"前向判決：{verdict}（落唔落真錢由 Kelvin 決定）"]

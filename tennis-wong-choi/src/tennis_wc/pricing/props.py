@@ -24,9 +24,12 @@ appear from the first hold estimate onward, so the order of families matters.
 """
 from __future__ import annotations
 
+import json
 import math
 import re
 from dataclasses import asdict
+from functools import lru_cache
+from pathlib import Path
 
 from tennis_wc.model import market, sets
 from tennis_wc.model.serve import (
@@ -138,15 +141,33 @@ def tier_of(tournament_name: str | None, level: str | None = None) -> str:
     return "TOUR"
 
 
+@lru_cache(maxsize=1)
+def _wta_internal_codes() -> dict:
+    return json.loads(Path(__file__).with_name("wta_internal_code_map.json").read_text(encoding="utf-8"))["entries"]
+
+
+def _tier_from_meta(meta: dict) -> tuple[str, str | None]:
+    name, level = meta["tournament_name"], meta["tournament_level"]
+    if _UNINFORMATIVE_NAME.fullmatch(name or "") and meta["tour"] == "WTA" and str(level or "").strip().upper() in ("", "UNKNOWN"):
+        from tennis_wc.select.featured import K253_SINCE
+
+        # 已確定嘅來源級別優先。按賽日生效，舊注分類同歷史重跑照舊。
+        if (meta.get("match_date") or "") >= K253_SINCE:
+            entry = _wta_internal_codes().get(re.sub(r"\s+", "", name))
+            if entry:
+                name, level = entry["name"], entry["level"]
+    return tier_of(name, level), level
+
+
 def match_tier(conn, match_id: int, as_of: str | None = None) -> tuple[str, str | None]:
-    """(級別, 原始 level)：一場賽事嘅級別，同定價 ``quality_ok`` 用同一個解析（``_match_meta``）同同一個分類（``tier_of``）。
+    """(級別, 已解析 level)：同定價 ``quality_ok`` 用同一個分類。
 
     每日頁、報告、Telegram 一律經呢度，唔准自己再寫一套（K253 第 4 點）。主要賽事 = ``tier in BETTABLE_TIERS``。
     """
     meta = _match_meta(conn, match_id, as_of)
     if meta is None:
         return "UNKNOWN", None
-    return tier_of(meta["tournament_name"], meta["tournament_level"]), meta["tournament_level"]
+    return _tier_from_meta(meta)
 
 
 def _is_best_of_three(meta: dict) -> bool:
@@ -344,11 +365,22 @@ def price_date(conn, match_date: str, now: str) -> list[dict]:
 
 def price_date_witnessed(conn, match_date: str, now: str) -> tuple[list[dict], dict[int, int]]:
     """Same rows as ``price_date`` plus ``{match_id: predictions.id actually priced from}``."""
+    from tennis_wc.select.featured import K253_SINCE
+    from tennis_wc.sources.ingest_odds import tier_policy
     rows = q.rows_for_date(conn, match_date)
     by_match: dict[int, list] = {}
     for row in rows:
         by_match.setdefault(int(row["match_id"]), []).append(row)
+    stopped = set()
+    if match_date >= K253_SINCE:
+        stopped = {mid for mid in by_match if tier_policy(conn, mid) == "skip"}
+        for mid in stopped:
+            del by_match[mid]
+        if not by_match:
+            return [], {}
     p_match, prediction_ids = _match_probabilities_witnessed(conn, match_date)
+    for mid in stopped:
+        prediction_ids.pop(mid, None)
     conflicts = conflicting_result_matches(conn)
     weights: dict[str, float] = {}
 
@@ -420,7 +452,7 @@ def _price_match(conn, m: _Match, match_rows, match_date, p_a, weight) -> list[d
     fs_spreads = q.spreads(match_rows, meta, "player_first_set_game_handicap")
     first_set_sim = m.simulate(a_id) if (fsm_quotes or fs_spreads) else None
     quality_ok = (_feature_quality(conn, meta["id"]) >= MIN_DATA_QUALITY
-                  and tier_of(meta["tournament_name"], meta["tournament_level"]) in BETTABLE_TIERS)
+                  and _tier_from_meta(meta)[0] in BETTABLE_TIERS)
     hold_sum = combined_hold(conn, a_id, b_id, meta["match_date"], start_time=m.start)
 
     # Player total games.

@@ -556,6 +556,9 @@ def test_forward_board_gate_uses_one_snapshot_with_concurrent_settlement(tmp_pat
     monkeypatch.setenv("WC_FORWARD_BOARD_ROOT", str(tmp_path / "board"))
     monkeypatch.setattr(db, "get_connection", fake_connection)
     monkeypatch.setattr(featured_shadow, "gate_inputs", settle_after_snapshot)
+    import dataclasses   # 呢個測試量快照一致性；K253 已停 no_data_gate（總板會標已停），呢度用未停版本
+    monkeypatch.setitem(featured_shadow.ARMS, "no_data_gate",
+                        dataclasses.replace(featured_shadow.ARMS["no_data_gate"], stopped_since=None))
 
     def gate_row():
         telegram.publish_forward_board(tmp_path)

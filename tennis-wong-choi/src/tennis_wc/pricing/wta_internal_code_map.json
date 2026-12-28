@@ -1,0 +1,201 @@
+{
+  "version": 1,
+  "note": "K253：總指揮同獨立覆核員核實。Sportsbet 列表收據入面同一 event_id 對返比賽嘅 event_url。只用於生效賽日起嘅分類。",
+  "entries": {
+    "801-2026": {
+      "name": "WTA 125 Angers",
+      "tour": "WTA",
+      "level": "WTA_125",
+      "evidence": [
+        {
+          "match_date": "2026-11-30",
+          "match_id": 25170,
+          "event_id": "11226891",
+          "event_url": "https://www.sportsbet.com.au/betting/tennis/wta-125-angers/sarah-iliev-v-jenny-lim-11226891"
+        },
+        {
+          "match_date": "2026-11-30",
+          "match_id": 25179,
+          "event_id": "11226881",
+          "event_url": "https://www.sportsbet.com.au/betting/tennis/wta-125-angers/anna-lena-friedsam-v-lisa-pigato-11226881"
+        },
+        {
+          "match_date": "2026-11-30",
+          "match_id": 25181,
+          "event_id": "11226896",
+          "event_url": "https://www.sportsbet.com.au/betting/tennis/wta-125-angers/elena-pridankina-v-valentina-ryser-11226896"
+        },
+        {
+          "match_date": "2026-12-01",
+          "match_id": 25178,
+          "event_id": "11226892",
+          "event_url": "https://www.sportsbet.com.au/betting/tennis/wta-125-angers/elsa-jacquemot-v-liv-boulard-11226892"
+        },
+        {
+          "match_date": "2026-12-01",
+          "match_id": 25180,
+          "event_id": "11226884",
+          "event_url": "https://www.sportsbet.com.au/betting/tennis/wta-125-angers/aliona-falei-v-alice-soulie-11226884"
+        },
+        {
+          "match_date": "2026-12-02",
+          "match_id": 25384,
+          "event_id": "11232638",
+          "event_url": "https://www.sportsbet.com.au/betting/tennis/wta-125-angers/jessika-ponchet-v-teodora-kostovic-11232638"
+        },
+        {
+          "match_date": "2026-12-02",
+          "match_id": 25433,
+          "event_id": "11235892",
+          "event_url": "https://www.sportsbet.com.au/betting/tennis/wta-125-angers/sonay-kartal-v-greet-minnen-11235892"
+        },
+        {
+          "match_date": "2026-12-04",
+          "match_id": 25653,
+          "event_id": "11246587",
+          "event_url": "https://www.sportsbet.com.au/betting/tennis/wta-125-angers/aliona-falei-v-elena-pridankina-11246587"
+        },
+        {
+          "match_date": "2026-12-06",
+          "match_id": 25859,
+          "event_id": "11256144",
+          "event_url": "https://www.sportsbet.com.au/betting/tennis/wta-125-angers/clara-burel-v-aliona-falei-11256144"
+        }
+      ]
+    },
+    "1038-2026": {
+      "name": "WTA 125 Quito",
+      "tour": "WTA",
+      "level": "WTA_125",
+      "evidence": [
+        {
+          "match_date": "2026-12-01",
+          "match_id": 25275,
+          "event_id": "11228811",
+          "event_url": "https://www.sportsbet.com.au/betting/tennis/wta-125-quito/anastasia-zolotareva-v-laura-samson-11228811"
+        },
+        {
+          "match_date": "2026-12-01",
+          "match_id": 25276,
+          "event_id": "11228803",
+          "event_url": "https://www.sportsbet.com.au/betting/tennis/wta-125-quito/ipek-oz-v-bianca-jolie-fernandez-11228803"
+        },
+        {
+          "match_date": "2026-12-01",
+          "match_id": 25277,
+          "event_id": "11228808",
+          "event_url": "https://www.sportsbet.com.au/betting/tennis/wta-125-quito/julia-riera-v-justina-maria-gonzalez-daniele-11228808"
+        },
+        {
+          "match_date": "2026-12-03",
+          "match_id": 25490,
+          "event_id": "11237226",
+          "event_url": "https://www.sportsbet.com.au/betting/tennis/wta-125-quito/marie-vogt-v-miriana-tona-11237226"
+        },
+        {
+          "match_date": "2026-12-03",
+          "match_id": 25491,
+          "event_id": "11237126",
+          "event_url": "https://www.sportsbet.com.au/betting/tennis/wta-125-quito/abigail-rencheli-v-diletta-cherubini-11237126"
+        },
+        {
+          "match_date": "2026-12-03",
+          "match_id": 25492,
+          "event_id": "11237896",
+          "event_url": "https://www.sportsbet.com.au/betting/tennis/wta-125-quito/valeriya-strakhova-v-mell-reasco-gonzalez-11237896"
+        },
+        {
+          "match_date": "2026-12-03",
+          "match_id": 25493,
+          "event_id": "11236982",
+          "event_url": "https://www.sportsbet.com.au/betting/tennis/wta-125-quito/fernanda-labrana-v-darja-semenistaja-11236982"
+        },
+        {
+          "match_date": "2026-12-05",
+          "match_id": 25757,
+          "event_id": "11250793",
+          "event_url": "https://www.sportsbet.com.au/betting/tennis/wta-125-quito/laura-pigossi-v-ipek-oz-11250793"
+        },
+        {
+          "match_date": "2026-12-05",
+          "match_id": 25758,
+          "event_id": "11250807",
+          "event_url": "https://www.sportsbet.com.au/betting/tennis/wta-125-quito/darja-semenistaja-v-anastasia-zolotareva-11250807"
+        },
+        {
+          "match_date": "2026-12-06",
+          "match_id": 25860,
+          "event_id": "11256115",
+          "event_url": "https://www.sportsbet.com.au/betting/tennis/wta-125-quito/ipek-oz-v-darja-semenistaja-11256115"
+        }
+      ]
+    },
+    "504-2026": {
+      "name": "WTA 125 Limoges",
+      "tour": "WTA",
+      "level": "WTA_125",
+      "evidence": [
+        {
+          "match_date": "2026-12-13",
+          "match_id": 26530,
+          "event_id": "17210092",
+          "event_url": "https://www.sportsbet.com.au/betting/tennis/wta-125-limoges-q/diana-martynov-v-tina-nadine-smith-17210092"
+        },
+        {
+          "match_date": "2026-12-14",
+          "match_id": 26580,
+          "event_id": "17211427",
+          "event_url": "https://www.sportsbet.com.au/betting/tennis/wta-125-limoges/joanna-garland-v-lucie-nguyen-tan-17211427"
+        },
+        {
+          "match_date": "2026-12-14",
+          "match_id": 26637,
+          "event_id": "17216168",
+          "event_url": "https://www.sportsbet.com.au/betting/tennis/wta-125-limoges/mariam-bolkvadze-v-liv-boulard-17216168"
+        },
+        {
+          "match_date": "2026-12-14",
+          "match_id": 26638,
+          "event_id": "17216167",
+          "event_url": "https://www.sportsbet.com.au/betting/tennis/wta-125-limoges/lisa-pigato-v-aneta-laboutkova-17216167"
+        },
+        {
+          "match_date": "2026-12-15",
+          "match_id": 26587,
+          "event_id": "17211428",
+          "event_url": "https://www.sportsbet.com.au/betting/tennis/wta-125-limoges/ekaterina-alexandrova-v-weronika-falkowska-17211428"
+        },
+        {
+          "match_date": "2026-12-16",
+          "match_id": 26590,
+          "event_id": "17211430",
+          "event_url": "https://www.sportsbet.com.au/betting/tennis/wta-125-limoges/amandine-monnot-v-jessika-ponchet-17211430"
+        },
+        {
+          "match_date": "2026-12-16",
+          "match_id": 26591,
+          "event_id": "17211431",
+          "event_url": "https://www.sportsbet.com.au/betting/tennis/wta-125-limoges/sara-sorribes-tormo-v-elsa-jacquemot-17211431"
+        },
+        {
+          "match_date": "2026-12-17",
+          "match_id": 26961,
+          "event_id": "17237635",
+          "event_url": "https://www.sportsbet.com.au/betting/tennis/wta-125-limoges/jessika-ponchet-v-anna-lena-friedsam-17237635"
+        },
+        {
+          "match_date": "2026-12-18",
+          "match_id": 27073,
+          "event_id": "17245085",
+          "event_url": "https://www.sportsbet.com.au/betting/tennis/wta-125-limoges/ekaterina-alexandrova-v-alice-tubello-17245085"
+        },
+        {
+          "match_date": "2026-12-20",
+          "match_id": 27256,
+          "event_id": "17257876",
+          "event_url": "https://www.sportsbet.com.au/betting/tennis/wta-125-limoges/ekaterina-alexandrova-v-joanna-garland-17257876"
+        }
+      ]
+    }
+  }
+}

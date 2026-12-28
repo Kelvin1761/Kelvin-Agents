@@ -15,6 +15,37 @@ from tennis_wc.sources.raw_response_store import store_raw_response, utc_now
 from tennis_wc.sources.sportsbet_fixture_mapping import sportsbet_competition_meta, sportsbet_round_label, sportsbet_slug
 from tennis_wc.sources.providers import get_odds_provider
 
+# K253 第 5 點（Kelvin 2026-12-28 批）：UTR／ITF 唔再抓逐場盤口頁、唔再定價。列表頁一個請求包晒全日，照入：
+# 賽程同賽果照入庫做訓練，開賽時間、覆蓋率檢查唔受影響。分類只用 props.match_tier（同每日頁、定價同一個）。
+NOT_PRICED_TIERS = frozenset({"ITF", "UTR"})
+_LOW_TIER_TOKEN = re.compile(r"\b(?:ITF|UTR|FUTURES?)\b", re.IGNORECASE)
+
+
+def tier_policy(conn, match_id) -> str:
+    """'skip'（UTR／ITF：唔抓唔定價）、'fetch'（主要賽事）或者 'unknown'（級別未明：照抓，要報警）。
+
+    靠賽事名判斷（冇 level）嘅 UTR／ITF，名入面要有獨立 ITF／UTR／Futures 字先剔（例如 Utrecht 唔會因為
+    字母 UTR 被剔），否則當未明照抓。巡迴賽資格賽、團體賽、WTA125、挑戰賽喺 match_tier 屬 TOUR／CHALLENGER。
+    """
+    import sqlite3
+    from tennis_wc.pricing.props import BETTABLE_TIERS, match_tier
+
+    if match_id is None:
+        return "unknown"
+    try:
+        tier, level = match_tier(conn, int(match_id))
+        if tier in BETTABLE_TIERS:
+            return "fetch"
+        if tier not in NOT_PRICED_TIERS:
+            return "unknown"
+        if str(level or "").strip().upper() not in ("", "UNKNOWN"):
+            return "skip"
+        row = conn.execute("SELECT t.name FROM matches m JOIN tournaments t ON t.id = m.tournament_id WHERE m.id = ?",
+                           (int(match_id),)).fetchone()
+    except (sqlite3.Error, TypeError, ValueError, KeyError, IndexError):
+        return "unknown"   # 讀唔到級別 = 未明：照抓、報警，唔會靜靜剔走
+    return "skip" if row and _LOW_TIER_TOKEN.search(str(row[0] or "")) else "unknown"
+
 
 def ingest_odds(date: str, rejected: list[dict] | None = None) -> int:
     provider = get_odds_provider()
@@ -864,6 +895,12 @@ def enrich_sportsbet_event_markets(match_date: str) -> dict:
             """,
             (int(latest_raw["id"]),),
         ).fetchall()
+        from tennis_wc.select.featured import K253_SINCE
+        policy = {id(row): tier_policy(conn, row["match_id"]) if match_date >= K253_SINCE else "fetch" for row in rows}
+    listed = len(rows)
+    skipped_low_tier = [row for row in rows if policy[id(row)] == "skip"]
+    unknown_tier = [row for row in rows if policy[id(row)] == "unknown"]
+    rows = [row for row in rows if policy[id(row)] != "skip"]
     enriched = 0
     failed: list[dict] = []
     receipt_attempts: list[dict] = []
@@ -906,14 +943,21 @@ def enrich_sportsbet_event_markets(match_date: str) -> dict:
         failed = still
 
     errors = [{"event_id": item["event_id"], "event_url": item["event_url"], "error": item["error"]} for item in failed]
+    # 級別未明照抓，但要報警（一句過，列晒 match id；_degradations 會變 source warning）。
+    alerts = ([{"error": "unknown_tier_still_fetched", "count": len(unknown_tier),
+                "match_ids": sorted({int(r["match_id"]) for r in unknown_tier if r["match_id"] is not None}),
+                "unbound_events": sum(r["match_id"] is None for r in unknown_tier)}] if unknown_tier else [])
     return {
         "date": match_date,
         "events": len(rows),
+        "listed_events": listed,
+        "skipped_low_tier": len(skipped_low_tier),
+        "unknown_tier": len(unknown_tier),
         "enriched": enriched,
         "failed": len(errors),
         "receipt_attempts": receipt_attempts,
         "coverage": round(enriched / len(rows), 3) if rows else 0.0,
-        "errors": errors,
+        "errors": errors + alerts,
     }
 
 

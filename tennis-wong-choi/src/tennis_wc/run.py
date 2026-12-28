@@ -108,6 +108,7 @@ def refresh_sources(match_date: str, stages: Stages) -> list[dict] | None:
 
     year = int(match_date[:4])
     event_receipts = None
+    event_result: dict = {}
     for label, step in (
         ("tournaments", lambda: ingest_tournaments(match_date, match_date)),
         ("rankings_atp", lambda: ingest_rankings("ATP", match_date)),
@@ -123,13 +124,16 @@ def refresh_sources(match_date: str, stages: Stages) -> list[dict] | None:
         result = stages.run(label, step)
         if label == "event_markets" and isinstance(result, dict):
             event_receipts = result.get("receipt_attempts")
+            event_result = result
     # A day with only match-winner odds means the per-event pages failed.
     with get_connection() as conn:
         rows, markets = conn.execute("""
             SELECT COUNT(*), COUNT(DISTINCT mo.market_key)
             FROM market_odds_snapshots mo JOIN matches m ON m.id = mo.match_id
             WHERE m.match_date = ? AND mo.source_provider = 'sportsbet'""", (match_date,)).fetchone()
-    if rows and markets <= 1:
+    # K253 第 5 點：全日只有 UTR／ITF（逐場頁全部按規則冇抓）唔係抓失敗。
+    all_low_tier = event_result.get("events") == 0 and bool(event_result.get("skipped_low_tier"))
+    if rows and markets <= 1 and not all_low_tier:
         stages.errors.append({"source": "event_markets",
                               "error": "only_match_winner_odds_captured__multi_market_enrichment_incomplete"})
     return event_receipts
@@ -193,8 +197,18 @@ def predict_matches(match_date: str, stages: Stages) -> dict:
                            lambda: build_sportsbet_feature_snapshots_for_date(match_date, skipped=skipped),
                            source=False)
     stored = 0
+    # K253 第 5 點：UTR／ITF 唔再定價（照計入「已分析」，readiness 唔會當冇賽事）。
+    from tennis_wc.sources.ingest_odds import tier_policy
+    from tennis_wc.select.featured import K253_SINCE
+    low_tier = set()
+    if match_date >= K253_SINCE:
+        with get_connection() as conn:
+            low_tier = {s["match_id"]["value"] for s in snapshots if tier_policy(conn, s["match_id"]["value"]) == "skip"}
     for snapshot in snapshots:
         match_id = snapshot["match_id"]["value"]
+        if match_id in low_tier:
+            skipped.append({"match_id": match_id, "reason": "low_tier_not_priced"})
+            continue
         start = (snapshot.get("match_context") or {}).get("start_time_utc")
         try:
             if _started(start):

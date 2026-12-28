@@ -216,7 +216,7 @@ def test_cap_milestone_verdict_and_freeze(conn, tmp_path, monkeypatch, upper, ex
 def test_cap_dashboard_label():
     from pathlib import Path
     html = (Path(__file__).resolve().parents[2] / "Horse_Racing_Dashboard/static_template.html").read_text()
-    assert "試上線：唔揀賠率 ≥3.0（EXP-20261212-03，forward 監察中，300 注判撤唔撤）" in html
+    assert "唔揀賠率 ≥3.0（EXP-20261212-03；撤回對照 由 2026-12-29 起停收）" in html
     assert "cap3 shadow 198 注 vs live 185 注同期" in html
 
 
@@ -679,6 +679,8 @@ def test_interim_reject_does_not_stop_nonterminal_arm(tmp_path, monkeypatch, con
     monkeypatch.setattr(SF, 'picks_with_results', lambda c: [])
     rows = [{'prop_id': i, 'match_date': '2026-11-07', 'result_status': 'WON' if i < 105 else 'LOST', 'unit_profit': 1.0 if i < 105 else -1.0} for i in range(250)]
     monkeypatch.setattr(S, 'picks_with_results', lambda c, arm, **kw: rows)
+    import dataclasses   # 量中期判決唔終止；K253 已停 max_disagree20（總板標已停另有測試），呢度用未停版本
+    monkeypatch.setitem(S.ARMS, 'max_disagree20', dataclasses.replace(S.ARMS['max_disagree20'], stopped_since=None))
     perf = F.performance(rows)
     state = {'max_disagree20:250': {'settled': 250, 'sample': [[r['prop_id'], r['result_status'], r['unit_profit']] for r in rows], 'performance': perf, 'verdict': F.forward_verdict(perf), 'message': '測試'}}
     (tmp_path / T.FORWARD_STATE).write_text(json.dumps(state))
@@ -816,3 +818,28 @@ def test_existing_frozen_verdict_is_not_rewritten(tmp_path, monkeypatch, conn):
     (tmp_path / T.FORWARD_STATE).write_text(json.dumps(old))
     _, _, state, sent = _milestones_and_board(tmp_path, monkeypatch, conn)
     assert state == old and not sent
+
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_cap3_final_keeps_legacy_comparison_and_reports_observed_state_failures(tmp_path, monkeypatch, conn, failed):
+    _disputed_db(conn, 251)  # 剔爭議後 249 注，舊日冇輪次紀錄
+    day = F.K253_SINCE
+    S.record(conn, "2026-12-28", "21:00", NOW, candidates=[], run_id="legacy", state=False)
+    for run_id in ("first", "first", "second"):
+        S.record(conn, day, "21:00", NOW, candidates=[], run_id=run_id, state=False if failed else {})
+    S.record(conn, day, "23:00", NOW, candidates=[], run_id="recovered", state={})
+    assert not conn.execute("SELECT 1 FROM featured_shadow_picks WHERE arm='cap3' AND match_date=?", (day,)).fetchone()
+    assert len(S.record(conn, "2026-12-30", "21:00", NOW, candidates=[cand(999, 999, 0.1)],
+                        run_id="final", state={})["cap3"]) == 1
+    conn.execute("INSERT INTO prop_tracker VALUES (999, 'WON', NULL)")
+    conn.commit()
+
+    _, _, state, sent = _milestones_and_board(tmp_path, monkeypatch, conn)
+    message, = sent
+    assert "同期舊現役規則：1 注｜中 0｜ROI -100.0%" in message
+    if failed:
+        assert "有 2 輪狀態讀唔到，同期對照可能唔齊" in message
+    else:
+        assert "輪狀態讀唔到" not in message
+    assert state["cap3:250"]["message"] == message

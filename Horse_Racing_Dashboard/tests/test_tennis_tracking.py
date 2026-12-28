@@ -538,9 +538,16 @@ def test_odds_cap_dashboard_uses_same_validator_as_board(tmp_path, monkeypatch):
         assert arm['verdict'] is None and '凍結判決' in arm['verdict_note']
     # 有效凍結：判決用凍結內容，進度係判決時 300 注；最新帳本 340 另列
     state['no_odds_cap:300'] = full
-    arm = _shadow_arms(_shadow_db(), tmp_path)[0]
-    assert arm['verdict'] == full['verdict'] and arm['verdict_stage'] == 'final'
-    assert (arm['progress']['settled'], arm['verdict_settled'], arm['latest_settled']) == (300, 300, 340)
+    original_stop = S.stop_note
+    for day, note in (
+        ("2026-12-28", ""),
+        ("2026-12-29", "已停（K253，2026-12-29 起唔再收新注；紀錄保留）"),
+    ):
+        monkeypatch.setattr(S, "stop_note", lambda arm, state=None: original_stop(arm, state, as_of=day))
+        arm = _shadow_arms(_shadow_db(), tmp_path)[0]
+        assert arm['verdict'] == full['verdict'] and arm['verdict_stage'] == 'final'
+        assert (arm['progress']['settled'], arm['verdict_settled'], arm['latest_settled']) == (300, 300, 340)
+        assert (arm['verdict_note'] or "") == note
 
 
 def test_shadow_frozen_comparison_never_uses_latest_baseline(tmp_path, monkeypatch):
@@ -573,10 +580,15 @@ def test_special_gate_frozen_verdict_has_no_shadow_validation_note(tmp_path, mon
     monkeypatch.setattr(F, 'gate_comparison', lambda *a, **kw: {'verdict': None, 'live_settled': 600, 'paired_days': 0, 'days': 0})
     state = {'no_data_gate:600': {'verdict': 'UNDECIDED', 'settled': 600, 'comparison': {}, 'message': 'm'}}
     monkeypatch.setattr(T, 'load_forward_state', lambda path: state)
-    for _ in range(2):
+    original_stop = S.stop_note
+    for day, note in (
+        ("2026-12-28", ""),
+        ("2026-12-29", "已停（K253，2026-12-29 起唔再收新注；紀錄保留）"),
+    ):
+        monkeypatch.setattr(S, "stop_note", lambda arm, state=None: original_stop(arm, state, as_of=day))
         arm = _shadow_arms(_shadow_db(), tmp_path)[0]
         assert arm['verdict'] == 'UNDECIDED'
-        assert not arm['verdict_note']
+        assert (arm['verdict_note'] or "") == note
 
 
 def test_shadow_description_is_independent_of_first_arm_target():
@@ -588,7 +600,7 @@ for (const target of [250, 600]) {
   arms = [{name:'cap3', target, shadow:{settled:250}, verdict:'CONTINUE_TO_600', verdict_stage:'interim', verdict_settled:250, latest_settled:250},
           {name:'no_game_hcp',target:250,shadow:{settled:192}}];
   const html = tennisShadowArms();
-  if (!html.includes('250 注中期') || !html.includes('600 注終判') || !html.includes('cap3') || !html.includes('192／250')) process.exit(1);
+  if (!html.includes('cap3 於 250 注終止收集') || !html.includes('192／250')) process.exit(1);
 }
 """
     subprocess.run(['node', '-e', script], check=True)
