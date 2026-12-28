@@ -3,6 +3,8 @@ import sqlite3
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import review_context_tennis as C
 import sqlite_payload_archive
@@ -40,6 +42,47 @@ def test_pregame_still_reads_snapshots_after_retention_compaction():
     sqlite_payload_archive.compact_payloads(con, "feature_snapshot", "features_json!=''")
     assert con.execute("SELECT features_json FROM feature_snapshots WHERE id=1").fetchone()[0] == ""
     assert C.pregame_text(con, 5, REFS) == before
+
+
+def test_pregame_elo_follows_the_prediction_sealed_with_the_pick():
+    con = db()
+    con.execute("CREATE TABLE predictions(id INTEGER, match_id INTEGER, pricing_json TEXT)")
+    backbone = {"player_a": {"overall": 1710.601, "surface": 1710.601},
+                "player_b": {"overall": 1654.258, "surface": 1654.258}}
+    inputs = {"surface": "clay", "z_rating_overall": 0.0, "z_rating_surface": -0.5658813}
+    snapshot = {"shadow_backbone": backbone, "ml_alone_inputs": inputs}
+    for pid, model in enumerate(({"elo_version": "v2", "ml_alone": {"used": True}},
+                                 {"elo_version": "v2", "ml_alone": {"used": False}},
+                                 {"elo_version": "v2"}), 1):
+        con.execute("INSERT INTO predictions VALUES(?,5,?)",
+                    (pid, json.dumps({"pricing": {"model": model}, "feature_snapshot": snapshot})))
+
+    text = C.pregame_text(con, 5, REFS, 1)
+    actual, comparison = text.split("## 舊公式 v2 實力分（只作對照）")
+    assert "機器學習 A" in actual and "場地：clay" in actual
+    assert "整體 Elo log-odds：0.0" in actual and "場地 Elo log-odds：-0.5658813" in actual
+    assert "1710.601" not in actual and "球員 A：整體 1710.601" in comparison
+    for pid in (2, 3):
+        formula = C.pregame_text(con, 5, REFS, pid)
+        assert "正式勝算實際用嘅實力分" in formula and "球員 A：整體 1710.601" in formula
+        assert "機器學習 A" not in formula
+    assert C.pregame_text(con, 5, REFS, 1) == text
+    assert "1710.601" not in C.pregame_text(con, 5, REFS, 99)
+
+
+@pytest.mark.parametrize("inputs,version", [(None, "v2"), ({"missing": "缺場地"}, "v2"),
+                                            ({"surface": "clay", "z_rating_surface": None}, "v1")])
+def test_used_a_without_complete_sealed_elo_reports_missing(inputs, version):
+    con = db()
+    con.execute("CREATE TABLE predictions(id INTEGER, match_id INTEGER, pricing_json TEXT)")
+    backbone = {"player_a": {"overall": 1700, "surface": 1700}, "player_b": {"overall": 1600, "surface": 1600}}
+    data = {"pricing": {"model": {"ml_alone": {"used": True}, "elo_version": version}},
+            "feature_snapshot": {"ml_alone_inputs": inputs, "shadow_backbone": backbone}}
+    con.execute("INSERT INTO predictions VALUES(1,5,?)", (json.dumps(data),))
+    text = C.pregame_text(con, 5, REFS, 1)
+    assert "機器學習 A" in text and "封存輸入未齊" in text
+    assert "正式勝算實際用嘅實力分" not in text
+    assert ("舊公式 v2 實力分（只作對照）" in text) == (version == "v2")
 
 
 def test_postgame_merges_agreeing_sources_and_drops_disputed_results():

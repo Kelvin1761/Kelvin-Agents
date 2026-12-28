@@ -1,6 +1,7 @@
 # EXP-20261227-02：網球機器學習單獨用定合併好
 
-- **狀態**：已判（結果喺文末）。登記時：A、S 兩臂未睇過任何結果。
+- **狀態**：**判決 PASS，選用 A**（見第 10 節）。12-28 Kelvin 批 A 直接試上線做正式勝率；上線閘同撤回監察見第 11 節。
+- 登記時狀態（保留原文）：已登記，未跑。A、S 兩臂未睇過任何結果。
 - **起因**：Kelvin 12-27 原話：「網球if machine learning is better no need to 合併, use the best model」。
 - **老實講**：EXP-20261226-11 主單結果登記前已經見過（全模型 M 對校準 v2 Δlog-loss −0.0096）。所以 V、M 兩臂嘅數已知，今次嘅臂、欄、判法係睇完 M 先寫。A、S 未睇過。
 - **同一份表第四次用**（-37 搵線索、-10 確認、-11 樹修正、今次）。p 值偏樂觀，**唔係獨立確認**，獨立證據只可以靠上線之後嘅 forward。
@@ -101,7 +102,7 @@ python3 docs/experiments/patches/tennis_mlalone_20261227/judge.py a/alone.json s
 
 程式：`patches/tennis_mlalone_20261227/`（`remote.py` 接喺共用計法＋網球輸入＋ -11 `remote.py` 後面，`setup／calibrated／trees` 原封不動 import）。相關合成測試見 `test_mlalone.py`；登記時（2026-12-27）未跑過任何一張 Colab 單。
 
-## 結果（2026-12-27，自動判決）
+## 10. 結果（2026-12-27，自動判決）
 
 34,398 場，2023-04-10 至 2025-12-17，全部係 dev。**PASS，選用 A（單獨用）。**
 
@@ -112,4 +113,57 @@ python3 docs/experiments/patches/tennis_mlalone_20261227/judge.py a/alone.json s
 | S − M | −0.00087 | [−0.00171, −0.00003] | — |
 
 - 樹數 600。S 同 A 分唔開，所以揀較簡單嘅 A。
-- 限制：底係校準 v2，**未同 12-28 起上線嘅 Elo v2 正式版比過，亦未同莊家價比過**；上線前要先補第一項。
+- 限制：底係校準 v2，未同莊家價比過；同正式 Elo v2 嘅比較見第 11 節。
+
+## 11. 上線（Kelvin 2026-12-28 批：A 直接試上線做正式勝率，取代原本「紙上影子」計劃）
+**核對時未啟用。** 試上線・forward 監察所需嘅現行公式對比、12% 收縮、年度凍結同程式一致性已過 manifest 閘。12-28 核對時正式資料根未有模型檔。歷史 v2 Elo 可以事後重建，欠入庫版本，賽前可得性仍未證實。**未證明贏到莊家。**
+**上線閘（寫死，唔過唔准上）**：同一批歷史計分場次，A 對「今日生產完整勝率」（表 `z_rating_model` = v2 底＋全部加減分＋2%–98%，
+即 12-28 起 ELO_V2_SINCE 真正行緊嗰條）逐場 log-loss 差，標準誤按開始日聚類（judge `stat()`）；**95% CI 上界 < 0 先上**，
+否則停手。`vs_production.py` 計、過咗先寫入 manifest 嘅 `vs_production`；正式模組見唔到上界 < 0 就全部用舊公式。
+研究表冇賠率，敏感度測試將兩邊勝率同時向 0.5 收縮 12%，再要求 95% CI 上界小於零。按 manifest，34,398 場中 1,071 場缺 v2，餘下 33,327 場、301 個開始日。
+
+| 每場 log-loss（A 減現行公式） | 差 | 95% CI |
+|---|---:|---:|
+| 原勝率 | −0.007806 | [−0.009603, −0.006010] |
+| 兩邊同做 12% 收縮 | −0.006853 | [−0.008389, −0.005318] |
+| 按曆年凍結 | −0.007733 | [−0.009594, −0.005872] |
+
+**凍結模型**：`freeze.py`，同一張 Colab 單程式、Colab 揀嘅樹數、LGB 參數；訓練段 = 全部有賽果嘅行（開始日早過上線日 14 日以上）。
+模型 JSON 放資料根 `models/tennis_ml_alone_A.json`，repo 只放 manifest（sha256、樹數、訓練截止日、輸入欄、核對結果）。sha 對唔上 = 退返舊公式並標明。
+年度凍結測試以每年 1 月 1 日前至少 14 日嘅資料各訓練一次，再計嗰個曆年嘅比賽，最多相隔 399 日。上線模型用到 2025-12-17，2027-01-21 前要重新凍結。
+
+**每日計分同 Colab 對得返**（Colab 冇出逐場表，所以分三段證）：
+1. `freeze.py --walk-forward`：本機照 Colab 按日重訓一次，每日 log-loss 總和對 alone.json（≤1e-6）；
+2. `freeze.py`：正式純 Python `ml_alone.score()` 對 LightGBM 全部行 ≤1e-9；正式 `features()` 對 `alone_inputs()` 逐位一樣；
+3. `parity.py`：正式每日入口同訓練表 builder 用同一份今日 DB、同一套 as-of 規則。至少 300 場砌到、逐欄一致同全部 logit 差 ≤1e-6 先過。只證明程式一致，唔證明歷史時點。
+
+按 manifest，按日重訓對到 34,398 場、302 日，逐日 log-loss 總和最大差 1.99e-13。純 Python 對 LightGBM 最大差 0，輸入欄一致。程式一致性抽查 400 場，有 387 場兩路都砌到，逐欄一致，最大 logit 差 0。6 場缺 v2 評分，7 場缺場地。
+
+**特徵同一份 code**：`tennis_official.py` 嘅 `raw_facts／official／row_for 計欄` 同 `dim_confirm build.py` 嘅 v2 評分換算搬入
+`tennis_wc/model/features/ml_inputs.py`，兩個研究程式改 import 返（-11 第 10 節第 2 步）。每日數字照 build.py 寫 CSV 嘅 `%.7g` 進位。
+
+**逐欄資料時點（落注時拎唔拎到）**
+| 欄 | 來源 | 時點規則 | 每日版 |
+|---|---|---|---|
+| z_rating_overall／z_rating_surface | `player_elo_history_v2` `start_of_day_rating` | 當日之前賽果（唔含當日） | 同；冇就成場退返舊公式 |
+| z_*_edge（round／form／level／rank／serve） | 正式組件（`_component_probabilities`） | 往績 `match_date < 當日` 而且（13 日前或當日 00:00 UTC 前已入庫） | 同（`official()` 冇開賽時間 = 同訓練一樣） |
+| z_rating_rank_gap／has_rank | 排名（`RankingReader`） | 當日之前已公佈 | 同；live 可以用 current_rank 後備（≤2 日，正式規則） |
+| z_serve_*、z_form_n90／win10／opponent、z_level_n／surface_n、z_rank_top_n、z_rating_n | `raw_facts`（Sackmann／tennismylife） | 同上 as-of 規則、近 364 日 | 同 |
+| x_hv／x_awt／x_dist | 賽事級別、巡迴賽、場地 | 賽前已知 | 每日用賽事設定（`tournament_levels`）。A 缺場地時用定價及開賽前已入庫嘅同站場地版本（`historical_fixture_surfaces`），`pricing.model.ml_alone.surface_source` 記低來源。級別／巡迴賽唔喺訓練範圍 = 退返舊公式 |
+
+已知差異（parity 會量，唔改模型遷就）：① 訓練表日期 = 賽事開始日，每日版 = 真比賽日，比較遲嘅輪次每日版會多睇到同一賽事較早輪次；
+② 訓練表嘅往績多數係事後補入庫，近 13 日幾乎全部唔計，每日版入庫及時就計入；③ Sackmann WTA 2026-05 之後停更，WTA 原始往績欄 live 可能變稀
+（`parity.py --live-days` 只報覆蓋率診斷）。兩邊場地、級別同有效往績一致時，A 重用正式球員特徵；有差異就用訓練規則計。
+
+**唯讀效能核對**：真 DB、凍結模型同賽前模擬截點，每邊四次取中位數。26930 補到往年泥地，A 真正出分，關／開係 0.935／0.977 秒（+4.5%）。
+23667 用正式硬地同相同往績，只砌兩位球員嘅特徵各一次，關／開係 1.010／1.020 秒（+1.0%）。兩場 A 輸入都同共用訓練 builder 逐欄一致。
+12 月真 DB 有 266 場 Sportsbet 挑戰賽單打（已剔除名稱帶 `Doubles` 或 `Dbls` 嘅雙打），78 場查到往年場地版本。用開賽前 1 秒做模擬截點，53 場真係行到 A，23 場欠 v2 評分，2 場嘅場地未到截點。
+
+**用到正式勝率嘅位置**：`match_pricing.price_match_snapshot`（揀邊、edge、分段風險、公平價、最低可接受賠率）→ `predictions`；
+`pricing/props.py`（所有盤口用 p_a）→ `prop_tracker` → `select/featured.py`（edge／EV／max20／揀注）；`publish/daily_view.py`（顯示）；
+`select/betfair_clv.py`；`engine_api.py`；`select/elo_forward.py`（已改：A 上線後照比 v2 公式對 v1）。門檻一個都冇改。
+淡季沒有有效 A 對照；精選影響靠預先登記嘅撤回監察，未有有效重播結果。
+
+**撤回監察（上線前寫死）**：`select/ml_forward.py`；只計 A 真係用咗嘅場次；預測要早過開波同賽果；3,000 場（最少 20 個賽日）判一次；
+A 減舊公式 log-loss 按賽日 bootstrap 95% CI **下界 > 0 → 建議撤回**，否則維持試上線；夠數推 Telegram（`telegram.forward_milestone`），
+總板（`publish_forward_board`）列「網球機器學習勝率・試上線・forward 監察中」。退回 = `TENNIS_ML_ALONE=0`。dashboard 同精選 card 標同一標籤，tooltip 講明未證明贏莊家。

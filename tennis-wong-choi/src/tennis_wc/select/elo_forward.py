@@ -19,7 +19,17 @@ def verdict(result) -> str | None:
     return "建議退回" if result["rollback"]["ci"][0] > 0 else "維持"
 
 
-def comparison(conn, since, limit=None):
+def v2_pair(model):
+    """(新版, 舊版) 球員 A 勝率；唔係 v2 就 None。正式勝率換咗機器學習（EXP-20261227-02）嗰陣，
+    「新版」照用 v2 公式嗰個數（ml_alone.formula_probability），呢個監察嘅意思唔變。"""
+    if model.get('elo_version') != 'v2':
+        return None
+    ml = model.get('ml_alone') or {}
+    p = ml['formula_probability'] if ml.get('used') else model['player_a_probability']
+    return float(p), float(model['rollback']['player_a_probability'])
+
+
+def comparison(conn, since, limit=None, pick=v2_pair):
     conflicts = conflicting_result_matches(conn)
     rows = conn.execute('''SELECT m.id, m.match_date, m.player_a_id, m.player_b_id,
         m.market_event_id, m.start_time_utc, r.winner_player_id,
@@ -58,12 +68,11 @@ def comparison(conn, since, limit=None):
                  fixture['start_time_utc'], row['created_at'], first_result)).fetchone()[0]
             if not valid or fixture['id'] != row['id'] or fixture['player_a_id'] != row['player_a_id'] or fixture['player_b_id'] != row['player_b_id']:
                 continue
-            model = pricing['model']
-            if model.get('elo_version') != 'v2':
+            pair = pick(pricing['model'])
+            if pair is None:
                 matches.add(row['id'])
                 continue
-            p = float(model['player_a_probability'])
-            old = float(model['rollback']['player_a_probability'])
+            p, old = pair
             if not all(0 < x < 1 for x in (p, old)) or row['winner_player_id'] not in (row['player_a_id'], row['player_b_id']):
                 continue
             event = row['market_event_id']

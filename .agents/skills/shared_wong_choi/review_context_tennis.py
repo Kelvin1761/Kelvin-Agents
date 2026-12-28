@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 import sys
 from pathlib import Path
@@ -59,23 +60,46 @@ def pregame_text(con: sqlite3.Connection, match_id: int, features: list[dict[str
             lines.append(f"- {label}：{_show(value)}" + (f"（警告：{'、'.join(warnings)}）" if warnings else ""))
     if len(seen) != 2:
         return None
-    return "\n".join(lines + _elo_v2_lines(con, match_id, prediction_id)) + "\n"
+    return "\n".join(lines + _prediction_elo_lines(con, match_id, prediction_id)) + "\n"
 
 
-def _elo_v2_lines(con: sqlite3.Connection, match_id: int, prediction_id: int | None) -> list[str]:
-    """正式勝算用新版實力分嗰場，寫明定價嗰刻封印嗰個預測用嘅數；上面嗰兩個 Elo 係舊版讀法。"""
+def _ml_elo_lines(inputs: Any) -> list[str]:
+    heading = "## 正式勝率用機器學習 A（上面球員快照嘅 Elo 只作對照）"
+    if isinstance(inputs, dict) and not inputs.get("missing"):
+        surface = inputs.get("surface")
+        overall, on_surface = inputs.get("z_rating_overall"), inputs.get("z_rating_surface")
+        if isinstance(surface, str) and surface.strip() and all(
+            type(x) in (int, float) and math.isfinite(x) for x in (overall, on_surface)
+        ):
+            return [heading, f"- 場地：{surface}",
+                    "- Elo 輸入係球員 A 相對球員 B 嘅對數勝算，正值偏向 A，負值偏向 B。",
+                    f"- 整體 Elo log-odds：{overall}", f"- 場地 Elo log-odds：{on_surface}"]
+    return [heading, "- A 嘅場地或 Elo 封存輸入未齊。"]
+
+
+def _prediction_elo_lines(con: sqlite3.Connection, match_id: int, prediction_id: int | None) -> list[str]:
+    """按定價證據指住嗰個預測，分清 A 嘅相對勝算同舊公式嘅個人實力分。"""
+    lines = []
     try:
         row = con.execute("SELECT pricing_json FROM predictions WHERE match_id=? AND id=?",
                           (match_id, prediction_id)).fetchone()
         payload = json.loads(row[0])
-        if payload["pricing"]["model"].get("elo_version") != "v2":
+        model = payload["pricing"]["model"]
+        snapshot = payload.get("feature_snapshot")
+        used = model["ml_alone"]["used"] if "ml_alone" in model else False
+        if type(used) is not bool:
             return []
-        sides = payload["feature_snapshot"]["shadow_backbone"]
+        if used:
+            lines = _ml_elo_lines(snapshot.get("ml_alone_inputs") if isinstance(snapshot, dict) else None)
+        if model.get("elo_version") != "v2":
+            return lines
+        sides = snapshot["shadow_backbone"]
         rows = [f"- {label}：整體 {_show(sides[key]['overall'])}／場地 {_show(sides[key]['surface'])}"
                 for label, key in (("球員 A", "player_a"), ("球員 B", "player_b"))]
     except (sqlite3.Error, AttributeError, KeyError, TypeError, ValueError):
-        return []
-    return ["## 正式勝算實際用嘅實力分（開波前最新；上面嘅 Elo 係舊版，只作對照）", *rows]
+        return lines
+    heading = "## 舊公式 v2 實力分（只作對照）" if used else "## 正式勝算實際用嘅實力分（開波前最新；上面嘅 Elo 係舊版，只作對照）"
+    return [*lines, heading, *rows]
 
 
 def postgame_lines(con: sqlite3.Connection, match_id: int) -> list[str]:
