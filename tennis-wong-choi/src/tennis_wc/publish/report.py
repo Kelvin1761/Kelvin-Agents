@@ -36,7 +36,7 @@ def drive_dir(match_date: str) -> Path:
 def render(match_date: str) -> str:
     from tennis_wc.pricing.families import family_for_market
     from tennis_wc.publish import daily_view
-    from tennis_wc.select.featured import FAMILY_LABELS
+    from tennis_wc.select.featured import FAMILY_LABELS, count_label
 
     with get_connection() as conn:
         view = daily_view.build(conn, match_date)
@@ -52,7 +52,7 @@ def render(match_date: str) -> str:
     lines = [f"Tennis Wong Choi｜{match_date}", ""]
     # K253 第 4 點：先列預測，再列值得考慮嘅注；兩段分開。
     lines += daily_view.prediction_lines(view) + [""]
-    lines.append(f"值得考慮嘅注：精選 {len(featured)}／10（一場一注，每注 1 單位；{daily_view.PAPER_NOTICE}）")
+    lines.append(f"值得考慮嘅注：精選 {count_label(len(featured), match_date)}（一場一注，每注 1 單位；{daily_view.PAPER_NOTICE}）")
     for f in featured:
         lines.append(f"  #{f['rank']} {f['match_label']}｜{f['feed_market_name'] or ''} → "
                      f"{f['feed_selection_name'] or f['selection']}｜賠率 {f['odds']:.2f}｜edge {f['edge']:+.3f}")

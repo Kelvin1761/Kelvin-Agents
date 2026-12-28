@@ -86,6 +86,25 @@ def test_k253_thresholds_unchanged_and_apply_on_every_date(db, monkeypatch):
     assert (F.ODDS_CAP, F.MAX_DISAGREEMENT, F.MAX_PER_DAY, F.MIN_DATA_QUALITY) == (3.0, 0.20, 10, 0.65)
 
 
+def test_new_rule_has_no_daily_cap_but_older_days_keep_ten(db, monkeypatch):
+    monkeypatch.setattr(F, "RULE", F.K253_RULE)
+    pool = [cand(i, i, edge=0.05 + i / 1000) for i in range(1, 26)]
+    assert F.daily_cap("2026-12-28") == 10 and F.daily_cap(F.K253_SINCE) is None
+    assert len(F.choose(pool, set(), F.daily_cap(F.K253_SINCE))) == 25
+    assert len(F.choose(pool, set(), F.daily_cap("2026-12-28"))) == 10
+    # 一場一注照舊，已出過嘅場次唔再出
+    assert len(F.choose(pool + [cand(99, 1, edge=0.19)], {2}, None)) == 24
+    assert F.count_label(12, F.K253_SINCE) == "12 注" and F.count_label(3, "2026-12-28") == "3／10 注"
+
+
+def test_record_takes_every_qualifier_across_passes(db, monkeypatch):
+    monkeypatch.setattr(F, "RULE", F.K253_RULE)
+    monkeypatch.setattr(F, "rule_pool", lambda conn, pool, *a, **k: pool)
+    first = F.record(db, F.K253_SINCE, "21:00", pool=[cand(i, i) for i in range(1, 16)])
+    more = F.record(db, F.K253_SINCE, "23:00", pool=[cand(i, i) for i in range(1, 19)])
+    assert (len(first), len(more)) == (15, 3) and more[-1]["rank"] == 18
+
+
 def test_legacy_rules_are_untouched():
     # conftest 釘咗 MAX20_RULE：冇級別限制（唔讀 DB），賠率上限照按日子
     pool = [cand(1, 99, odds=3.5), cand(2, 98, edge=0.3)]

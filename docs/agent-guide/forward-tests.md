@@ -18,7 +18,7 @@
   喺每日覆盤後檢查，250／600 注第一次夠數推 Telegram（state：`data/logs/featured-forward-state.json`）。
   新開 tennis forward 測試要喺同一處加。精選 shadow arm（紙上、唔發、唔上板）登記喺 `tennis_wc/select/featured_shadow.py` 嘅 `ARMS`，
   由 `shadow_forward_milestones` 推（現有 `cap3`：賠率 <3.0，EXP-20261116-14；`no_game_hcp`：剔走全場讓局，EXP-20261120-51；`max_disagree20`：唔揀模型同市場差距 >20pp，EXP-20261125-10）。Tennis 投注推送只有精選（**23:00 主 card**，包 21:00 靜靜揀咗嗰批；09:00 補充；Kelvin 2026-11-20 由 21:00 改）。
-  **K253 執屋（Kelvin 2026-12-28 批）**：精選揀注規則合成一條（`featured.rule_pool`；新規則名 `featured-k253-v1`，由零計，加「只做巡迴賽／WTA125／挑戰賽」，其餘門檻數值不變）。
+  **K253 執屋（Kelvin 2026-12-28 批）**：精選揀注規則合成一條（`featured.rule_pool`；新規則名 `featured-k253-v1`，由零計，加「只做巡迴賽／WTA125／挑戰賽」，其餘門檻數值不變；每日 10 注上限喺開始收數之前取消，合資格全出，Kelvin 2026-12-28、K256）。
   `featured-k253-v1` 由 2026-12-29 賽日起獨立計，`forward_milestone` 同總板登記。首次有 250 注已結算（唔計 VOID）就按賽日同封存順位取首 250 注，報一次 ROI 同 95% bootstrap CI，凍結樣本、數字同訊息。通知失敗重試原訊息，系統唔會自動改規則。
   shadow arm `no_odds_cap`、`no_game_hcp`、`max_disagree20`、`no_data_gate` 由 `featured.K253_SINCE` 起停收新注（`ShadowArm.stopped_since`；紀錄、已凍結判決保留，總板標「已停」）；
   `cap3` 剔爭議賽果後「已結算＋未結算」夠 250 就停收（`stop_after`），250 判完唔會再判 600。終判保留同期舊規則數字，只有生效後曾讀唔到凍結狀態嘅輪次先會報缺輪。保留：`pre_max20`（舊現役規則撤回對照）、`elo_v2`、最早價走勢。
