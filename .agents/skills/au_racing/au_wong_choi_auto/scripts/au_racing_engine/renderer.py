@@ -351,6 +351,8 @@ def render_race_markdown(logic_data: dict, meeting_dir: Path | None = None) -> s
         "## [第二部分] 🛡️ 戰馬矩陣剖析",
         "",
     ]
+    if any((h.get("python_auto") or {}).get("lpos_status") == "input_error" for h in horses.values()):
+        lines.extend(["分段輸入讀取失敗，今場沿用扣位調整前嘅分數。", ""])
     if market_ref.get("runners") or market_ref.get("note"):
         lines.extend([_market_ref_note(market_ref), ""])
     for horse_num, horse in _horses_by_rank(horses):

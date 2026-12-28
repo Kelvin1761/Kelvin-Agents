@@ -35,6 +35,21 @@ def test_foreign_starts_opt_in_and_local_evidence(monkeypatch):
     assert foreign_scored.hk_starts({'_data': {'total_starts': 10}}) == 10
 
 
+def test_verified_hk_starts_counts_actual_runs_in_detail(monkeypatch):
+    monkeypatch.delenv('WC_HKJC_FIX_FOREIGN_STARTS', raising=False)
+    horse = {'hk_starts': 0, 'hk_starts_source': 'facts_hk_starts', '_data': {}}
+    for finishes, expected in [
+        (['退出名 -', 'WV名 -', 'WX', 'VOID名 -', '名 -', ''], 0),
+        (['5名 2.5', '1 平頭馬名 0', 'PU名 -', 'DNF', 'WV名 -'], 4),
+        (['SCR名 -', 'TNP名 -'], 2),  # EXP-20261216-18 count semantics
+    ]:
+        horse['_data']['recent_6_detail'] = ' | '.join(
+            f'第{i}仗(01/11/2026 第三班): {finish}' for i, finish in enumerate(finishes, 1))
+        assert foreign_scored.hk_starts(horse, _legacy=True) == len(finishes)
+        assert foreign_scored.hk_starts(horse) == expected
+        assert foreign_scored.hk_starts(horse) == expected
+
+
 def test_flags_and_csv_and_tags(monkeypatch):
     import csv
     import io

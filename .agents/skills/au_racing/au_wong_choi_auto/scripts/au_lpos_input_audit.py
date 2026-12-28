@@ -74,7 +74,7 @@ def audit_inputs(race, mobile):
             name = _norm(runner["name"])
             if not name or _norm(row["name"]) != name:
                 raise ValueError("misaligned runner")
-            if row["status"] in ("no_prerace_page", "no_history") and row.get("lpos") is None:
+            if row["status"] in ("no_prerace_page", "no_history", "input_error") and row.get("lpos") is None:
                 outcome = "placeholder_unused"
             elif row["status"] == "ok":
                 if guide is None:

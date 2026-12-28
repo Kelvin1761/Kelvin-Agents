@@ -469,7 +469,8 @@ class FactsSectionRefreshTests(unittest.TestCase):
             },
         }
         with tempfile.TemporaryDirectory() as tmp:
-            folder = Path(tmp)
+            folder = Path(tmp) / "2026-11-01 Randwick Race 1-8"
+            folder.mkdir()
             facts_path = folder / "11-01 Race 3 Facts.md"
             facts_path.write_text(MODERN_FACTS, encoding="utf-8")
             formguide_path = folder / "11-01 Race 3 Formguide.md"
@@ -510,7 +511,8 @@ class FactsSectionRefreshTests(unittest.TestCase):
             },
         }
         with tempfile.TemporaryDirectory() as tmp:
-            folder = Path(tmp)
+            folder = Path(tmp) / "2026-11-01 Randwick Race 1-8"
+            folder.mkdir()
             facts_path = folder / "11-01 Race 3 Facts.md"
             facts_path.write_text(MODERN_FACTS, encoding="utf-8")
             formguide_path = folder / "11-01 Race 3 Formguide.md"

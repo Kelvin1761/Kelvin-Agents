@@ -206,6 +206,23 @@ def test_formguide_runs_reads_race_l600_and_position_skipping_trials():
     assert runs == {"2026-11-01": {"race_l600": 35.5, "pos800": 3, "starters": 9}}
 
 
+def test_bad_race_l600_is_local_to_one_run(caplog):
+    from au_racing_engine.data_prep import _formguide_run_context
+
+    run = "Moe R2 2026-11-01 1200m cond:Good 3rd@800m starters:9"
+    broken = run + " RaceL600:34..5"
+    other = run.replace("11-01", "10-01") + " RaceL600:35.50"
+    text = "[1] Alpha (1)\n" + broken + "\n" + other + "\n[2] Beta (2)\n" + run
+    expected = {"race_l600": None, "pos800": 3, "starters": 9}
+    for _ in range(2):
+        rows = fwd.formguide_runs(text)
+        assert rows["alpha"] == {"2026-11-01": expected, "2026-10-01": dict(expected, race_l600=35.5)}
+        assert rows["beta"] == {"2026-11-01": expected}
+    assert "34..5" in caplog.text and "RaceL600" in caplog.text
+    assert "race_l600" not in _formguide_run_context(broken)
+    assert _formguide_run_context(other)["race_l600"] == 35.5
+
+
 # ---------------------------------------------------------------- EXP-20261120-87 回填
 def _meeting(root, day, venue, races):
     d = root / f"{day} {venue} Race 1-{max(races)}"

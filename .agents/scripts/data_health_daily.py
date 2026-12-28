@@ -1058,6 +1058,7 @@ def au_sectional_check(now: float, *, root: Path | None = None, runs: Path | Non
         ok = stats.get("ok", 0)
         history = stats.get("no_history", 0)
         identity = stats.get("identity_mismatch", 0)
+        input_errors = stats.get("input_error", 0)
         changed = stats.get("missing_moved", 0)
         legacy = report["creation_only"].get("races", 0)
         summary = [f"{day} 有完成時間嘅封存 {sealed}/{total} 場"]
@@ -1089,6 +1090,8 @@ def au_sectional_check(now: float, *, root: Path | None = None, runs: Path | Non
             summary.append(f"{pages} 場評分時全場未用到分段頁")
         if partial := au_sectional_audit.partial_summary(stats):
             summary.append(partial)
+        if input_errors:
+            summary.append(f"{input_errors} 匹分段輸入讀取失敗")
         if identity:
             summary.append(f"{identity} 匹身份對唔上")
         if changed:
@@ -1097,7 +1100,7 @@ def au_sectional_check(now: float, *, root: Path | None = None, runs: Path | Non
             summary.append("取消場次未能核實，保留原場數")
         if missing or sealed + legacy != total or identity or changed or splits.get("placeholder_impact"):
             state = "error"
-        elif (legacy or not expected["known"] or pages or stats.get("no_prerace_page")
+        elif (legacy or not expected["known"] or pages or input_errors or stats.get("no_prerace_page")
               or splits.get("unavailable") or splits.get("cell_invalid") or exposure or source_problems
               or report.get("unverified_cancellation")):
             state = "warn"
@@ -1105,7 +1108,7 @@ def au_sectional_check(now: float, *, root: Path | None = None, runs: Path | Non
             state = "ok" if total else "dormant"
         return {**source, "status": state, "error": "，".join(summary),
                 "runtime": {"code": "sectional", "samples": total, "sealed": sealed, "pages": pages, "legacy": legacy,
-                            "horses": horses, "covered": ok, "no_history": history,
+                            "horses": horses, "covered": ok, "no_history": history, "input_error": input_errors,
                             "moved": changed, "missing_venues": missing, "mismatched": identity,
                             "invalid_cells": splits.get("cell_invalid", 0),
                             "placeholder_impact": splits.get("placeholder_impact", 0),

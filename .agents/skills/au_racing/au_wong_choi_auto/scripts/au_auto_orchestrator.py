@@ -10,6 +10,7 @@ import math
 
 import argparse
 import json
+import logging
 import re
 import statistics
 import sys
@@ -76,26 +77,35 @@ def _apply_lpos(logic_data: dict, logic_path: Path, scored_at: datetime) -> None
             horse["python_auto"]["lpos_status"] = "identity_mismatch"
         return
     try:
+        candidates = [p for p in mobile.load_prerace(day, before=scored_at)
+                      if p.get("day") == day and venue_key(p.get("venue", "")) == venue_key(venue)
+                      and str(p.get("race")) == race and type(p.get("event_id")) is int]
+        if not candidates:
+            return
         timetable = json.loads((logic_path.parent / "Race_Start_Times.json").read_text(encoding="utf-8"))
         if venue_key(timetable.get("venue", "")) != venue_key(venue) or int(race) in timetable.get("abandoned", []):
             return
         start = timetable["races"][race]
         if not isinstance(start, (str, int, float)) or isinstance(start, bool):
-            return
+            raise ValueError(f"invalid start time for race {race}: {start!r}")
         jump = (datetime.fromtimestamp(start, timezone.utc) if isinstance(start, (int, float))
                 else datetime.fromisoformat(start.replace("Z", "+00:00")))
         if jump.tzinfo is None or jump.utcoffset() is None:
+            raise ValueError(f"start time lacks a time zone: {start!r}")
+        pages = [p for p in candidates if valid_prerace_snapshot(
+            p, event_id=None, race_day=logic_day, scored_at=scored_at, jump_at=jump)]
+        if len(pages) != 1:
             return
-        pages = [p for p in mobile.load_prerace(day, before=scored_at)
-                 if p.get("day") == day and venue_key(p.get("venue", "")) == venue_key(venue)
-                 and str(p.get("race")) == race and type(p.get("event_id")) is int
-                 and valid_prerace_snapshot(p, event_id=None, race_day=logic_day,
-                                            scored_at=scored_at, jump_at=jump)]
         guides = list(logic_path.parent.glob(f"* Race {race} Formguide.md"))
-        if len(pages) != 1 or len(guides) != 1:
-            return
+        if len(guides) != 1:
+            raise ValueError(f"expected one Race {race} Formguide, found {len(guides)}")
         fg = formguide_runs(guides[0].read_text(encoding="utf-8"))
-    except (OSError, ValueError, TypeError, KeyError, OverflowError):
+        if not fg:
+            raise ValueError(f"no runner sections in {guides[0].name}")
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:
+        logging.warning("Lpos input error for %s: %s", logic_path, exc)
+        for horse in horses:
+            horse["python_auto"]["lpos_status"] = "input_error"
         return
     by_name = {}
     for runner in pages[0]["runners"]:

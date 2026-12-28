@@ -3,6 +3,8 @@ import sys
 from datetime import date
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).parents[1] / 'scripts'))
 sys.path.insert(0, str(Path(__file__).parents[2] / 'au_daily_auto'))
 import au_lpos_live_forward as live
@@ -101,7 +103,6 @@ def test_only_included_count_and_frozen_retry(tmp_path, monkeypatch):
 
 
 def test_cohort_retry_after_evaluation_error_uses_frozen_rows(tmp_path, monkeypatch):
-    import pytest
     monkeypatch.setattr(live, 'TARGET_RACES', 1)
     monkeypatch.setattr(live, 'collect', lambda root: [race()])
     monkeypatch.setattr(live, 'join_results', lambda rows: rows)
@@ -127,9 +128,9 @@ def test_explicit_dnf_and_dead_heat_are_included(tmp_path, monkeypatch):
     assert 'excluded_reason' not in result and result['rows'][-1]['pos'] == 99
 
 
-def test_collect_rejects_tampered_snapshot(tmp_path, monkeypatch):
+@pytest.mark.parametrize("status,baseline", [("ok", 70), ("input_error", 80)])
+def test_collect_rejects_tampered_snapshot(tmp_path, monkeypatch, status, baseline):
     import hashlib
-    import pytest
     from datetime import datetime, timezone, timedelta
     import corpus_paths
     import unified_reflector_core as core
@@ -138,7 +139,7 @@ def test_collect_rejects_tampered_snapshot(tmp_path, monkeypatch):
     snapshot = meeting / 'snapshot'
     snapshot.mkdir(parents=True)
     logic = snapshot / 'Race_1_Logic.json'
-    doc = {'horses': {'1': {'horse_number': 1, 'python_auto': {'ability_score': 80, 'score_pre_lpos': 70, 'lpos_status': 'ok'}}}}
+    doc = {'horses': {'1': {'horse_number': 1, 'python_auto': {'ability_score': 80, 'score_pre_lpos': baseline, 'lpos_status': status}}}}
     logic.write_text(json.dumps(doc))
     raw = logic.read_bytes()
     (snapshot / 'manifest.json').write_text(json.dumps({'files': [{'name': logic.name, 'bytes': len(raw), 'sha256': hashlib.sha256(raw).hexdigest()}]}))

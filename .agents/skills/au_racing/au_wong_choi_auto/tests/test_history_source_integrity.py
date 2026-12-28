@@ -65,7 +65,10 @@ class HistoryIntegrityTest(unittest.TestCase):
         self.assertEqual(pf['pf_runs'][1]['run_date'], '2025-11-22')
     def test_cached_trial_own_delta_is_refreshed_with_source_and_idempotent(self):
         with tempfile.TemporaryDirectory() as td:
-            facts = Path(td) / 'Race 4 Facts.md'; facts.write_text('')
+            folder = Path(td) / '2026-10-12 Test'
+            folder.mkdir()
+            facts = folder / 'Race 4 Facts.md'
+            facts.write_text('')
             facts.with_name('Race 4 Formguide.md').write_text('[2] Platinum Card (3)\nTamworth **(TRIAL)** R1 2025-11-04 1000m cond:Good $0 PF[L600 Delta: 0.18]')
             logic = {'horses': {'2': {'_data': {'pf_metrics': {'pf_aggregates': {'own_l600_delta_avg': .714}}}}}}
             self.assertEqual(refresh_pf_own_l600(logic, facts), 1)

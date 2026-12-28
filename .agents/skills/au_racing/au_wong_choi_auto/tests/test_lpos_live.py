@@ -12,7 +12,7 @@ import au_mobile_sectionals as mobile
 from au_racing_engine.renderer import render_race_csv, render_meeting_csv, overlay_metadata, render_race_markdown, _data_readout_lines, _display_tags
 
 
-def fixture(tmp_path, monkeypatch):
+def fixture(tmp_path, monkeypatch, *, stub_feature=True):
     folder = tmp_path / '2026-12-16 Randwick Race 1-8'
     folder.mkdir()
     (folder / 'Race_Start_Times.json').write_text(json.dumps({'venue': 'Randwick', 'races': {'1': '2026-12-16T04:00:00+00:00'}}))
@@ -25,7 +25,8 @@ def fixture(tmp_path, monkeypatch):
             'fetched_at': '2026-12-16T00:00:00+00:00', 'runners': [
                 {'number': 1, 'name': 'Alpha', 'runs': [{'value': 1.0}]},
                 {'number': 2, 'name': 'Beta', 'runs': [{'value': -1.0}]}]}
-    monkeypatch.setattr(common, 'lpos_avg4', lambda runs, fg, day, **kwargs: runs[0]['value'])
+    if stub_feature:
+        monkeypatch.setattr(common, 'lpos_avg4', lambda runs, fg, day, **kwargs: runs[0]['value'])
     monkeypatch.setattr(mobile, 'store_dir', lambda root=None: tmp_path / 'cache')
     cache = tmp_path / 'cache' / '_prerace' / '2026-12-16'
     cache.mkdir(parents=True)
@@ -79,6 +80,85 @@ def test_disabled_and_missing_or_late_snapshots(tmp_path, monkeypatch):
     assert render_race_csv(copy.deepcopy(data)) == old_csv
     assert render_race_markdown(copy.deepcopy(data)) == old_md
     assert json.dumps(overlay_metadata(data['horses']), sort_keys=True) == old_metadata
+
+
+def test_bad_run_does_not_disable_the_field(tmp_path, monkeypatch, caplog):
+    path, initial, cache, page = fixture(tmp_path, monkeypatch, stub_feature=False)
+    cutoff = datetime(2026, 12, 16, 1, tzinfo=timezone.utc)
+    run = {"kmh": dict.fromkeys(("400m", "200m", "Fnsh"), 60)}
+    for runner in page["runners"]:
+        runner["runs"] = [dict(run, date=day) for day in ("2026-12-16", "2026-12-15", "2026-12-14")]
+    (cache / "10.json.gz").write_bytes(gzip.compress(json.dumps(page).encode()))
+    guide, = path.parent.glob("* Formguide.md")
+    line = "Moe R2 {} 1200m cond:Good 3rd@800m starters:9 RaceL600:{}\n"
+    text = ("[1] Alpha (1)\n" + line.format("2026-12-15", "34..5") + line.format("2026-12-14", "35.5")
+            + line.format("2026-12-16", "45.0") + "[2] Beta (2)\n" + line.format("2026-12-15", "34.2"))
+    def score(source):
+        guide.write_text(source)
+        data = copy.deepcopy(initial)
+        auto._apply_lpos(data, path, cutoff)
+        return [h["python_auto"] for h in data["horses"].values()]
+    clean = score(text.replace(" RaceL600:34..5", ""))
+    assert [a["lpos_status"] for a in clean] == ["ok", "ok", "identity_mismatch"]
+    assert clean[0]["lpos_adj"] > 0 and clean[1]["lpos_adj"] < 0
+    assert score(text) == clean == score(text)
+    assert "34..5" in caplog.text
+
+
+def test_unreadable_input_is_reported_and_retry_recovers(tmp_path, monkeypatch, caplog):
+    path, data, _, _ = fixture(tmp_path, monkeypatch)
+    cutoff = datetime(2026, 12, 16, 1, tzinfo=timezone.utc)
+    guide, = path.parent.glob("* Formguide.md")
+    good = guide.read_bytes()
+    guide.write_bytes(b"\xff")
+    for _ in range(2):
+        auto._apply_lpos(data, path, cutoff)
+        for number, base in enumerate((60, 70, 80), 1):
+            a = data['horses'][str(number)]['python_auto']
+            assert a['lpos_status'] == 'input_error'
+            assert a['lpos_avg4'] is None and a['lpos_adj'] == 0
+            assert a['score_pre_lpos'] == a['ability_score'] == base
+    assert path.name in caplog.text
+    assert '分段輸入讀取失敗' in render_race_markdown(copy.deepcopy(data))
+    guide.write_bytes(good)
+    auto._apply_lpos(data, path, cutoff)
+    assert data['horses']['1']['python_auto']['lpos_status'] == 'ok'
+
+
+def test_unusable_start_time_is_an_input_error_even_with_a_page(tmp_path, monkeypatch):
+    path, data, _, _ = fixture(tmp_path, monkeypatch)
+    table = path.parent / "Race_Start_Times.json"
+    for invalid in (False, "2026-12-16T04:00:00"):
+        table.write_text(json.dumps({"venue": "Randwick", "races": {"1": invalid}}))
+        auto._apply_lpos(data, path, datetime(2026, 12, 16, 1, tzinfo=timezone.utc))
+        assert all(h["python_auto"]["lpos_status"] == "input_error" for h in data["horses"].values())
+
+
+def test_missing_timetable_only_warns_when_the_race_has_a_page(tmp_path, monkeypatch, caplog):
+    path, data, cache, page = fixture(tmp_path, monkeypatch)
+    cutoff = datetime(2026, 12, 16, 1, tzinfo=timezone.utc)
+    table = path.parent / "Race_Start_Times.json"
+    timetable = table.read_bytes()
+    table.unlink()
+    snapshot = cache / "10.json.gz"
+    snapshot.unlink()
+
+    def statuses():
+        auto._apply_lpos(data, path, cutoff)
+        return [h["python_auto"]["lpos_status"] for h in data["horses"].values()]
+
+    assert statuses() == ["no_prerace_page"] * 3
+    for unrelated in (dict(page, race=2), dict(page, fetched_at=cutoff.isoformat())):
+        snapshot.write_bytes(gzip.compress(json.dumps(unrelated).encode()))
+        assert statuses() == ["no_prerace_page"] * 3
+    assert "Lpos input error" not in caplog.text
+    assert "分段輸入讀取失敗" not in render_race_markdown(copy.deepcopy(data))
+    snapshot.write_bytes(gzip.compress(json.dumps(page).encode()))
+    assert statuses() == ["input_error"] * 3
+    assert "Race_Start_Times.json" in caplog.text
+    assert [h["python_auto"]["ability_score"] for h in data["horses"].values()] == [60, 70, 80]
+    table.write_bytes(timetable)
+    assert statuses() == ["ok", "ok", "identity_mismatch"]
 
 
 def test_wrong_logic_meeting_never_changes_scores(tmp_path, monkeypatch):

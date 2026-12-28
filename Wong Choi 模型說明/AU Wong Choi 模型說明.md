@@ -188,6 +188,7 @@ P800 =（800 米位置 − 1）÷（出賽馬數 − 1）。
 加分 = 0.10 × 場內原分 pstdev × z。缺資料、同場不足兩個有效值或冇差距時 z = 0。
 
 資料來源：04:30 抓當日手機頁 `_prerace`，配合賽前 formguide；冇合資格頁面則加分為 0。
+單仗 RaceL600 格式錯誤會跳過嗰仗；全場分段輸入讀取失敗會記 `input_error`，沿用扣位調整前嘅分數。
 開關：`au_auto_orchestrator.py` 嘅 `LPOS_LIVE`。
 
 證據 EXP-20261116-22：log-lik +0.0057 [+0.0021, +0.0094]；AUC +0.008 [−0.001, +0.017]。
@@ -222,15 +223,16 @@ R1 Benter combiner 量到模型對最早賽前市場冇增量資訊）。
 
 ## 呢份文件由邊度嚟
 
-- 生成時間：`2026-12-27 22:11 AEDT`
-- Git commit：`94208262f`
+- 生成時間：`2026-12-28 14:02 AEDT`
+- Git commit：`b491e05fa`
 - Scoring contract：`au/raw-matrix-preparation-v2`
 - `__init__.py` 指紋：`7546bcfb74f5`
 - `class_rating.py` 指紋：`d9d48a2ab037`
-- `data_prep.py` 指紋：`7731394b68a0`
+- `data_prep.py` 指紋：`b17995d8f7c3`
 - `dimensions.py` 指紋：`51e49b51d9db`
 - `draw.py` 指紋：`fdd62d01acdd`
 - `engine_core.py` 指紋：`3e0ab24e1633`
+- `formguide.py` 指紋：`392b21c12452`
 - `formguide_dedupe.py` 指紋：`af814b92713f`
 - `full_time_speed.py` 指紋：`aa6726c3ff00`
 - `io_utils.py` 指紋：`e797e808d6f6`
@@ -242,7 +244,7 @@ R1 Benter combiner 量到模型對最早賽前市場冇增量資訊）。
 - `people_overlays.py` 指紋：`c16fcc97616a`
 - `pit.py` 指紋：`2f1c747dd2ff`
 - `preparation_cycle.py` 指紋：`221b8c3a3d90`
-- `renderer.py` 指紋：`a5bed1124ff2`
+- `renderer.py` 指紋：`6694eb058412`
 - `sb_full_time.py` 指紋：`6476ab566173`
 - `scoring.py` 指紋：`3ce03484f01a`
 - `source_alignment.py` 指紋：`a8fb592ab72e`
