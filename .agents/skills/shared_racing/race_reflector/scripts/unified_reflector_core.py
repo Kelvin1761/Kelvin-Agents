@@ -466,11 +466,82 @@ def find_existing_results_file(platform: str, meeting_dir: Path) -> Path | None:
     return hkjc["find_meeting_results_file"](meeting_dir, hkjc["get_season_results_roots"]())
 
 
+RACE_GAP = "冇確認賽果"
+
+
+def hkjc_results_problems(meeting_dir: Path, path: Path) -> list[str]:
+    """正式賽果檔對排位（Race_*_Logic.json）逐場核：每場要有確認賽果，每匹排位馬要出現（馬號或者退出行馬名）。
+
+    以前見檔即用：缺場、缺馬、暫定、壞檔都照評。HKJC 而家冇可讀嘅官方「本場取消」證據，
+    所以缺場先重抓一次，仍然缺就報警兼照評其他場；缺馬、壞檔先停。返回空 = 齊。"""
+    _add_sys_path(PROJECT_ROOT / ".agents/skills/hkjc_racing/hkjc_daily_auto")
+    from hkjc_result_position import is_confirmed_race, normalize_horse_name
+
+    def number(value):
+        text = str(value or "").strip()
+        return str(int(text)) if text.isdigit() else text
+
+    def name(value):
+        try:
+            return normalize_horse_name(value)
+        except ValueError:
+            return ""
+
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))  # UnicodeDecodeError 都係 ValueError
+    except (OSError, ValueError):
+        return [f"{path.name} 讀唔到或者唔係 JSON"]
+    if not isinstance(data, dict):
+        return [f"{path.name} 頂層唔係 object"]
+    day, venue = infer_hkjc_date_and_venue(meeting_dir, None)
+    cards = {int(m.group(1)): p for p in meeting_dir.glob("Race_*_Logic.json")
+             if (m := re.fullmatch(r"Race_(\d+)_Logic\.json", p.name))}
+    if not cards:
+        return ["搵唔到排位 Race_*_Logic.json，核對唔到賽果"]
+    problems = []
+    for race_no, card in sorted(cards.items()):
+        race = data.get(str(race_no))
+        if not is_confirmed_race(race, day, venue, race_no):
+            problems.append(f"R{race_no} {RACE_GAP}（缺場／取消／暫定／身份不符）")
+            continue
+        try:
+            horses = json.loads(card.read_text(encoding="utf-8")).get("horses")
+        except (OSError, ValueError, AttributeError):
+            horses = None
+        if not isinstance(horses, dict):
+            problems.append(f"R{race_no} 排位讀唔到，核對唔到馬匹")
+            continue
+        rows = [row for row in race["results"] if isinstance(row, dict)]
+        numbers = {number(row.get("horse_no")) for row in rows}
+        names = {name(row.get("horse_name")) for row in rows} - {""}
+        missing = sorted((n for n, h in horses.items() if number(n) not in numbers
+                          and name(h.get("horse_name") if isinstance(h, dict) else None) not in names),
+                         key=lambda n: (len(str(n)), str(n)))
+        if missing:
+            problems.append(f"R{race_no} 賽果缺馬：{', '.join(map(str, missing))}")
+    return problems
+
+
 def ensure_results_file(platform: str, meeting_dir: Path, results_url: str | None, force_extract: bool = False) -> Path:
+    def single_local_file() -> None:
+        local = sorted(meeting_dir.glob("*全日賽果.json"))
+        if len(local) > 1:  # 唔估用邊份，亦唔自動刪
+            raise SystemExit(f"❌ HKJC 同一賽日有多份賽果檔，停結：{[p.name for p in local]}")
+
+    if platform == "hkjc":
+        single_local_file()
     if not force_extract:
         existing = find_existing_results_file(platform, meeting_dir)
         if existing and existing.exists():
-            return existing.resolve()
+            problems = hkjc_results_problems(meeting_dir, existing) if platform == "hkjc" else []
+            if not problems:
+                return existing.resolve()
+            # 未齊／壞檔：重抓一次（install_results 只補未有效場次，壞檔會被原子取代）
+            print(f"⚠️ 現有賽果未齊，重新抓取：{'；'.join(problems)}")
+            if not results_url:
+                if all(RACE_GAP in item for item in problems):
+                    return existing.resolve()    # 同以前一樣照評其他場；上面已出聲
+                raise SystemExit(f"❌ HKJC 賽果未齊而且冇 results URL，唔評：{'；'.join(problems)}")
 
     if platform == "au":
         # AU 賽果由 Sportsbet cache 生成，零網絡請求，所以**唔需要** results URL。
@@ -515,6 +586,14 @@ def ensure_results_file(platform: str, meeting_dir: Path, results_url: str | Non
                 "   先跑 `.agents/skills/au_racing/sb_backfill_archive.py` 補 cache，再重試。"
             )
         raise SystemExit(f"❌ {DOMAIN_LABELS[platform]} 賽果擷取完成後仍然找不到輸出檔。")
+    if platform == "hkjc":
+        single_local_file()
+        problems = hkjc_results_problems(meeting_dir, extracted)
+        if problems and all(RACE_GAP in item for item in problems):
+            # 成場冇賽果（例如臨場取消，2026-11-14 沙田 R6）：唔好一場拖冧成日，照評其他場
+            print(f"⚠️ HKJC 重抓後仍有場次冇賽果，照評其他場，請核實係咪取消：{'；'.join(problems)}")
+        elif problems:
+            raise SystemExit("❌ HKJC 賽果重抓後仍未齊，唔評：" + "；".join(problems))
     return extracted.resolve()
 
 
