@@ -149,6 +149,7 @@ def sidecar(report_text, odds, package, legs, combo, quote, diagnostics) -> dict
     diagnostics = dict(diagnostics)
     research = diagnostics.pop("research", None)
     official = diagnostics.pop("featured_official", None)
+    estimates = diagnostics.pop("new_base_estimates", None)
     by_leg = {(l.player, l.team, MARKET[l.stat], l.line): l for l in legs}
     meta = package.get("meta") or {}
     model_id = model.probability_model_id()
@@ -201,6 +202,7 @@ def sidecar(report_text, odds, package, legs, combo, quote, diagnostics) -> dict
         "quote_attempts": {"1": quote} if quote else {},
         "review_candidates": [research] if research else [],
         "selection_diagnostics": diagnostics,
+        **({"new_base_estimates": estimates} if estimates else {}),
         **({"featured_official": official} if official else {}),
         "featured": [diagnostics["featured"]] if diagnostics.get("featured") else [],
         **({"featured_v1_shadow": [diagnostics["featured_v1_shadow"]] if diagnostics.get("featured_v1_shadow") else [],

@@ -501,6 +501,7 @@ def test_formal_featured_uses_new_probability_and_legacy_slots_keep_their_input(
     fields = {"p_new_base", "p_official", "official_source", "official_reason"}
     for key in ("legs", "two_way_legs"):
         on[key] = [{k: v for k, v in row.items() if k not in fields} for row in on[key]]
+    assert "new_base_estimates" not in off and on.pop("new_base_estimates")
     for key in ("featured_official", "report_sha256"):
         on.pop(key)
         off.pop(key, None)
@@ -591,3 +592,49 @@ def test_only_original_m3_legs_can_use_new_base(monkeypatch, absent):
             assert leg.p_official == leg.p_final
             assert leg.official_reason == f"not_m3:{leg.live_formula}"
     assert build_legs(odds, package)[0] == legs
+
+
+@pytest.mark.parametrize("case", ["on", "off", "missing", "conflict", "broken"])
+def test_player_estimates_from_the_single_scored_distribution(monkeypatch, case):
+    from nba_engine import run
+    from unittest.mock import Mock
+
+    class Fixture(_FakeModel):
+        def distributions(self, rows):
+            # Each stat has mass .25 at zero and .75 at 4, 8, 12 or 16.
+            pmfs = {}
+            for n, stat in enumerate(new_base.STATS, 1):
+                pmfs[stat] = np.zeros(41)
+                pmfs[stat][[0, 4 * n]] = [.25, .75]
+            return [pmfs for _ in rows]
+
+    odds, package = _game_m3(monkeypatch)
+    fake = Fixture()
+    load = Mock(return_value=fake)
+    monkeypatch.setattr(fake, "distributions", Mock(wraps=fake.distributions))
+    monkeypatch.setattr(new_base, "load_model", load)
+    monkeypatch.setenv(new_base.ENV, "0" if case == "off" else "1")
+    if case == "missing":
+        del package["new_base"]["features"]["AAA"]["AAA0"]
+    if case == "conflict":
+        package["new_base"]["features"]["BBB"]["AAA0"] = {"z_a": 1.}
+    if case == "broken":
+        load.side_effect = new_base.ModelUnavailable("sha_mismatch")
+
+    legs, combo, quote, diagnostics = run.analyse(odds, package, quote=lambda *_: None)
+    text = report.render(odds, package, legs, combo, quote, diagnostics)
+    payload = report.sidecar(text, odds, package, legs, combo, quote, diagnostics)
+    if case == "on":
+        assert set(payload["new_base_estimates"]) == {leg.player_id for leg in legs}
+        for leg in legs:
+            assert payload["new_base_estimates"][leg.player_id] == {
+                "player": leg.roster_name, "team": leg.team, "model_id": fake.model_id,
+                "pts": 3., "reb": 6., "ast": 9., "fg3m": 12.}
+        fake.distributions.assert_called_once()
+    else:
+        assert "new_base_estimates" not in payload
+        assert all(leg.p_official == leg.p_final for leg in legs)
+        fake.distributions.assert_not_called()
+    assert load.call_count == int(case != "off")
+    assert "new_base_estimates" not in payload["selection_diagnostics"]
+    assert not any("new_base_estimates" in row for row in payload["legs"])

@@ -40,12 +40,15 @@ def analyse(odds: dict, package: dict, *, quote=quote_combo, valid=quote_valid, 
     diagnostics["research"] carries it as the OBSERVE record dashboard tracking follows
     the B2 comparator is recorded separately.
     """
-    legs, skipped = build_legs(odds, package)
+    estimates = {}
+    legs, skipped = build_legs(odds, package, estimates=estimates)
     phase = (package.get("meta") or {}).get("season_phase")
     proposal, rule = select_c(legs, phase)
     b2, b2_rule = select_b2(legs, phase)
     diagnostics = {"sgm_rule": C_RULE, "rule": rule, "skipped": skipped, "candidates": len(legs), "banker_pool": pool_sizes(legs, phase),
                    "flags": dict(Counter(f for l in legs for f in l.flags))}
+    if estimates:
+        diagnostics["new_base_estimates"] = estimates
     # EXP-20261110-01 大細盤精選（紙上盤）: independent of B2 / SGM, never a bet.
     diagnostics["featured"] = None if phase == "PRESEASON" else featured.game_pick(odds, legs)
     if str((package.get("meta") or {}).get("date") or "")[:10] >= "2026-12-22":

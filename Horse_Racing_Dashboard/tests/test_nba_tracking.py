@@ -1439,3 +1439,100 @@ def test_official_featured_and_frozen_legacy_use_separate_picks_and_withdrawals(
     assert official_record['official_source'] == 'new_base' and official_record['ev'] == .311
     assert official['featured_trial']['tooltip'] == NEW_BASE_TOOLTIP and 'featured_trial' not in frozen
     assert official['records'] == frozen['records']
+
+
+def test_estimates_only_enrich_the_same_sealed_sgm_and_featured_slips(tmp_path):
+    day = '2026-12-29'
+    prod = publication(tmp_path, day=day)
+    refresh = publication(tmp_path, day=day, name='morning', role='final_refresh',
+                          created='2026-10-24T10:00:00+00:00')
+    estimates = dict(pts=21., reb=8., ast=5., fg3m=1.75)
+    block = {'123': dict(player='First Player', team='BOS', model_id='fixture', **estimates)}
+    row = dict(player='First Player', team='BOS', market='pts', line=20., p_final=.8,
+               official_source='new_base', p_new_base=.64, p_official=.7)
+    pick = dict(player=row['player'], team='BOS', market='pts', side='under', ou_line=19.5,
+                milestone_line=20., p_model=.3, p_fair=.25, edge=.05, price=3.5, official_source='new_base')
+    for snapshot in (prod, refresh):
+        _patch_sidecar(snapshot, legs=[row], featured_official={'featured': [pick], 'label': 'fixture', 'tooltip': 'fixture'})
+    _patch_sidecar(refresh, new_base_estimates={'123': dict(block['123'], pts=99.)})
+
+    def cards():
+        data = build_tracking([tmp_path], tmp_path, lambda *a, **kw: (True, []),
+                              target_date=day, cards_only=True, official_featured=True)
+        return [data[name][0] for name in ('records', 'featured_records')]
+
+    old = cards()
+    assert all('new_base_estimates' not in record['legs'][0]['why'] for record in old)
+    _patch_sidecar(prod, new_base_estimates=block)
+    current = cards()
+    assert cards() == current
+    for record in current:
+        assert record['snapshot_id'] == prod.name
+        assert record['legs'][0]['why'].pop('new_base_estimates') == estimates
+    assert current == old
+
+
+@pytest.mark.parametrize('bad', ['team', 'player_id', 'partial', 'duplicate', 'nonfinite'])
+def test_estimates_reject_contradictory_or_incomplete_identity_and_values(bad):
+    from services.nba_tracking import _why
+    row = dict(player='First Player', team='BOS', player_id='1', official_source='new_base')
+    record = dict(player='First Player', team='BOS', model_id='fixture', pts=21., reb=8., ast=5., fg3m=0.)
+    block = {'1': record}
+    assert _why(row, {'new_base_estimates': block})['new_base_estimates']['fg3m'] == 0.
+    if bad == 'team':
+        row['team'] = 'NYK'
+    elif bad == 'player_id':
+        row['player_id'] = '2'
+    elif bad == 'duplicate':
+        del row['player_id']
+        block['2'] = record
+    elif bad == 'partial':
+        del record['reb']
+    else:
+        record['pts'] = float('nan')
+    assert 'new_base_estimates' not in _why(row, {'new_base_estimates': block})
+
+
+def test_shadow_estimates_use_the_ticket_snapshot_and_never_rewrite_frozen_fields(tmp_path):
+    from services.nba_tracking import _with_ou_leg_why
+    prod = publication(tmp_path)
+    refresh = publication(tmp_path, name='refresh', role='final_refresh')
+    estimates = dict(pts=21., reb=8., ast=5., fg3m=1.75)
+    row = dict(player='First Player', team='BOS', market='pts', line=20., p_final=.8)
+    for snap, points in [(prod, 21.), (refresh, 99.)]:
+        _patch_sidecar(snap, legs=[row], new_base_estimates={'1': {
+            **estimates, 'pts': points, 'player': row['player'], 'team': 'BOS', 'model_id': 'fixture'}})
+    reports = {(DAY, TAG): [s / f'Game_{TAG}_Full_Analysis.md' for s in (refresh, prod)]}
+    for leg in [row, dict(row, ou_line=19.5, side='under', p_model=.2)]:
+        ticket = dict(day=DAY, game_tag=TAG, snapshot_id=prod.name, legs=[leg])
+        def enrich(snapshot):
+            result, = _with_ou_leg_why([dict(ticket, snapshot_id=snapshot)], reports, estimates_only=True)
+            return result['legs'][0]
+        assert enrich(prod.name) == dict(leg, why={'new_base_estimates': estimates})
+        assert enrich('missing') == leg
+
+
+def test_alias_estimates_require_the_matching_roster_id():
+    from services.nba_tracking import _why
+    row = dict(player='Cam Johnson', team='DEN', player_id='3138196')
+    block = {'3138196': dict(player='Cameron Johnson', team='DEN', model_id='fixture',
+                             pts=21., reb=8., ast=5., fg3m=0.)}
+    assert _why(row, {'new_base_estimates': block})['new_base_estimates']['fg3m'] == 0
+    assert 'new_base_estimates' not in _why(row, {'new_base_estimates': block}, dict(row, player_id='wrong'))
+
+
+def test_bet_return_estimates_ignore_refresh_even_with_identical_frozen_probability(tmp_path):
+    from services.nba_tracking import _bet_return_leg_why
+    prod = publication(tmp_path)
+    refresh = publication(tmp_path, name='morning', role='final_refresh', created='2026-10-24T10:00:00Z')
+    leg = dict(player='First Player', team='BOS', market='pts', line=20., p_final=.8)
+    reports = []
+    for snap, points in [(refresh, 99.), (prod, 21.)]:
+        _patch_sidecar(snap, legs=[dict(leg, explain={'avg': points})], new_base_estimates={'1': dict(
+            player=leg['player'], team='BOS', model_id='test', pts=points, reb=8., ast=5., fg3m=1.75)})
+        reports.append(snap / f'Game_{TAG}_Full_Analysis.md')
+    def why(at):
+        return _bet_return_leg_why(dict(game_tag=TAG, quoted_at=at), [leg], reports)[0]['why']
+    assert why('2026-10-24T09:00:00Z')['new_base_estimates']['pts'] == 21.
+    assert why('2026-10-24T09:00:00Z')['avg'] == 99.  # existing public field
+    assert 'new_base_estimates' not in why('2026-10-24T08:59:59Z')

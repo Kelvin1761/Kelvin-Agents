@@ -263,14 +263,14 @@ def _shadow_distribution(player, players, tip, fit, ratio):
     return pmf, reason or "ok"
 
 
-def _apply_official(legs, package):
+def _apply_official(legs, package, estimates=None):
     """齊料先換成場嘅底。舊公式、舊欄同 SGM 一律照原本計。"""
     # 冇盤或者已剔除嘅名單球員唔影響整場完整性；有計分盤口嘅球員全部都要齊料。
     required = {leg.player_id: leg.team for leg in legs}
     if any(required[leg.player_id] != leg.team for leg in legs):
-        distributions, reasons, reason = {}, {}, "conflicting_player_teams"
+        distributions, reasons, reason, model_id = {}, {}, "conflicting_player_teams", None
     else:
-        distributions, reasons, reason, _ = new_base.game_probabilities(package, required=required)
+        distributions, reasons, reason, model_id = new_base.game_probabilities(package, required=required)
     tails = []
     for leg in legs:
         pmf = distributions.get(leg.player_id, {}).get(leg.stat)
@@ -289,9 +289,15 @@ def _apply_official(legs, package):
             continue
         leg._p_official = model.ms2_prob(leg.stat, leg.price, p)
         leg.official_source = "new_base"
+        if estimates is not None and leg.player_id not in estimates:
+            estimates[leg.player_id] = {
+                "player": leg.roster_name, "team": leg.team, "model_id": model_id,
+                **{MARKET[stat]: math.fsum(i * mass for i, mass in enumerate(pmf))
+                   for stat, pmf in distributions[leg.player_id].items()},
+            }
 
 
-def build_legs(odds: dict, package: dict) -> tuple[list[Leg], dict]:
+def build_legs(odds: dict, package: dict, *, estimates=None) -> tuple[list[Leg], dict]:
     """All scoreable milestone legs of one game, plus counts of what was skipped and why."""
     away, home = odds["away_team"], odds["home_team"]
     season = (package.get("meta") or {}).get("roster_season")
@@ -424,5 +430,5 @@ def build_legs(odds: dict, package: dict) -> tuple[list[Leg], dict]:
                 # _shadow_distribution 同 three_point_shadow 保留俾研究／凍結評估用。
                 legs.append(leg)
     if legs and new_base.enabled():
-        _apply_official(legs, package)
+        _apply_official(legs, package, estimates)
     return legs, skipped

@@ -1172,3 +1172,24 @@ def test_record_snapshot_standalone(tmp_path, root, monkeypatch, mode):
     monkeypatch.delenv("PYTHONPATH", raising=False)
     for _ in range(2):
         assert "model_obs" in json.loads(subprocess.check_output(cmd, cwd=tmp_path))
+
+
+def test_player_estimates_leave_sealed_ledger_bytes_and_report_binding_intact(tmp_path):
+    snap = _snapshot(tmp_path, role="production", created=TIP - timedelta(hours=10),
+                     extraction="2026-10-22 00:30:00", legs=LEGS, combos=COMBO)
+    old, new = tmp_path / "before", tmp_path / "after"
+    now = TIP - timedelta(hours=9)
+    ledger.record_snapshot(snap, DAY, now=now, root=old)
+    report = snap / f"Game_{TAG}_Full_Analysis.md"
+    side = Path(str(report) + ledger.SIDECAR_SUFFIX)
+    payload = json.loads(side.read_text())
+    payload["new_base_estimates"] = {"1": {"player": "Jayson Tatum", "team": "BOS",
+                                          "model_id": "fixture", "pts": 25., "reb": 7., "ast": 5., "fg3m": 3.}}
+    side.write_text(json.dumps(payload))
+    counts = ledger.record_snapshot(snap, DAY, now=now, root=new)
+    assert counts["model_obs"] == len(LEGS) and counts["sgm_obs"] == len(COMBO)
+    assert ledger.record_snapshot(snap, DAY, now=now, root=new)["appended"] == 0
+    assert ledger.ledger_path(new, DAY).read_bytes() == ledger.ledger_path(old, DAY).read_bytes()
+    report.write_text(report.read_text() + "!")
+    counts = ledger.record_snapshot(snap, DAY, now=now, root=tmp_path / "tampered")
+    assert counts["model_missing"] == 1 and counts["model_obs"] == counts["sgm_obs"] == 0

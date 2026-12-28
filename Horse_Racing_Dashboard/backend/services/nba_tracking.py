@@ -13,8 +13,8 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 
-from .nba_published_analysis import verified_published_reports
-from .multisport_exporter import leg_identity
+from .nba_published_analysis import _time, verified_published_reports
+from .multisport_exporter import _read_json, leg_identity
 
 
 TRACKING_START_DATE = "2026-10-25"
@@ -247,25 +247,49 @@ def _featured_buffer(report, pick):
 def _featured_why(report, pick):
     """Kelvin 2026-12-02：精選都要有「點解揀」。O/U 線借同一球員同一 stat 嘅 milestone 腿（featured.py：
     over X.5 == ceil(X.5)+），所以分析數據就係嗰條腿嘅 explain／機率。只顯示，唔影響揀注或結算。"""
-    try:
-        sidecar = json.loads(Path(str(report) + '.market_legs.json').read_text())
-    except (OSError, ValueError, TypeError):
-        return None
+    return _milestone_why(_read_json(Path(str(report) + '.market_legs.json')), pick)
+
+
+def _milestone_why(sidecar, pick):
     row = next((l for l in sidecar.get('legs') or [] if isinstance(l, dict)
                 and l.get('player') == pick.get('player') and l.get('market') == pick.get('market')
                 and _number(l.get('line')) and _number(pick.get('milestone_line'))
                 and float(l['line']) == float(pick['milestone_line'])), None)
-    why = _why(row, sidecar)
+    why = _why(row, sidecar, pick)
     if why is not None and pick.get('official_source') == 'new_base':
         why.update(p_official=row.get('p_official'), p_new_base=row.get('p_new_base'))
     return why
 
 
 MIN_SGM_PRICE = 2.0   # 同 nba_engine.books.MIN_SGM_PRICE（兩間莊家共用；test 核對兩邊一致）
-LADBROKES_STAT = {'pts': 'PTS', 'reb': 'REB', 'ast': 'AST', 'fg3m': '3PM'}   # 同 SGM 卡嘅 stat 標籤
+MILESTONE_STATS = {'pts': 'PTS', 'reb': 'REB', 'ast': 'AST', 'fg3m': '3PM'}
 
 
-def _why(row, sidecar):
+def _estimate_fields(row, sidecar, leg=None):
+    """Join by ESPN ID when present. Older non-alias legs only store name and team."""
+    from nba_identity import roster_player_matches
+    leg = leg or row
+    if leg.get('team') and leg['team'] != row.get('team'):
+        return {}
+    if row.get('official_source') == 'legacy':
+        return {'new_base_unavailable': True}
+    block = sidecar.get('new_base_estimates')
+    if not isinstance(block, dict) or not row.get('player') or not row.get('team'):
+        return {}
+    matches = []
+    for pid, info in block.items():
+        if not isinstance(info, dict) or not pid or not info.get('model_id') or info.get('team') != row['team']:
+            continue
+        if any(src.get('player_id') and str(src['player_id']) != pid for src in (row, leg)):
+            continue
+        if roster_player_matches(row['player'], {'name': info.get('player'), 'player_id': pid}):
+            matches.append(info)
+    if len(matches) == 1 and all(_number(matches[0].get(k)) and matches[0][k] >= 0 for k in MILESTONE_STATS):
+        return {'new_base_estimates': {k: matches[0][k] for k in MILESTONE_STATS}}
+    return {}
+
+
+def _why(row, sidecar, leg=None, *, include_estimates=True):
     """What this leg was priced and picked from, for the dashboard's「點解揀」panel. Display only."""
     if not isinstance(row, dict):
         return None
@@ -278,6 +302,8 @@ def _why(row, sidecar):
     if not identity.startswith(('nba_engine:ms2m2:', 'nba_engine:ms2m3:')):
         out.update(p_s3=None, minutes_ratio_m2=None)   # 回退 v2 嘅報告唔顯示 M2 數字（Sol 12-03）
     out['rule'] = (sidecar.get('selection_diagnostics') or {}).get('rule')
+    if include_estimates:
+        out.update(_estimate_fields(row, sidecar, leg))
     return out
 
 
@@ -369,7 +395,7 @@ def _bet_return_days(ledger_root, reports=None):
     return result
 
 
-def _with_ou_leg_why(records, reports):
+def _with_ou_leg_why(records, reports, *, estimates_only=False):
     """大細腿借同一球員嘅 milestone 腿（over X.5 == ceil(X.5)+）嘅賽前分析。
 
     只認同一份快照、同一個模型機率（容差 1e-4，紀錄有四捨五入）；對唔上就冇，唔估。"""
@@ -377,16 +403,24 @@ def _with_ou_leg_why(records, reports):
     for record in records:
         report = next((p for p in reports.get((record.get('day'), record.get('game_tag')), [])
                        if Path(p).parent.name == record.get('snapshot_id')), None)
+        sidecar = _read_json(Path(str(report) + '.market_legs.json')) if report else {}
         legs = []
         for leg in record.get('legs') or []:
             why = leg.get('why')
-            if why is None and report is not None and _number(leg.get('ou_line')) and _number(leg.get('p_model')):
-                why = _featured_why(report, {**leg, 'milestone_line': math.ceil(leg['ou_line'])})
-                p = (why or {}).get('p_final')
+            line = leg.get('ou_line', leg.get('line'))
+            probability = leg.get('p_model', leg.get('p_final'))
+            if sidecar and _number(line) and _number(probability) and (why is None or estimates_only):
+                matched = _milestone_why(sidecar, {**leg, 'milestone_line': math.ceil(line)})
+                p = (matched or {}).get('p_final')
                 side_p = (1 - p if leg.get('side') == 'under' else p) if _number(p) else None
-                if side_p is None or abs(side_p - leg['p_model']) > 1e-4:
-                    why = None
-            legs.append({**leg, 'why': why})
+                if side_p is not None and abs(side_p - probability) <= 1e-4:
+                    if estimates_only:
+                        fields = {k: matched[k] for k in ('new_base_estimates', 'new_base_unavailable') if k in matched}
+                        if fields:
+                            why = {**(why or {}), **fields}
+                    else:
+                        why = matched
+            legs.append({**leg, 'why': why} if why is not None or not estimates_only else leg)
         out.append({**record, 'legs': legs})
     return out
 
@@ -396,13 +430,21 @@ def _bet_return_leg_why(pick, legs, reports):
     只認 p_final 同凍結卡一模一樣嗰條腿（即係揀注用嘅同一份快照）；對唔上就唔顯示，唔估。只顯示，唔影響結算。"""
     tag = pick.get('game_tag')
     sidecars = []
+    production = []
+    quoted = _time(pick.get('quoted_at'))
     for report in reports:
         try:
             sidecar = json.loads(Path(str(report) + '.market_legs.json').read_text())
         except (OSError, ValueError, TypeError):
             continue
         if isinstance(sidecar, dict):
-            sidecars.append((sidecar, {_key(tag, l): l for l in sidecar.get('legs') or [] if isinstance(l, dict)}))
+            source = (sidecar, {_key(tag, l): l for l in sidecar.get('legs') or [] if isinstance(l, dict)})
+            sidecars.append(source)
+            if quoted:
+                manifest = _read_json(Path(report).parent / 'manifest.json')
+                created = _time(manifest.get('created_at'))
+                if manifest.get('snapshot_role') == 'production' and created and created <= quoted:
+                    production.append(source)
     out = []
     for leg in legs:
         why = None
@@ -410,9 +452,15 @@ def _bet_return_leg_why(pick, legs, reports):
             row = priced.get(_key(tag, leg))
             if (isinstance(row, dict) and _number(row.get('p_final')) and _number(leg.get('p_final'))
                     and abs(float(row['p_final']) - float(leg['p_final'])) < 1e-9):
-                why = _why(row, sidecar)
+                why = _why(row, sidecar, leg, include_estimates=False)
                 break
         if why:
+            # Bet Return doesn't freeze a snapshot ID. Equal p_final alone can't identify its new PMF.
+            if len(production) == 1:
+                sealed, priced = production[0]
+                row = priced.get(_key(tag, leg))
+                if row and _number(row.get('p_final')) and abs(row['p_final'] - leg['p_final']) < 1e-9:
+                    why.update(_estimate_fields(row, sealed, leg))
             why['rule'] = None   # 入選條件係 Bet Return 自己嘅（同穩膽腿池，但唔係嗰張 SGM 嘅門檻），唔顯示穩膽剔號
             if str(leg.get('price_book') or pick.get('platform') or '').lower() != 'sportsbet':
                 why.pop('price', None)
@@ -915,14 +963,14 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
                         legs = []
                         for leg in data['legs']:
                             result = settlements.get(_key(tag, leg), {})
-                            why = _why(priced.get(_key(tag, leg)), sidecar)
+                            why = _why(priced.get(_key(tag, leg)), sidecar, leg)
                             if why:
                                 why.pop('price', None)
                                 why.pop('p_market', None)
                             legs.append({**{k: leg.get(k) for k in ('player', 'team', 'market', 'line', 'lb_price', 'p_final')},
                                          **leg_identity(leg),
                                          'price_book': 'ladbrokes', 'price': leg.get('lb_price'),
-                                         'stat': LADBROKES_STAT.get(leg.get('market'), leg.get('market')),
+                                         'stat': MILESTONE_STATS.get(leg.get('market'), leg.get('market')),
                                          'why': why,
                                          'state': {'hit': 'won', 'miss': 'lost', 'void': 'void'}.get(result.get('outcome'), 'pending'),
                                          'actual': result.get('actual')})
@@ -1066,7 +1114,7 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
                     team = team_match or teams.get(leg.get('player'))
                     if team not in tag.split('_'):
                         team = ''
-                    legs.append({**leg, 'team':team, 'why':_why(priced.get(_key(tag,leg)), sidecar),
+                    legs.append({**leg, 'team':team, 'why':_why(priced.get(_key(tag,leg)), sidecar, leg),
                                  'state':{'hit':'won','miss':'lost','void':'void'}.get(result.get('outcome'),'pending'),
                                  'actual':result.get('actual'), 'settled_at':result.get('settled_at')})
                 states = [leg['state'] for leg in legs]
@@ -1154,6 +1202,9 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
     for name in ('bet_return_picks', 'ou_sgm_over_records', 'ou_sgm_buffer_records', 'ou_sgm_ladbrokes_records'):
         result[name] = _with_ou_leg_why(result[name], bet_return_reports)
     result['ou_sgm_value_records'] = _ou_sgm_records(roots, 'ou_sgm_value_v1.jsonl')
+    if bet_return_reports:
+        for name in ('sgm_buffer_records', 'ou_sgm_value_records'):
+            result[name] = _with_ou_leg_why(result[name], bet_return_reports, estimates_only=True)
     result['ou_sgm_buffer_baseline'] = _ou_sgm_baseline(roots, ledger_root, result['ou_sgm_buffer_records'], 'ou_sgm_buffer_v2.jsonl')
     result['ou_sgm_value_baseline'] = _ou_sgm_baseline(roots, ledger_root, result['ou_sgm_value_records'], 'ou_sgm_value_v1.jsonl')
     result['featured_v2'] = _featured_v2(ledger_root, cache_dir)

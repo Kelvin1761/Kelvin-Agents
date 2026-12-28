@@ -5776,3 +5776,55 @@ test('NBA featured new base displays the trial, the official model and EV', () =
     assert.doesNotMatch(render(tab,false),/比舊底準|模型 EV/);
   }
 });
+
+
+test('NBA 四項預計共用當晚數字，區分正式細盤同 SGM 參考', () => {
+  const player='<Rookie> & Co.', estimates={pts:21.5,reb:7,ast:4,fg3m:0};
+  const why={new_base_estimates:estimates,p_new_base:.62,p_official:.7,p_s4:.9,p_final:.81};
+  const base={id:'f',day:'2026-12-29',game_tag:'BOS_NYK',event_name:'BOS @ NYK',
+    state:'pending',stake:1,odds:2,edge:.1,p_model:.5,p_fair:.4};
+  const leg={player,team:'BOS',stat:'3PM',market:'fg3m',side:'under',ou_line:1.5,why};
+  const pick={...base,official_source:'new_base',legs:[leg]};
+  const sgm={...base,legs:[{...leg,market:'pts',stat:'PTS',line:20}]};
+  const ui=loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,sports_feed:{sports:{nba:{tracking:{records:[sgm]}}}}});
+  ui.setWidthForTest(390);
+  const official=ui.nbaFeaturedSlips([pick]);
+  assert.match(official,/用新模型計/);
+  assert.match(official,/新模型預計：得分 21.5 · 籃板 7 · 助攻 4 · <b>三分 0<\/b>/);
+  assert.match(official,/低過條線 1.5/);
+  assert.match(official,/細 1.5 嘅機會係 <b>38%/);
+  assert.match(official,/最終機率<\/h5><p><b class="leg-why-final">30%/);
+  for(const scope of ['today','history']){
+    const html=ui.nbaRenderBets(ui.nbaRecords(),scope);
+    assert.match(html,/參考・未用嚟揀腳/);
+    assert.match(html,/新模型預計：<b>得分 21.5<\/b> · 籃板 7 · 助攻 4 · 三分 0/);
+    assert.match(html,/高過條線 1.5/);
+    assert.match(html,/&lt;Rookie&gt; &amp; Co\./);
+    assert.doesNotMatch(html,/<Rookie>|用新模型計/);
+  }
+  assert.match(official,/&lt;Rookie&gt; &amp; Co\./);
+  assert.doesNotMatch(official,/<Rookie>/);
+  const legacy=ui.nbaFeaturedSlips([{...pick,official_source:'legacy',legs:[{...leg,why:{p_s4:.9}}]}]);
+  assert.match(legacy,/今場新模型資料未齊，用現行公式/);
+  assert.doesNotMatch(legacy,/新模型預計：|用新模型計/);
+  const incomplete=ui.nbaFeaturedSlips([{...pick,legs:[{...leg,why:{p_s4:.91}}]}]);
+  assert.doesNotMatch(incomplete,/嘅機會係 <b>9%|leg-why-final">50%/);
+  assert.match(incomplete,/② 自己模型（唔睇賠率）/);
+  assert.match(incomplete,/⑤ 最終機率/);
+  const off=ui.nbaFeaturedSlips([{...base,legs:[{...leg,why:{p_s4:.9}}]}]);
+  assert.doesNotMatch(off,/新模型預計|用新模型計|今場新模型資料未齊/); // 換底之前嘅舊單冇呢個功能
+  const contradictory=ui.nbaFeaturedSlips([{...pick,legs:[{...leg,why:{p_official:.91,new_base_unavailable:true}}]}]);
+  assert.doesNotMatch(contradictory,/leg-why-final">9%|用現行公式/);
+});
+
+
+test('NBA SGM 同精選預計行喺 390px 可以換行', () => {
+  const rules=templateCssRules();
+  for(const parent of [{tag:'li',cls:['leg-item']},{tag:'article',cls:['ou-slip']}]){
+    const chain=[parent,{tag:'p',cls:['nba-estimates']}];
+    assert.equal(computedStyle(rules,chain,390,'white-space'),'normal');
+    assert.equal(computedStyle(rules,chain,390,'overflow-wrap'),'anywhere');
+    assert.equal(computedStyle(rules,chain,390,'font-size'),'var(--text-xs)');
+    assert.equal(computedStyle(rules,chain,390,'min-width'),null);
+  }
+});
