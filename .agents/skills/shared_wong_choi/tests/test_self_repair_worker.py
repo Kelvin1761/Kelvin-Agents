@@ -1531,9 +1531,26 @@ def test_the_run_record_says_it_is_waiting_for_quota(tmp_path, monkeypatch, outc
 
 @pytest.fixture
 def real(env, tmp_path, monkeypatch):
-    """真 codex_delegate 子程序＋假 codex／agy 指令：退出碼、額度檔、模型健康全部行真 code。"""
-    tools, tree = tmp_path / 'bin', tmp_path / 'tree'
+    """真 codex_delegate 子程序＋假 codex／agy 指令：退出碼、額度檔、模型健康全部行真 code。
+
+    子程序 monkeypatch 唔到，所以經 PYTHONPATH 放 sitecustomize.py：Python 一開就假扮
+    _run_agy 嘅 Google 連線預檢成功（只攔 oauth2.googleapis.com），斷網都唔會假失敗（I494）。
+    """
+    tools, tree, site = tmp_path / 'bin', tmp_path / 'tree', tmp_path / 'site'
     tools.mkdir()
+    site.mkdir()
+    (site / 'sitecustomize.py').write_text(
+        'import socket\n'
+        '_real = socket.create_connection\n'
+        'class _Fake:\n'
+        '    def close(self):\n'
+        '        pass\n'
+        'def _create_connection(address, *args, **kwargs):\n'
+        "    if address[0] == 'oauth2.googleapis.com':\n"
+        '        return _Fake()\n'
+        '    return _real(address, *args, **kwargs)\n'
+        'socket.create_connection = _create_connection\n')
+    monkeypatch.setenv('PYTHONPATH', os.pathsep.join(filter(None, [str(site), os.environ.get('PYTHONPATH')])))
     subprocess.run(['git', 'init', '-q', str(tree)], check=True)
     subprocess.run(['git', '-C', str(tree), '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'x'], check=True)
     for key, value in {'HOME': tmp_path / 'home', 'CODEX_HOME': tmp_path / 'home', 'WONGCHOI_CONTROL_STATE_ROOT': tmp_path / 'state',

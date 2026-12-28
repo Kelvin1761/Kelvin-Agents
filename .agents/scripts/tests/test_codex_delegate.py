@@ -27,6 +27,23 @@ cd.nudge_codex_surplus = lambda *a, **k: False  # 唔好讀真 Codex 額度（11
 REAL_REFRESH = cd.refresh_if_stale
 cd.refresh_if_stale = lambda limits, state, **k: limits  # 測試唔好真係行 codex 探測
 
+
+@pytest.fixture(autouse=True)
+def isolated_gemini_catalog(monkeypatch):
+    """每個測試用獨立空清單；要測真實讀取時可自行設回 None。"""
+    monkeypatch.setattr(cd, "_GEMINI_CATALOG", [])
+
+
+def test_gemini_catalog_reads_and_caches_without_real_cli(monkeypatch):
+    monkeypatch.setattr(cd, "_GEMINI_CATALOG", None)
+    with mock.patch.object(cd, "_run_agy", return_value=mock.Mock(
+        stdout="gemini-4-hydrogen-high\tHydrogen\ninvalid\n"
+    )) as run:
+        assert cd.gemini_catalog() == ["gemini-4-hydrogen-high"]
+        assert cd.gemini_catalog() == ["gemini-4-hydrogen-high"]
+        run.assert_called_once()
+
+
 MODELS = [
     {"slug": "gpt-6.2-sol", "visibility": "list"},
     {"slug": "gpt-6.1-sol", "visibility": "list"},
