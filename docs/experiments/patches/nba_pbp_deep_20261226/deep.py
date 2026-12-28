@@ -16,7 +16,9 @@ import numpy as np, pandas as pd
 BANNED = {'game_spread', 'home_team_spread', 'home_favorite', 'game_spread_available'}
 HOLDOUT, LAST = ('2026-10-29', '2026-11-01', '2026-11-02', '2026-11-03'), '2026-11-30'       # 四日同 LAST 之後都唔准入表（同 dev_inventory 一樣，有測試核對）
 FLAGS = ['is_field_goal', 'is_made_shot', 'is_free_throw', 'is_substitution', 'is_technical', 'is_pullup', 'is_step_back', 'is_fadeaway', 'is_turnaround',
-         'is_driving', 'is_floater', 'is_running', 'is_cutting', 'is_putback', 'is_tip', 'is_blocked', 'is_and_one', 'is_end_period_heave']
+         'is_driving', 'is_floater', 'is_running', 'is_cutting', 'is_putback', 'is_tip', 'is_blocked', 'is_and_one', 'is_end_period_heave',
+         'is_rebound', 'is_offensive_rebound', 'is_deadball_rebound', 'is_transition', 'is_garbage_time']
+PB_KEY = ('ng', 'cl', 'first', 'stints', 'dch', 'och', 'dr', 'or_', 'tmm', 'tma', 'rim', 'mid', 'three', 'asd', 'trans', 'putb')   # 舊 23 欄 _pb_ 額外原始累計（同 ok 場一次過重砌）
 IDS = ['team_id', 'athlete_id_1', 'athlete_id_2', 'sub_in_player_id', 'sub_out_player_id', 'shooter_player_id', 'assist_player_id', 'rebound_player_id', 'turnover_player_id', 'foul_player_id']
 COLS = ['game_id', 'game_date', 'season_type', 'game_play_number', 'period', 'start_quarter_seconds_remaining', 'home_score', 'away_score', 'shot_distance', 'coordinate_y',
         'shot_family', 'score_value', 'ft_number', 'ft_trip_kind', 'foul_class', 'text', 'type_text', *FLAGS, *IDS]
@@ -117,15 +119,23 @@ def expected(s, table):
     return np.array([cell.get((t, b, k), mid.get((t, b), top[t])) for t, b, k in zip(s.three, s.bin, s.kind)], float)
 
 
-def replay(rows, team, starters, home):
+def replay(rows, team, starters, home, pb=None):
     """一場。rows = 逐球（次序已排好）；team = {球員: 球隊}；starters = {球隊: [正選]}；home = 主隊。
-    回傳 (球員數, 每對隊友 [同場秒, 出手, 助攻], 每隊 [大比數領先秒, 落後秒])。陣容矛盾 raise Bad。"""
+    回傳 (球員數, 每對隊友 [同場秒, 出手, 助攻], 每隊 [大比數領先秒, 落後秒])。陣容矛盾 raise Bad。
+    如傳入 pb dict，會順手寫入舊 23 欄 _pb_ 原始累計（pb['S']、pb['tot']），確保底表同新表用完全同一批 ok 場重砌。"""
     S, pair, game = {p: dict.fromkeys(KEY, 0.) for p in team}, defaultdict(lambda: [0., 0., 0.]), {t: [0., 0.] for t in starters}
     prev, fouls, last, sitting = dict(starters), defaultdict(int), {}, set()
-    on = {}
+    on, opening, left = {}, set(), set()
+    if pb is not None:
+        pb['S'] = {p: dict.fromkeys(PB_KEY, 0.) for p in team}
+        pb['tot'] = dict(sec=0., ng=0., cl=0.)
 
     def spend(dt, y, per):                                                      # 呢段時間嘅局面 = 上一球之後
         lead = y['home_score'] - y['away_score']
+        close = per >= 4 and abs(lead) <= 10
+        gt = bool(y.get('is_garbage_time', False))
+        if pb is not None:
+            pb['tot']['sec'] += dt; pb['tot']['ng'] += dt * (not gt); pb['tot']['cl'] += dt * close
         for t in on:
             m = lead if t == home else -lead
             up, dn = m >= BIG, m <= -BIG
@@ -135,6 +145,11 @@ def replay(rows, team, starters, home):
                 q['min'] += dt; q['up'] += dt * up; q['dn'] += dt * dn
                 if per <= 4:
                     q[f'q{per}'] += dt
+                if pb is not None:
+                    pq = pb['S'][a]
+                    pq['ng'] += dt * (not gt); pq['cl'] += dt * close
+                    if per == 1 and a in opening and a not in left:
+                        pq['first'] += dt
                 for b in on[t]:
                     if a != b:
                         pair[a, b][0] += dt
@@ -175,6 +190,11 @@ def replay(rows, team, starters, home):
             if len(on[t]) != 5 or len(mine) > 5:
                 raise Bad('陣容衝突', f'第 {per} 節開節陣容唔足五人')
             sitting -= on[t]
+        if per == 1:
+            opening, left = {a for t in on for a in on[t]}, set()
+            if pb is not None:
+                for a in opening:
+                    pb['S'][a]['stints'] += 1
         if per > 2:
             sitting = set()
         clock = L
@@ -192,9 +212,13 @@ def replay(rows, team, starters, home):
                 if o not in team or i not in team or team[o] != team[i] or o not in on[team[o]] or i in on[team[i]]:
                     raise Bad('陣容衝突', f'第 {per} 節換人 {o} -> {i}')
                 on[team[o]].discard(o)
+                if per == 1:
+                    left.add(o)
                 if per <= 2 and fouls[o] == per + 1 and last[o][0] == per and at - last[o][1] <= QUICK:   # 第一節兩犯、第二節三犯
                     sitting.add(o)
                 on[team[i]].add(i); sitting.discard(i)
+                if pb is not None:
+                    pb['S'][i]['stints'] += 1
                 continue
             if x['foul_class'] in PERSONAL:
                 for a in {x['foul_player_id'], x['athlete_id_2'] if x['foul_class'] == 'double_personal' else 0}:
@@ -212,8 +236,18 @@ def replay(rows, team, starters, home):
                 a = x['assist_player_id']
                 if made and a in team and team[a] == team[p]:
                     count(a, 'ast', 2)
-                for a in on[team[p]]:
-                    S[a]['tload'] += 1
+                if pb is not None:
+                    pq, dist = pb['S'][p], x['shot_distance']
+                    is3 = bool(x.get('_three', x.get('three', False)))
+                    is_rim = (dist == dist and dist is not None and dist <= 4) or x['shot_family'] in ('layup', 'dunk', 'tip')
+                    pq['three' if is3 else 'rim' if is_rim else 'mid'] += 1
+                    pq['trans'] += bool(x.get('is_transition', False)); pq['putb'] += bool(x.get('is_putback', False))
+                    if made:
+                        pq['asd'] += a > 0
+                for m_on in on[team[p]]:
+                    S[m_on]['tload'] += 1
+                    if pb is not None and m_on != p:
+                        pb['S'][m_on]['tma'] += 1; pb['S'][m_on]['tmm'] += bool(made)
             elif x['is_free_throw'] and p in team:
                 S[p]['load'] += .44
                 S[p]['fd'] += x['ft_number'] == 1 and x['ft_trip_kind'] in ('shooting', 'and_one')
@@ -224,6 +258,12 @@ def replay(rows, team, starters, home):
                 S[p]['load'] += 1
                 for a in on[team[p]]:
                     S[a]['tload'] += 1
+            elif pb is not None and x.get('is_rebound') and not x.get('is_deadball_rebound') and x['rebound_player_id'] in team:
+                rp, off = x['rebound_player_id'], bool(x.get('is_offensive_rebound', False))
+                pb['S'][rp]['or_' if off else 'dr'] += 1
+                for t in on:
+                    for a in on[t]:
+                        pb['S'][a]['och' if (t == team[rp]) == off else 'dch'] += 1
         if clock > 0:
             spend(clock, r[-1], per)
         prev = {t: list(on[t]) for t in on}
@@ -274,7 +314,7 @@ def reconcile(g, b):
     return g
 
 
-def game(gid, st, g, b, c):
+def game(gid, st, g, b, c, *, agg_out=None):
     """一場：全部單場檢查都喺度，唔啱就 raise Bad；啱就回傳 (球員行, 配搭行, 出手)。"""
     if st == PLAYIN:
         raise Bad('附加賽')
@@ -318,22 +358,35 @@ def game(gid, st, g, b, c):
     if any(len(v) != 5 for v in starters.values()):
         raise Bad('正選唔係五人', {t: len(v) for t, v in starters.items()})
     team = dict(zip(b.athlete_id.astype(int), b.team_id.astype(int)))
-    S, pr, big = replay(g.to_dict('records'), team, starters, int(b.team_id[b.home_away == 'home'].iloc[0]))
+    sh = shots(g).assign(game_id=int(gid))
+    g = g.assign(_three=False)
+    g.loc[sh.index, '_three'] = sh['three'].to_numpy(bool)                    # 同 shot／agg 共用完全同一套三分認法
+    pb = {} if agg_out is not None else None
+    S, pr, big = replay(g.to_dict('records'), team, starters, int(b.team_id[b.home_away == 'home'].iloc[0]), pb=pb)
     off, head, rows = b.set_index(b.athlete_id.astype(int)), dict(game_id=int(gid), date=str(pd.Timestamp(b.game_date.iloc[0]).date())), []
     far = {a: round(q['min'] / 60 - off.minutes[a], 1) for a, q in S.items() if abs(q['min'] / 60 - off.minutes[a]) > MINGAP}
     if far:
         raise Bad('官方分鐘對唔上', far)
-    sh = shots(g).assign(game_id=int(gid))
     three = sh.groupby('who').three.sum()                                       # 同 cs3 一樣用逐球三分認法，分子唔會大過分母
+    opp_of = {t: next(x for x in clubs if x != t) for t in clubs}
+    my_agg = []
     for a, q in S.items():
         o = off.loc[a]
         assert (q['fga'], q['made']) == (o.field_goals_attempted, o.field_goals_made), '對過官方之後重砌出手唔應該再唔同'
         rows.append(dict(head, player_id=a, team_id=team[a], pos=POS.get(o.athlete_position_abbreviation, ''), box_min=float(o.minutes), **q,
                          three=float(three.get(a, 0)), g_up=big[team[a]][0], g_dn=big[team[a]][1]))
+        if pb is not None:
+            pq = pb['S'][a]
+            assert pq['three'] == float(three.get(a, 0)) and pq['rim'] + pq['mid'] + pq['three'] == q['fga'], '舊 23 欄出手拆分對唔上'
+            my_agg.append(dict(head, player_id=a, team_id=team[a], opp_team_id=opp_of[team[a]], box_min=float(o.minutes),
+                               min=q['min'], q1=q['q1'], load=q['load'], tload=q['tload'], fga=q['fga'], made=q['made'], ast=q['ast'],
+                               **pq, g_sec=pb['tot']['sec'], g_ng=pb['tot']['ng'], g_cl=pb['tot']['cl']))
+    if agg_out is not None:
+        agg_out.extend(my_agg)
     return rows, [dict(head, player_id=a, mate_id=m, sec=v[0], fga=v[1], ast=v[2]) for (a, m), v in pr.items()], sh
 
 
-def run(p, b, c):
+def run(p, b, c, *, agg_out=None):
     """唯一入口：三張表用場次 ID 聯集，每場一行核對。回傳 (球員行, 配搭行, 核對表, ok 場出手)。"""
     if any(x.game_id.isna().any() for x in (p, b, c)):
         raise ValueError('來源缺 game_id，無法歸場')
@@ -347,7 +400,7 @@ def run(p, b, c):
             if types[gid] > 1:
                 st = np.nan                                                   # 矛盾當未知，唔准避開常規賽上限
                 raise Bad('賽事類型矛盾')
-            r, pr, s = game(gid, st, P.get(gid), B.get(gid), C.get(gid))
+            r, pr, s = game(gid, st, P.get(gid), B.get(gid), C.get(gid), agg_out=agg_out)
             out += r; pairs += pr; kept.append(s)
             why = ('ok', '', '')
         except Bad as e:
@@ -436,7 +489,7 @@ def quality(d):
 
 
 def files_for(y):
-    return [f'games.{y}.csv', f'shot.{y}.parquet'] + ([] if y == FIRST else [f'deep.{y}.parquet', f'pair.{y}.parquet'])
+    return [f'games.{y}.csv', f'shot.{y}.parquet', f'agg.{y}.parquet'] + ([] if y == FIRST else [f'deep.{y}.parquet', f'pair.{y}.parquet'])
 
 
 def verify(out, y):
@@ -477,11 +530,42 @@ def locked(out, exclusive):
             fcntl.flock(f, fcntl.LOCK_UN)
 
 
+def verify_all(out, first, latest):
+    """逐季重砌完之後核齊 done.<y>.json 哈希鏈，並由已封存核對表重寫 EXP-草稿.md 及移走 select.未完成。"""
+    out = Path(out)
+    verify(out, latest)
+    summary, passed = [], []
+    for y in range(latest, first - 1, -1):
+        ledger = pd.read_csv(out / f'games.{y}.csv')
+        reg = ledger[(ledger.season_type.isna() | (ledger.season_type == REGULAR)) & ~ledger.reason.isin(NONREG)]
+        bad = reg[reg.status != 'ok']
+        reasons = ledger[ledger.status != 'ok'].reason.value_counts().to_dict()
+        summary.append(f'| {y} | {len(bad)}/{len(reg)} | {reasons} |')
+        passed.append(y)
+    passed.sort()
+    folds = [y for y in (2022, 2023, 2024, 2025, 2026) if passed and y >= passed[0] + 3]
+    tmp = out / 'EXP-草稿.tmp'
+    tmp.write_text('\n'.join([
+        '# 資料質素選季草稿', '', '| 季 | 常規賽剔場／場數 | 全部剔場原因 |', '|---|---|---|', *summary,
+        '', f'已封存合資格季：{passed}；起始季：{passed[0] if passed else "無"}；測試折 {len(folds)} 折：{folds}。',
+        '底表重建流程須用同一批 games.<y>.csv（ok 場）及已封存 agg.<y>.parquet；未訓練、未判。',
+    ]) + '\n')
+    tmp.replace(out / 'EXP-草稿.md')
+    (out / 'select.未完成').unlink(missing_ok=True)
+    return passed
+
+
 def main():
     if sys.argv[1] == '--select':
         years = select_seasons(sys.argv[2], sys.argv[3], 2011, 2026)
         print('合資格連續季：', years, '；暖身後最多可用測試折：', len([y for y in (2022, 2023, 2024, 2025, 2026) if years and y >= years[0] + 3]), flush=True)
-        raise SystemExit('選季完成；舊底表仍含被剔場次，停止打包及訓練，交總指揮處理')
+        if years != list(range(2011, 2027)):
+            raise SystemExit(f'選季未齊 2011–2026（實際 {years}），唔截季，停')
+        return
+    if sys.argv[1] == '--verify-all':
+        years = verify_all(sys.argv[2], int(sys.argv[3]), int(sys.argv[4]))
+        print('已核齊封存季：', years[0], '至', years[-1], '（共', len(years), '季）', flush=True)
+        return
     if sys.argv[1] == '--quality':
         for y in sys.argv[3:]:
             q = quality(clean(read(Path(sys.argv[2]) / f'pbp/play_by_play_{y}.parquet', COLS)))
@@ -491,14 +575,16 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     invalidate_selection(OUT)
     (OUT / f'done.{Y}.json').unlink(missing_ok=True)
-    t, p, L, s = run(*tables(SRC, Y))
+    agg_out = []
+    t, p, L, s = run(*tables(SRC, Y), agg_out=agg_out)
     L.to_csv(OUT / f'games.{Y}.csv', index=False)                             # 先寫低再判上限，停咗都睇到原因
     cap(L, Y)
     s = s.assign(season=Y)
     s[SHOT].to_parquet(OUT / f'shot.{Y}.parquet', index=False)
+    pd.DataFrame(agg_out).to_parquet(OUT / f'agg.{Y}.parquet', index=False)
     if Y == FIRST:
         seal(OUT, Y)
-        raise SystemExit(print(Y, '第一季：只留 ok 場出手畀下一季做期望表', flush=True))
+        raise SystemExit(print(Y, '第一季：留 ok 場出手同 agg 畀之後用', flush=True))
     verify(OUT, Y - 1)
     t = with_xp(t, s, pd.read_parquet(OUT / f'shot.{Y - 1}.parquet'), Y)          # 冇上一季檔就報錯，唔會靜靜用今季
     t.to_parquet(OUT / f'deep.{Y}.parquet', index=False); p.to_parquet(OUT / f'pair.{Y}.parquet', index=False)
@@ -511,6 +597,9 @@ def main():
 if __name__ == '__main__':
     if sys.argv[1] in ('--quality', '--select'):
         main()
+    elif sys.argv[1] == '--verify-all':
+        with locked(sys.argv[2], True):
+            main()
     else:
         with locked(sys.argv[2], True):
             main()

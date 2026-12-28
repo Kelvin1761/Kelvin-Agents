@@ -885,7 +885,7 @@ def test_手動重跑令選季草稿失效(tmp_path, monkeypatch, mode):
     monkeypatch.setattr(deep, 'run', good)
     assert deep.select_seasons('src', tmp_path, 2026, 2026) == [2026]
     assert (tmp_path / 'EXP-草稿.md').exists()
-    def rerun(y):
+    def rerun(y, **_):
         status = 'excluded' if mode == '超標' else 'ok'
         return None, None, pd.DataFrame([dict(game_id=1, season_type=2, status=status, reason='缺節' if status == 'excluded' else '')]), pd.DataFrame(columns=deep.SHOT)
     monkeypatch.setattr(deep, 'run', rerun)
@@ -900,3 +900,82 @@ def test_手動重跑令選季草稿失效(tmp_path, monkeypatch, mode):
             deep.main()
     assert not (tmp_path / 'EXP-草稿.md').exists()
     assert (tmp_path / 'select.未完成').exists()
+
+
+def test_舊23欄agg同步ok場與籃板垃圾時間():
+    reb = ev(4, 500, is_rebound=True, is_offensive_rebound=False, is_deadball_rebound=False, rebound_player_id=6, home_score=100, away_score=95)
+    gt = ev(4, 300, is_garbage_time=True, home_score=120, away_score=80)
+    ok_events = [shot(1, 700, 1, True, dist=1., family='layup', assist=2, is_transition=True),
+                 shot(1, 650, 1, dist=26., family='jump_shot', text='misses 26-foot jumper'),
+                 sub(1, 600, 1, 6), reb, gt]
+    good = tables(1, ok_events, official={1: (2, 1, 1, 0)}, mins={1: 2., 6: 46.})
+    bad = tables(2, [shot(1, 700, 1)])                                                  # 官方出手對唔上 -> excluded
+    agg_out = []
+    t, _, L, s = deep.run(*season_of(good, bad), agg_out=agg_out)
+    assert dict(zip(L.game_id, L.status)) == {1: 'ok', 2: 'excluded'}
+    ag = pd.DataFrame(agg_out)
+    assert set(ag.game_id) == {1}                                                       # 被剔場唔入 agg
+    by_p = ag.set_index('player_id')
+    p1, p6 = by_p.loc[1], by_p.loc[6]
+    assert p1.opp_team_id == A and p1.rim == 1 and p1.three == 1 and p1.mid == 0
+    assert p1.trans == 1 and p1.asd == 1 and p6.dr == 1 and p6.dch == 1
+    assert p1.stints == 1 and p1['first'] == 120 and p6.stints == 1
+    assert (ag.tma[ag.player_id == 2] == 2).all() and (ag.tmm[ag.player_id == 2] == 1).all()
+    assert (ag.g_sec == 2880).all() and (ag.g_ng == 2580).all() and (ag.g_cl == 420).all()
+    assert p1.three == t.set_index('player_id').loc[1, 'three']
+
+
+def test_basefeat_截止日同拒收非ok場():
+    import basefeat
+    rows = []
+    for yr, start in ((2023, '2022-11-01'), (2024, '2023-11-01')):
+        for i in range(6):
+            day = str((pd.Timestamp(start) + pd.Timedelta(days=2 * i)).date())
+            for t_id, o_id, pid in ((H, A, 1), (A, H, 11)):
+                rows.append(dict(game_id=yr * 100 + i, date=day, player_id=pid, team_id=t_id, opp_team_id=o_id, yr=yr,
+                                 min=1200., ng=1000., cl=120., q1=300., first=300., stints=2., dch=8., och=6., dr=4., or_=1.,
+                                 tmm=6., tma=12., load=8., tload=40., rim=2., mid=2., three=2., fga=6., asd=2., made=3., trans=1., putb=0., ast=2.,
+                                 g_sec=2880., g_ng=2400., g_cl=240.))
+    a = pd.DataFrame(rows)
+    target = a[a.yr == 2024][['game_id', 'date', 'player_id', 'team_id']].reset_index(drop=True)
+    z, miss = basefeat.build(a, 2023, target)
+    assert len(z) == len(target) and z.shape[1] == 23 and miss == 0
+    day = sorted(target.date.unique())[3]
+    now = target[target.date == day]
+    cut, _ = basefeat.build(a, 2023, now, cut=day)
+    pd.testing.assert_frame_equal(cut, z.loc[now.index], check_exact=True)
+    with pytest.raises(ValueError, match='ok'):
+        basefeat.build(a, 2023, target.iloc[:1].assign(game_id=999999))
+
+
+def test_build_base_只讀ok場(tmp_path):
+    import build_base, deep as dp
+    for name in dp.files_for(2011):
+        (tmp_path / name).write_text('x')
+    pd.DataFrame([dict(game_id=10, status='ok'), dict(game_id=20, status='excluded')]).to_csv(tmp_path / 'games.2011.csv', index=False)
+    dp.seal(tmp_path, 2011)
+    assert build_base.load_ok_ids(tmp_path, 2011) == {10}
+
+
+def test_verify_all_重寫草稿同清標記(tmp_path):
+    for y in (2011, 2012):
+        for name in deep.files_for(y):
+            (tmp_path / name).write_text('x')
+        pd.DataFrame([dict(game_id=y * 10 + 1, date=f'{y}-01-10', season_type=2, status='ok', reason='', detail='')]).to_csv(tmp_path / f'games.{y}.csv', index=False)
+        deep.seal(tmp_path, y)
+    (tmp_path / 'select.未完成').write_text('舊')
+    assert deep.verify_all(tmp_path, 2011, 2012) == [2011, 2012]
+    assert (tmp_path / 'EXP-草稿.md').exists() and not (tmp_path / 'select.未完成').exists()
+
+
+def test_pack_d_超10MiB停機(tmp_path, monkeypatch):
+    import pack_d
+    small_table(tmp_path, (2023,))
+    monkeypatch.setattr(pack_d, 'YEARS', (2023,))
+    monkeypatch.setattr(pack_d, 'verify_features', lambda *a: None)
+    monkeypatch.setattr(pack_d, 'CAP', 100)
+    monkeypatch.setattr(pack_d, 'FILES', 20)
+    monkeypatch.setattr(pack_d, 'season', lambda *a: ('game_id,date,y', '1,2023-01-01,' + 'x' * 10_485_761))
+    with pytest.raises(SystemExit, match='10 MiB'):
+        pack_d.pack(tmp_path, tmp_path / 'over', ['rot'], tmp_path)
+    assert not (tmp_path / 'over').exists()

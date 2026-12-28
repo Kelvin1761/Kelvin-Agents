@@ -58,8 +58,11 @@ def _pack(table, out, arms, agg):
         raise SystemExit(f'{"＋".join(arms)}：{len(rows)} 行 {total:,} bytes 要 {len(files)} 個檔，超過 {FILES} 個；唔截季，停')
     out.mkdir(parents=True)                                  # 一定要新資料夾，唔准混入舊檔
     for i, c in enumerate(files):
+        raw = ('\n'.join([head, *c]) + '\n').encode('utf-8')
+        if len(raw) > 10 * 1024 * 1024:
+            raise SystemExit(f'{"＋".join(arms)} 第 {i:02d} 檔解壓後 {len(raw):,} bytes 超過 10 MiB 上限；唔截季唔減精度，停')
         with gzip.GzipFile(out / f'nba.{i:02d}.csv.gz', 'wb', mtime=0) as g:
-            g.write(('\n'.join([head, *c]) + '\n').encode())
+            g.write(raw)
     print('＋'.join(arms), len(files), '個檔', len(rows), '行', head.count(',') + 1, '欄', f'{total:,} bytes', '季', years[-1], '至', years[0], flush=True)
     return files
 

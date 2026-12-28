@@ -3,12 +3,17 @@
 狀態：**只有程式同測試；未登記、未跑正式實驗、未判。**接 EXP-20261225-01、EXP-20261226-02、EXP-20261226-03。
 
 ## 檔案
-- `deep.py`：三張公開表 → 場次核對表 `games.<季>.csv` → 只用 ok 場砌每球員每場一行＋每對隊友每場一行。落場重砌照舊版 `pbp.py`。
-- `deepfeat.py`：三組共 19 個特徵貼落現有 129 欄特徵表，變 148 欄；`--check` 做截止日核對。
-- `pack_d.py`：打包前核對特徵同聚合檔指紋；手動執行要提供聚合夾：`pack_d.py <table> <新資料夾> <聚合夾> <組>…`。打兩包上載檔：`up_a`＝底＋出手質素＋同隊配搭（139 欄＋`y`），`up_b`＝底＋輪換形狀（138 欄＋`y`）；冇 `stat` 欄。
-- `train_d.py`：由 `train_c.py` 改成；睇欄名認返今單有邊幾組，練底同底＋每組，寫 `pred.<組>.csv.gz`。
+- `deep.py`：三張公開表 → 場次核對表 `games.<季>.csv` → 只用 ok 場砌 `shot.<季>.parquet`、`agg.<季>.parquet`（舊 23 欄 `_pb_` 原始累計，同一場 `replay()`）、`deep.<季>.parquet`、`pair.<季>.parquet`，並以 `done.<季>.json` 封存；`--select` 核齊 2011–2026、`--verify-all` 核齊哈希鏈。
+- `build_base.py`：由 `nba_player_distribution_20261224/build.py` 移植（公式、權重、`nba_engine.model` 原封不動），`y >= 2011` 只讀 `games.<季>.csv` 嘅 `ok` 場，逐季重建 102 欄底表 `base102` 並封存。
+- `basefeat.py`：由已封存 `agg.<季>.parquet` 貼返舊 23 欄 `_pb_` → 乾淨 129 欄底表 `base129`（重用 `deepfeat.rolling/asof/ratio`，對手直接用 `agg.opp_team_id`）；`--check` 做截止日核對。
+- `deepfeat.py`：三組共 19 個特徵貼落 `base129`，變 148 欄；`--check` 做截止日核對。
+- `pack_d.py`：打包前核對特徵同聚合檔指紋＋每檔解壓 UTF-8 ≤10 MiB；手動執行要提供聚合夾：`pack_d.py <table> <新資料夾> <聚合夾> <組>…`。打兩包上載檔：`up_a`＝底＋出手質素＋同隊配搭（139 欄＋`y`），`up_b`＝底＋輪換形狀（138 欄＋`y`）；冇 `stat` 欄。
+- `train_d.py`：由 `train_c.py` 改成；底固定 `BASE_SET='full'`（齊 23 個 `_pb_`，EXP-20261226-03 過關 −0.00036）；睇欄名認返今單有邊幾組，練底同底＋每組，寫 `pred.<組>.csv.gz`。
 - `judge5.py`：兩單預測只喺確定性鍵（場、日、人、項、季、答案、線、實際分鐘）一對一對齊；每單 GPU 練嘅底分開留，每組同自己嗰單嘅底比（照 `judge3.py`）；組欄重疊或者唔齊唔判。判決規則寫死，三組分開判。
-- `all.sh`：先由最新季倒數核對；舊底表包含被剔場次，現時會停機，未能砌表或打包。
+- `all.sh`：選季（2026→2011）→ 逐季 `deep.py`（2011→2026）→ `--verify-all` → `build_base.py` → `basefeat.py`＋截止日核對 → `deepfeat.py`＋截止日核對 → `pack_d.py`（`up_a`／`up_b`）→ `report_pbpdeep.py`。
+- `report_pbpdeep.py`：只讀報告（剔場率、新舊底表行差、兩包大細與 sha256、禁欄禁日快檢、`train_d`/`judge5` 清單行）。
+- `smoke_train_judge.py`：亂數細表將 `train_d.py`（`up_a`／`up_b`，`SMOKE=1 CPU`）→ `judge5.py --smoke` 走一次。
+- `EXP-DRAFT.md`：正式登記草稿（等總指揮跑 `next_experiment.py` 攞編號同填實測值）。
 - `test_deep.py`：合成資料測試。
 
 ## 場次核對表（所有入口共用）
@@ -53,16 +58,17 @@
 多過一組過關，入最終模型前要合埋再對底跑一次。唔准逐個特徵揀，唔准換指標。過關亦唔會自動改推介。
 
 ## 本機次序
-1. `train_d.py` 嘅底寫死 `full`（全部 23 個逐球特徵）。本工作區嘅 EXP-20261226-03 記錄仲寫「等結果」：封存前總指揮要核實正式判決係用齊 23 個，唔係就要先改 `BASE_SET` 再覆核。
-2. `bash all.sh <公開檔資料夾> <現有 129 欄特徵表> <新外置碟工作夾> <python>`；睇 `agg/games.<季>.csv` 同 `agg/EXP-草稿.md`；現時唔會打包。
-   如有 `agg/select.未完成`，選季未完成，唔好採用草稿或核對表作完成結果；成功重跑會移走標記。
-3. 獨立覆核、封存指紋、登記新 EXP，再開兩張 Colab 單（`up_a`、`up_b` 各自 ≤20 個檔），最後 `judge5.py pred.shotq_mate.csv.gz pred.rot.csv.gz`。
+1. `train_d.py` 嘅底固定 `full`（全部 23 個逐球特徵；EXP-20261226-03 正式判決已過關：−0.00036，齊 23 個較淨低 12 個再好 +0.00008）。
+2. `bash all.sh <公開檔資料夾> <repo 根> <新外置碟工作夾> <python> [舊 129 欄特徵表資料夾]`；睇 `report.txt`、`agg/games.<季>.csv` 同 `agg/EXP-草稿.md`。
+   如有 `agg/select.未完成`，選季／重砌未完成，唔好採用草稿或核對表作完成結果。
+3. 將 `report.txt` 嘅真實總行數／日期／`ROWS` 核實並填入 `train_d.py` 同 `judge5.py`，用 `vq.py` 驗兩包上傳守門（唔入隊、唔上傳），跑 `smoke_train_judge.py`。
+4. 獨立覆核、封存指紋、用 `next_experiment.py` 攞編號並將 `EXP-DRAFT.md` 正式登記，再開兩張 Colab 單（`up_a`、`up_b` 各自 ≤20 個檔），最後 `judge5.py pred.shotq_mate.csv.gz pred.rot.csv.gz`。
 
 ## 打包要留意
 - 舊 `pack.py` 每單上限 20 檔 × 9.9 MB，放唔落 19 欄，會截走最舊季。`pack_d.py` 分兩包、每檔用到 10.4 MB（掃描上限 10,485,760 bytes）、拎走 `train_d.py` 唔用嘅 `stat`；
   放唔落就停，唔截季。容量係估計（底約 188 MB，每包加約 13–15 MB，上限 208 MB），未實測；停咗要另想辦法，唔准截季或者減底欄精度。
 - 兩單各練一次底，共五個版本，比上次三個多約三分二運算，時限要重估。兩單嘅底可能有 GPU 浮點尾差，所以每組只同自己嗰單嘅底比。
-- 新增特徵往績只讀 ok 場；舊 129 欄底表嘅逐球往績仍包含被剔場次，未符合全條管線要求，必須重建後先可以繼續。
+- 新增特徵同底表（102 欄逐場＋舊 23 欄 `_pb_`）而家經 `build_base.py`、`agg.<季>.parquet`、`basefeat.py` 共用同一份 `games.<季>.csv` 嘅 `ok` 場重砌；**未經總指揮跑真資料前，唔可以視為已驗證**。
 - 球員換隊後，出手質素同輪換形狀嘅個人衰減往績仍包含舊隊角色（K207 只要求配搭重計）；跨季同來源格式變化亦可能影響特徵。
 - Holm 只調整本次三組；2022–2026 測試季同底嘅選擇曾用於先前實驗，解讀結果要計及重複使用。
 
