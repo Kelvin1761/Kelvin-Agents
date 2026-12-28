@@ -238,7 +238,7 @@ def test_scheduler_wiring():
                 and c.func.attr == "warn"]
     assert "step_post_review(runlog, review_day)" in au
     hk = (SKILLS / "hkjc_racing" / "hkjc_daily_auto" / "hkjc_daily_schedule.py").read_text(encoding="utf-8")
-    assert "update_post_review_async(completed)" in hk and 'POST_REVIEW = SHARED_SCRIPTS / "post_review.py"' in hk
+    assert "update_post_review_async([meeting_dir])" in hk and 'POST_REVIEW = SHARED_SCRIPTS / "post_review.py"' in hk
 
 
 def test_health_flags_missing_review(tmp_path, monkeypatch):

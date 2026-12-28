@@ -221,6 +221,14 @@ def install_results(target: Path, payload: dict, *, day=None, venue=None) -> boo
         if any(previous[n] != current[n] for n in previous.keys() & current.keys()):
             raise ValueError(f"R{key} 賽果名次衝突，保留原件")
     added = {key: race for key, race in payload.items() if str(key) in fresh and str(key) not in have}
+    for key in have & fresh:
+        previous, current = positions(old_by_key[key]), positions(new_by_key[key])
+        def numbers(race):
+            return {str(row['horse_no']).strip() for row in race['results']
+                    if isinstance(row, dict) and row.get('horse_no')}
+        if (numbers(old_by_key[key]) < numbers(new_by_key[key])
+                and all(current.get(n) == pos for n, pos in previous.items())):
+            added[key] = new_by_key[key]
     if not added:
         if not have:
             raise ValueError("冇有效賽果場次可安裝")
