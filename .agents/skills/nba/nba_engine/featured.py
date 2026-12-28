@@ -42,6 +42,15 @@ def sydney_day(odds: dict, package: dict) -> str:
     return datetime.fromisoformat(raw.replace("Z", "+00:00")).astimezone(ZoneInfo("Australia/Sydney")).date().isoformat()
 
 
+NEW_BASE_LABEL = "試上線・forward 監察中"
+NEW_BASE_TOOLTIP = "比舊底準：−0.00063 [−0.00124,+0.00001]，未證明贏到莊家"
+
+
+def official_card_fields(payload):
+    """正式卡嘅選擇。冇正式新欄嘅舊封存照用原有資料。"""
+    return payload.get("featured_official", payload)
+
+
 def candidates(odds: dict, legs: list, prob: str = "p_final") -> list[dict]:
     """Every scoreable side of every two-way line in one game (both sides, one row each)."""
     by_leg = {(l.player, l.stat, l.line): l for l in legs}
@@ -73,6 +82,8 @@ def candidates(odds: dict, legs: list, prob: str = "p_final") -> list[dict]:
                         "other_price": under if side == "over" else over,
                         "p_model": round(p_model, 4), "p_fair": round(fair, 4),
                         "edge": round(p_model - fair, 4), "milestone_line": leg.line,
+                        **({"official_source": leg.official_source, "official_reason": leg.official_reason,
+                            "ev": round(p_model * price - 1, 4)} if prob == "p_official" else {}),
                     })
     return out
 

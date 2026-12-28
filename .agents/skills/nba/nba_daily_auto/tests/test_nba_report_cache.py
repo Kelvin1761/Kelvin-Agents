@@ -172,3 +172,71 @@ def test_m3_coefficient_change_cannot_reuse_report(inputs, monkeypatch, tmp_path
     assert not o.report_cache_current(str(report), str(odds), str(extractor))
     coef.write_text('{"features": [], "coef": [], "note": NaN}')      # 壞檔：唔拋錯，只係唔同 inputs
     assert not o.report_cache_current(str(report), str(odds), str(extractor))
+
+
+def test_new_base_switch_invalidates_report_cache(inputs, monkeypatch):
+    odds, extractor, report, cache = inputs
+    monkeypatch.delenv('WC_NBA_NEW_BASE', raising=False)
+    cache.write_text(json.dumps({'inputs': o.report_inputs(str(odds), str(extractor)), 'report': o._file_digest(str(report))}))
+    assert o.report_cache_current(str(report), str(odds), str(extractor))
+    monkeypatch.setenv('WC_NBA_NEW_BASE', '1')
+    assert not o.report_cache_current(str(report), str(odds), str(extractor))
+    monkeypatch.setenv('WC_NBA_NEW_BASE', '0')
+    assert o.report_cache_current(str(report), str(odds), str(extractor))
+
+
+def test_new_base_model_failure_does_not_invalidate_report(inputs, monkeypatch):
+    from nba_engine import new_base
+    odds, extractor, report, cache = inputs
+    monkeypatch.setenv('WC_NBA_NEW_BASE', '1')
+    monkeypatch.setattr(new_base, 'load_model', lambda: type('Model', (), {'model_id': 'available'})())
+    cache.write_text(json.dumps({'inputs': o.report_inputs(str(odds), str(extractor)), 'report': o._file_digest(str(report))}))
+    def unavailable():
+        raise OSError('unavailable')
+    monkeypatch.setattr(new_base, 'load_model', unavailable)
+    assert o.report_cache_current(str(report), str(odds), str(extractor))
+
+
+def test_optional_feature_failure_does_not_invalidate_legacy_report(inputs, monkeypatch):
+    odds, extractor, report, cache = inputs
+    monkeypatch.setenv("WC_NBA_NEW_BASE", "1")
+    payload = json.loads(extractor.read_text())
+    payload["new_base"] = {"status": "available"}
+    extractor.write_text(json.dumps(payload))
+    args = str(odds), str(extractor)
+    cache.write_text(json.dumps({"inputs": o.report_inputs(*args), "report": o._file_digest(str(report))}))
+    assert o.report_cache_current(str(report), *args)
+    payload["new_base"] = {"status": "history_incomplete"}
+    extractor.write_text(json.dumps(payload))
+    assert o.report_cache_current(str(report), *args)
+    payload["players"] = {"NEW": [{"name": "New input"}]}
+    extractor.write_text(json.dumps(payload))
+    assert not o.report_cache_current(str(report), *args)
+
+
+@pytest.mark.parametrize("mode", ["0", "1"])
+def test_unreadable_optional_manifest_and_absent_feature_block(inputs, monkeypatch, mode):
+    monkeypatch.setenv("WC_NBA_NEW_BASE", mode)
+    odds, extractor, _, _ = inputs
+    args = str(odds), str(extractor)
+    old = o.report_inputs(*args)
+    (Path(o.ENGINE_DIR) / 'new_base_model.json').mkdir()  # 唔可以當檔讀
+    assert o.report_inputs(*args) == old
+    payload = json.loads(extractor.read_text())
+    payload["new_base"] = {"status": "history_incomplete"}
+    extractor.write_text(json.dumps(payload))
+    assert o.report_inputs(*args) == old
+
+
+@pytest.mark.parametrize("indent", [None, 2])
+def test_optional_extractor_field_preserves_exact_original_bytes(tmp_path, indent):
+    path = tmp_path / "package.json"
+    legacy = {"meta": {"new_base": "nested field matters"}, "players": ["球員"]}
+    def digest(value):
+        path.write_text(json.dumps(value, indent=indent, ensure_ascii=False) + "\n")
+        return o._legacy_extractor_digest(path)
+    expected = digest(legacy)
+    block = {"new_base": {"status": "error", "message": "x, }"}}
+    assert digest({**block, **legacy}) == digest({**legacy, **block}) == expected
+    assert digest({"meta": legacy["meta"], **block, "players": legacy["players"]}) == expected
+    assert digest({"meta": {"new_base": "changed"}, "players": legacy["players"], **block}) != expected

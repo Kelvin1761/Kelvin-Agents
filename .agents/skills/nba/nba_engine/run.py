@@ -24,7 +24,7 @@ import nba_steady_policy  # noqa: E402
 from . import report  # noqa: E402
 from .banker import C_RULE, pool_sizes, select_b2, select_c  # noqa: E402
 from .legs import MARKET, build_legs  # noqa: E402
-from . import featured  # noqa: E402
+from . import featured, new_base  # noqa: E402
 from .books import MIN_SGM_PRICE, bettable  # noqa: E402,F401  （同 Ladbrokes 共用門檻）
 
 
@@ -69,6 +69,19 @@ def analyse(odds: dict, package: dict, *, quote=quote_combo, valid=quote_valid, 
             diagnostics["featured_v3_exclusions"] = excluded
             if original and not picked and phase != "PRESEASON":
                 diagnostics["featured_backfill"] = featured.backfill_pick(odds, legs, rows, v3=True)
+            if new_base.enabled() and phase != "PRESEASON":
+                official = featured.game_pick(odds, legs, prob="p_official")
+                kept, _, rejected = featured.v3_day([official] if official else [], {None: {"legs": rows}})
+                fill = (featured.backfill_pick(odds, legs, rows, prob="p_official", v3=True)
+                        if official and not kept else None)
+                diagnostics["featured_official"] = {
+                    "featured": kept,
+                    "featured_backfill": [fill] if fill else [],
+                    "featured_v1_shadow": [official] if official else [],
+                    "featured_v3_exclusions": rejected,
+                    "label": featured.NEW_BASE_LABEL,
+                    "tooltip": featured.NEW_BASE_TOOLTIP,
+                }
     diagnostics["featured_legacy"] = None if phase == "PRESEASON" else featured.game_pick(odds, legs, prob="p_legacy")
     if phase == "PRESEASON":
         diagnostics["no_bet_reason"] = "preseason_shadow_only"

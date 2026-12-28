@@ -138,7 +138,7 @@ def _withdrawn(sources, *, legacy=False, filename=None, on_unavailable=None, str
     return availability, availability.withdrawn(sources, filename=filename or ('Featured_Availability_Legacy.json' if legacy else availability.FILE), on_unavailable=on_unavailable, strict=strict)
 
 
-def _featured_records(day, day_picks, actuals, sources=(), *, availability_filename=None, on_unavailable=None, guard_unavailable=False, strict_availability=False):
+def _featured_records(day, day_picks, actuals, sources=(), *, availability_filename=None, on_unavailable=None, guard_unavailable=False, strict_availability=False, shadow_tags=()):
     """First verified publication per game, then the same-day cap; settled from the box score.
 
     Kelvin 2026-11-17: a pick whose Sportsbet O/U market was withdrawn before tip-off could
@@ -153,6 +153,12 @@ def _featured_records(day, day_picks, actuals, sources=(), *, availability_filen
         if on_unavailable:
             on_unavailable()
     availability, pulled = _withdrawn(sources, filename=availability_filename, on_unavailable=read_failed, strict=strict_availability)
+    if shadow_tags:
+        from nba_featured_shadow_record import availability_file
+        _, shadow_pulled = _withdrawn(sources, filename=availability_file('v3_card'),
+                                      on_unavailable=read_failed, strict=strict_availability)
+        pulled = {**{tag: info for tag, info in pulled.items() if tag not in shadow_tags},
+                  **{tag: info for tag, info in shadow_pulled.items() if tag in shadow_tags}}
     meta = {id(p): (tag, report, odds, published) for p, tag, report, odds, published in day_picks}
     out = []
     for pick in _daily_top([{**p, 'game_tag': tag} for p, tag, *_ in day_picks]):
@@ -179,6 +185,8 @@ def _featured_records(day, day_picks, actuals, sources=(), *, availability_filen
                     'snapshot_id': report.parent.name, 'odds': pick['price'], 'stake': 1,
                     'tracking_kind': 'featured', 'rule': pick.get('rule'),
                     'edge': pick['edge'], 'p_model': pick.get('p_model'), 'p_fair': pick.get('p_fair'),
+                    **({k: pick.get(k) for k in ('official_source', 'official_reason', 'ev')}
+                       if 'official_source' in pick else {}),
                     'state': state, 'profit': profit,
                     **({'availability_unverified': True} if guard_unavailable and unavailable and not gone and state != 'void' else {}),
                     **({'void_reason': 'market_withdrawn', 'withdrawn_at': gone.get('withdrawn_at')} if gone else
@@ -247,7 +255,10 @@ def _featured_why(report, pick):
                 and l.get('player') == pick.get('player') and l.get('market') == pick.get('market')
                 and _number(l.get('line')) and _number(pick.get('milestone_line'))
                 and float(l['line']) == float(pick['milestone_line'])), None)
-    return _why(row, sidecar)
+    why = _why(row, sidecar)
+    if why is not None and pick.get('official_source') == 'new_base':
+        why.update(p_official=row.get('p_official'), p_new_base=row.get('p_new_base'))
+    return why
 
 
 MIN_SGM_PRICE = 2.0   # 同 nba_engine.books.MIN_SGM_PRICE（兩間莊家共用；test 核對兩邊一致）
@@ -778,7 +789,7 @@ def _ledger_rows(path, day, cache_dir):
 
 
 def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=None, *,
-                   cards_only=False, target_date=None, guard_unavailable=False):
+                   cards_only=False, target_date=None, guard_unavailable=False, official_featured=False):
     """Reuse publication and settlement checks for date-local operational readers.
 
     Date-scoped exports are explicitly marked, never a replacement for the full
@@ -815,6 +826,7 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
             continue
         if canonical and day >= TRACKING_START_DATE and (target_date is None or day == target_date):
             ledger_days.add(day)
+    featured_trial = None
     for day in sorted(set(folders) | ledger_days):
         sources = folders.get(day, [])
         settlements, actuals, excluded = {}, {}, set()
@@ -939,7 +951,7 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
                         if read_ok:
                             ladbrokes_read_ids.add(file_id)
         selected, featured_seen, day_picks, production_rules = {}, set(), [], {}
-        featured_baseline, backfill_picks = [], []
+        featured_baseline, backfill_picks, shadow_tags = [], [], set()
         def publication_order(row):
             try:
                 role = json.loads((row[1].parent / 'manifest.json').read_text()).get('snapshot_role')
@@ -958,6 +970,13 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
                 odds = json.loads(odds_path.read_text())
                 if nba_report_sidecar(report):
                     featured_seen.add(tag)
+                    if 'featured_official' in sidecar:
+                        if official_featured:
+                            sidecar = sidecar['featured_official']
+                            if featured_trial is None or day > featured_trial['day']:
+                                featured_trial = {'day': day, 'label': sidecar['label'], 'tooltip': sidecar['tooltip']}
+                        else:
+                            shadow_tags.add(tag)
                     for pick in sidecar.get('featured') or []:
                         if _valid_pick(pick):
                             day_picks.append((pick, tag, report, odds, published))
@@ -1076,11 +1095,11 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
                 warnings.append(f'publication_unavailable:{day}:{tag}')
         # 正選同補位各自讀一次收盤檔（同基準一樣）；guard_unavailable 只由 dashboard 出口打開。
         read_warning = lambda: warnings.append(f"publication_read_warning:{day}:availability")
-        featured_records.extend(_with_ladbrokes_single(_featured_records(day, day_picks, actuals, sources, on_unavailable=read_warning, guard_unavailable=guard_unavailable), sources))
+        featured_records.extend(_with_ladbrokes_single(_featured_records(day, day_picks, actuals, sources, on_unavailable=read_warning, guard_unavailable=guard_unavailable, shadow_tags=shadow_tags), sources))
         # 補位（EXP-20261222-42，Kelvin 2026-12-22 批）：計入正式精選同 ROI 板；tracking_kind 分開，
         # 等凍結咗嘅 v1／v2 forward 評估照舊只讀原本嗰批。
         featured_records.extend({**row, 'id': row['id'] + '-backfill', 'tracking_kind': 'featured_backfill'}
-                                for row in _with_ladbrokes_single(_featured_records(day, backfill_picks, actuals, sources, on_unavailable=read_warning, guard_unavailable=guard_unavailable), sources))
+                                for row in _with_ladbrokes_single(_featured_records(day, backfill_picks, actuals, sources, on_unavailable=read_warning, guard_unavailable=guard_unavailable, shadow_tags=shadow_tags), sources))
     featured_clv = None
     try:
         auto = Path(__file__).resolve().parents[3] / '.agents' / 'skills' / 'nba' / 'nba_daily_auto'
@@ -1098,6 +1117,7 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
             # stop-loss and the SGM views (which all read `records`) never see them.
             'model_label':'模型：MS2（市場＋S2，2026-11-29 起；舊 MS 做對照）',
             'model_tooltip':'EXP-20261127-41：發佈機率改用 MS2；盈利 forward 比較 MS2 同舊 MS，28 日＋600 注判一次',
+            **({'featured_trial': featured_trial} if featured_trial else {}),
             'featured_records':featured_records, 'featured_clv':featured_clv, 'featured_inception_date':FEATURED_START_DATE,
             'ladbrokes_records': ladbrokes_records, 'ladbrokes_activity': list(ladbrokes_activity.values()),
             'ladbrokes_scanned_days': sorted(ladbrokes_scanned_days),
@@ -1158,7 +1178,7 @@ def _tracking_roots(repo_root):
 
 
 def export_tracking(repo_root, clv_cache_dir=None, cache_dir=None, *, cards_only=False, target_date=None,
-                    guard_unavailable=False):
+                    guard_unavailable=False, official_featured=False):
     """Locate installed runtime and archives, never production data during tests."""
     ledger = os.environ.get('WONGCHOI_NBA_MARKET_LEDGER_ROOT')
     if 'pytest' in sys.modules and not ledger:
@@ -1167,7 +1187,7 @@ def export_tracking(repo_root, clv_cache_dir=None, cache_dir=None, *, cards_only
     return build_tracking(roots, ledger or Path.home()/'WongChoiData'/'NBA_Market_Eval',
                           _firewall(), clv_cache_dir, cache_dir,
                           cards_only=cards_only, target_date=target_date,
-                          guard_unavailable=guard_unavailable)
+                          guard_unavailable=guard_unavailable, official_featured=official_featured)
 
 
 def _firewall():

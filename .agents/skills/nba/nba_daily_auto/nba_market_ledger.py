@@ -162,8 +162,11 @@ def _iso(value: datetime | None) -> str | None:
 
 
 def _iter_rows(root: Path, target_date: str, *, strict: bool = False):
-    """Stream ledger rows. Only health audits opt into rejecting incomplete reads."""
-    path = ledger_path(root, target_date)
+    yield from iter_ledger_file(ledger_path(root, target_date), strict=strict)
+
+
+def iter_ledger_file(path: Path, *, strict: bool):
+    """嚴格讀取用喺健康檢查同一次性判決，半行／讀取期間有變就報錯。"""
     if strict and path.is_symlink():
         raise OSError("unexpected ledger symlink")
     if not path.is_file():
@@ -442,6 +445,10 @@ def record_snapshot(
     root: Path | None = None,
 ) -> dict:
     """Record prices, model probabilities and combos from one immutable snapshot."""
+    if str(NBA_SKILL) not in sys.path:
+        sys.path.insert(0, str(NBA_SKILL))
+    from nba_engine.new_base import enabled as new_base_enabled
+    capture_official = new_base_enabled()
     root = root or ledger_root()
     now = now or datetime.now(timezone.utc)
     snapshot = Path(snapshot)
@@ -547,6 +554,9 @@ def record_snapshot(
                 "legacy_probability_model_id": leg.get("legacy_probability_model_id"),
                 # M2 forward（EXP-20261202-06）：持續傷缺分鐘同兩個時間比例（只記錄）
                 **{name: _float(leg.get(name)) for name in ("p_s4", "p_ms4", "p_ms2_m2", "minutes_ratio_m3", "first_game_out_pool", "returning_pool")},
+                # EXP-20261224-47 新底：舊快照冇呢組欄就唔寫（唔改舊列樣）
+                **{name: _float(leg.get(name)) for name in ("p_new_base", "p_official") if capture_official and name in leg},
+                **{name: leg.get(name) for name in ("official_source", "official_reason") if capture_official and name in leg},
                 "pool_persist": _float(leg.get("pool_persist")),
                 "minutes_ratio": _float(leg.get("minutes_ratio")),
                 "minutes_ratio_m2": _float(leg.get("minutes_ratio_m2")),
@@ -902,32 +912,8 @@ def missing_results_evidence(folder: Path, target_date: str, *, root: Path | Non
     return warnings
 
 
-def settle(
-    target_date: str,
-    results_path: Path,
-    *,
-    now: datetime | None = None,
-    root: Path | None = None,
-    dry_run: bool = False,
-) -> dict:
-    """Settle every leg the ledger knows about from the reflector's box scores."""
-    sys.path.insert(0, str(NBA_SKILL))
-    from nba_reflector.scripts.verify_props_hits import verify_legs
-    from nba_game_void import game_void_reason
-
-    root = root or (read_root() if dry_run else ledger_root())
-    now = now or datetime.now(timezone.utc)
-    raw = Path(results_path).read_bytes()
-    brief = json.loads(raw)
-    if brief.get("_version") != "RESULTS_BRIEF_V1":
-        raise ValueError("unsupported NBA results brief")
-    # Tolerant read on purpose: incremental settles run while late games still
-    # append snapshots, so a half-written tail line is skipped, not fatal.
-    rows = read_rows(root, target_date)
-    exclusions = no_prediction_exclusions(rows)
-    if (target_date, None) in exclusions:
-        return {"status": "no_prediction", "candidates": 0, "appended": 0, "pending": 0}
-    settled = {_row_key(row)[1:] for row in rows if row.get("row_type") == "settlement"}
+def settlement_candidates(rows, exclusions, settled):
+    """未結算腳共用同一個球員身份；相同腳有兩隊認領就交返核實器處理。"""
     from nba_identity import verified_roster_name
     from nba_schedule import canonical_team_abbr
 
@@ -960,6 +946,36 @@ def settle(
                 wanted[key] = leg
     for key in identity_conflicts:
         wanted[key] = {**wanted[key], 'team': None}
+    return wanted
+
+
+def settle(
+    target_date: str,
+    results_path: Path,
+    *,
+    now: datetime | None = None,
+    root: Path | None = None,
+    dry_run: bool = False,
+) -> dict:
+    """Settle every leg the ledger knows about from the reflector's box scores."""
+    sys.path.insert(0, str(NBA_SKILL))
+    from nba_reflector.scripts.verify_props_hits import verify_legs
+    from nba_game_void import game_void_reason
+
+    root = root or (read_root() if dry_run else ledger_root())
+    now = now or datetime.now(timezone.utc)
+    raw = Path(results_path).read_bytes()
+    brief = json.loads(raw)
+    if brief.get("_version") != "RESULTS_BRIEF_V1":
+        raise ValueError("unsupported NBA results brief")
+    # Tolerant read on purpose: incremental settles run while late games still
+    # append snapshots, so a half-written tail line is skipped, not fatal.
+    rows = read_rows(root, target_date)
+    exclusions = no_prediction_exclusions(rows)
+    if (target_date, None) in exclusions:
+        return {"status": "no_prediction", "candidates": 0, "appended": 0, "pending": 0}
+    settled = {_row_key(row)[1:] for row in rows if row.get("row_type") == "settlement"}
+    wanted = settlement_candidates(rows, exclusions, settled)
     games = brief.get("games") or []
     if brief.get("index_partial") is True:
         games = []  # An incomplete scoreboard cannot authorize new settlements.

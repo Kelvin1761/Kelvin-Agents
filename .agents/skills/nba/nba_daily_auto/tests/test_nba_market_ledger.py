@@ -539,6 +539,25 @@ def test_engine_components_are_recorded_from_the_sidecar(root, tmp_path):
     assert "p_s" not in ledger.MODEL_VARIANTS  # recorded only; evaluate() unchanged
 
 
+def test_new_base_columns_are_recorded_and_old_snapshots_stay_unchanged(root, tmp_path, monkeypatch):
+    """EXP-20261224-47：舊正式 p_final、新底 p_new_base、換底正式 p_official 同原因每隻腳照抄；舊快照冇呢組欄就唔寫。"""
+    monkeypatch.setenv("WC_NBA_NEW_BASE", "1")
+    new = {"p_s4": 0.6, "p_ms4": 0.58, "p_new_base": 0.64, "p_official": 0.6,
+           "official_source": "new_base", "official_reason": None}
+    snap = _snapshot(tmp_path / "live", role="production", created=TIP - timedelta(hours=10),
+                     extraction="2026-10-21 21:00:00", legs=[{**LEGS[0], **new}, LEGS[1]])
+    ledger.record_snapshot(snap, DAY, now=TIP - timedelta(hours=9))
+    rows = {r["line"]: r for r in ledger.read_rows(root, DAY) if r["row_type"] == "model_obs"}
+    assert {k: rows[20.0][k] for k in new} == new
+    assert not {"p_new_base", "p_official", "official_source", "official_reason"} & set(rows[25.0])
+    monkeypatch.setenv("WC_NBA_NEW_BASE", "0")
+    other = tmp_path / "ledger-off"
+    ledger.record_snapshot(snap, DAY, now=TIP - timedelta(hours=9), root=other)
+    assert not any("p_official" in row for row in ledger.read_rows(other, DAY))
+    ledger.record_snapshot(snap, DAY, now=TIP - timedelta(hours=9), root=root)
+    assert [r for r in ledger.read_rows(root, DAY) if r["row_type"] == "model_obs"] == list(rows.values())
+
+
 RETIRED_MODEL_OBS_KEYS = {
     "early_season_guard", "mc_model_version", "p_hit_rate_10f", "p_ml", "p_monte_carlo",
     "shadow_fit_inputs", "shadow_fit_prob_A", "shadow_fit_status", "shadow_fit_version",
@@ -1136,3 +1155,15 @@ def test_conflicting_verified_alias_teams_stay_unsettled(root, tmp_path):
     brief['games'][0]['players'] = [{'name': 'Jabari Smith Jr.', 'team': 'BOS', 'minutes': '30', 'pts': 20}]
     path.write_text(json.dumps(brief))
     assert ledger.settle(DAY, path, root=root)['appended'] == 0
+
+
+@pytest.mark.parametrize("mode", ["0", "1"])
+def test_record_snapshot_standalone(tmp_path, root, monkeypatch, mode):
+    monkeypatch.setenv("WC_NBA_NEW_BASE", mode)
+    folder = _snapshot(tmp_path, role="production", created=TIP - timedelta(hours=2),
+                       extraction=(TIP - timedelta(hours=3)).isoformat(), legs=[])
+    cmd = [sys.executable, str(AUTO_DIR / "nba_market_ledger.py"), "record-snapshot",
+           "--date", DAY, "--snapshot", str(folder)]
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    for _ in range(2):
+        assert "model_obs" in json.loads(subprocess.check_output(cmd, cwd=tmp_path))
