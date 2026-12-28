@@ -782,6 +782,8 @@ print(f"  {mark} {s.get('backend')}：上次成功 {s.get('last_success')}（{s.
 d = s.get("last_drill_ok")
 overdue = s.get("drill_overdue")
 print(f"  {'✅' if d and not overdue else '⚠️ '} 還原演練：{'通過' if d else '未做過／失敗'}（{s.get('last_drill_at')}）")
+if d is False:
+    warn = True
 if overdue:
     # 星期日 04:00 班＋寬限都過咗仍冇演練紀錄（offsite_backup.status 計）；從未演練過係 None，照上面一行報
     print(f"  ⚠️  還原演練逾期：{s.get('drill_due_at')} 嗰班（星期日 04:00 悉尼）之後未有演練紀錄"); warn = True
@@ -793,7 +795,7 @@ PYOFF
   OFF_RC=$?
   case "$OFF_RC" in
     0) ;;
-    10) warn "異地備份有警告：未有完成紀錄或者還原演練逾期（睇上面）" ;;
+    10) warn "異地備份有警告：未有完成紀錄、還原演練失敗或者逾期（睇上面）" ;;
     20) note_bad "異地加密備份狀態異常（睇上面）" ;;
     *) note_bad "異地加密備份狀態檢查失敗／崩潰（rc=${OFF_RC}）" ;;
   esac

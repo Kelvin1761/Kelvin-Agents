@@ -3432,14 +3432,17 @@ def _any_official_rating(folder: Path) -> bool:
                for path in Path(folder).glob("*Racecard.md"))
 
 
-def _only_maiden_races(folder: Path, races) -> bool:
-    """要補嗰幾場係咪全部處女馬賽（未有官方評分係正常）。認唔到場次名就當唔係。"""
-    titles = {}
-    for path in Path(folder).glob("*Racecard.md"):
-        match = re.search(r"^RACE (\d+)\s*[—-].*$", path.read_text(encoding="utf-8", errors="replace"), re.M)
-        if match:
-            titles[int(match.group(1))] = match.group(0)
-    return bool(races) and all(re.search(r"\bMAIDEN\b", titles.get(int(race), ""), re.I) for race in races)
+def _only_maiden_races(folder: Path, races, conditions=None) -> bool:
+    """Only suppress the warning when RA's official conditions identify every race."""
+    conditions = conditions or {}
+    return bool(races) and all(
+        ((conditions.get(int(race), {}).get("is_maiden_set_weights") is True
+          and conditions.get(int(race), {}).get("is_maiden_handicap") is False)
+         or (conditions.get(int(race), {}).get("is_maiden_set_weights") is False
+             and conditions.get(int(race), {}).get("is_maiden_handicap") is True))
+        and conditions.get(int(race), {}).get("all_runners_unrated") is True
+        for race in races
+    )
 
 
 def apply_ra_ratings(runlog: RunLog, folder: Path, day: str, venue: str, allowed_races=None) -> dict:
@@ -3484,7 +3487,7 @@ def apply_ra_ratings(runlog: RunLog, folder: Path, day: str, venue: str, allowed
     if (not result.get("filled") and not result.get("already_had")
             and result.get("no_official_rating")
             and not (allowed_races is not None
-                     and (_any_official_rating(folder) or _only_maiden_races(folder, allowed_races)))):
+                     and (_any_official_rating(folder) or _only_maiden_races(folder, allowed_races, result.get("race_conditions"))))):
         runlog.warn(f"{folder.name}: RA 配到場次但**一個讓磅分都補唔到**"
                     f"（{result['no_official_rating']} 匹全部冇）—— 通常係查冊壞咗，"
                     f"唔係全場真係未評分，請查 RA 州曆同馬名比對")
@@ -4627,7 +4630,7 @@ def _race_input_files(folder: Path, race_no: int) -> dict[str, list[Path]]:
 
 def _seed_staging_dir(folder: Path, stage: Path, race_no: int, *, include_logic: bool) -> None:
     """Copy read-only context and target race inputs into an isolated staging directory."""
-    for shared_name in (RACE_START_TIMES_FILE, "ra_meeting.json", "odds_history.json", "Meeting_Summary.md"):
+    for shared_name in (RACE_START_TIMES_FILE, ".ra_meeting.json", "ra_meeting.json", "odds_history.json", "Meeting_Summary.md"):
         src = folder / shared_name
         if src.is_file() and not src.is_symlink():
             shutil.copy2(src, stage / shared_name)

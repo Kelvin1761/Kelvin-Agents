@@ -1,0 +1,208 @@
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[3]
+spec = importlib.util.spec_from_file_location('ops_offsite', ROOT / '.agents/scripts/offsite_backup.py')
+ob = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ob)
+
+
+def test_restore_path_marker(monkeypatch, tmp_path):
+    old = '/Users/old'
+    new = tmp_path / 'new'
+    root = tmp_path / 'restore'
+    (root / 'home').mkdir(parents=True)
+    (root / '_manifest.json').write_text(json.dumps({'home': old, 'items': {'home': old}}))
+    (root / 'home/.wongchoi_au_data_root').write_text(old + '/data\n')
+    (root / 'home/.wongchoi_notify.env').write_text('TEXT=' + old + '/data\n')
+    monkeypatch.setattr(ob, 'HOME', new)
+    ob.place_system(root)
+    assert (new / '.wongchoi_au_data_root').read_text() == str(new) + '/data\n'
+    assert (new / '.wongchoi_notify.env').read_text() == 'TEXT=' + old + '/data\n'
+    assert ob.place_system(root)['skipped_existing'] == 2
+
+
+def test_backup_and_verify(tmp_path):
+    script = (ROOT / '備份.sh').read_text()
+    start = script.index('check_disk() {')
+    end = script.index('check_disk "${SOURCES[@]}" || exit 1', start)
+    script = script[:start] + 'check_disk() { return 0; }\n' + script[end:]
+    script = script.replace('DISK="/Volumes/Kelvin Hardisk 1"', f'DISK="{tmp_path}/disk"')
+    script = script.replace('"/Users/imac/Antigravity-repo"', f'"{tmp_path}/src"').replace('"/Users/imac/WongChoiData"', f'"{tmp_path}/src2"')
+    script = script.replace('python3 .agents/skills/central_wong_choi/scripts/central_wong_choi.py', 'true')
+    p = tmp_path / 'backup.sh'; p.write_text(script)
+    (tmp_path / 'src').mkdir(); (tmp_path / 'src2').mkdir()
+    binpath = tmp_path / 'bin'; binpath.mkdir()
+    rsync = binpath / 'rsync'; rsync.write_text('#!/bin/sh\nexit "${MOCK_RC:-0}"\n'); rsync.chmod(0o755)
+    env = dict(os.environ, PATH=str(binpath) + ':' + os.environ['PATH'])
+    marker = tmp_path / 'disk/Antigravity-Backup/.last_backup'
+    proc = subprocess.run(['bash', str(p)], env=dict(env, MOCK_RC='23'), capture_output=True, text=True)
+    assert proc.returncode != 0 and not marker.exists()
+    # 24 = 備份途中有暫存檔消失，其他照抄齊，屬正常
+    assert subprocess.run(['bash', str(p)], env=dict(env, MOCK_RC='24'), capture_output=True).returncode == 0
+    assert marker.exists(); marker.unlink()
+    assert subprocess.run(['bash', str(p)], env=env, capture_output=True).returncode == 0
+    assert marker.exists()
+    assert subprocess.run(['bash', str(p), '--verify'], env=env, capture_output=True).returncode != 0
+    for name in ('src', 'src2'): (marker.parent / name).mkdir()
+    assert subprocess.run(['bash', str(p), '--verify'], env=env, capture_output=True).returncode == 0
+    proc = subprocess.run(['bash', str(p), '--verify'], env=dict(env, MOCK_RC='23'), capture_output=True, text=True)
+    assert proc.returncode != 0 and 'rsync' in proc.stdout
+
+
+def test_drill_failure_warning():
+    script = (ROOT / '健康.sh').read_text().split("<<'PYOFF'\n", 1)[1].split('\nPYOFF', 1)[0]
+    data = {'configured': True, 'fresh': True, 'last_drill_ok': False, 'drill_overdue': False}
+    result = subprocess.run([sys.executable, '-', json.dumps(data)], input=script, text=True, capture_output=True)
+    assert result.returncode == 10
+
+
+def test_marker_interrupted_before_replace_is_retryable(monkeypatch, tmp_path):
+    root = tmp_path / 'restore'; (root / 'home').mkdir(parents=True)
+    (root / '_manifest.json').write_text(json.dumps({'home': '/Users/old', 'items': {'home': '/Users/old'}}))
+    (root / 'home/.wongchoi_data_root').write_text('/Users/old/data\n')
+    new = tmp_path / 'new'; monkeypatch.setattr(ob, 'HOME', new)
+    original = os.replace
+    def fail(*args):
+        raise OSError('interrupted')
+    monkeypatch.setattr(os, 'replace', fail)
+    with pytest.raises(OSError):
+        ob.place_system(root)
+    assert not (new / '.wongchoi_data_root').exists()
+    monkeypatch.setattr(os, 'replace', original)
+    ob.place_system(root)
+    assert (new / '.wongchoi_data_root').read_text() == str(new) + '/data\n'
+
+
+def test_drill_checks_manifest_group_when_planning_changes(monkeypatch, tmp_path):
+    source = tmp_path / 'source'; source.mkdir()
+    (source / 'file').write_text('good')
+    st = (source / 'file').stat()
+    key = tmp_path / 'key'; key.write_text('key')
+    payload = tmp_path / 'payload'; payload.write_text('payload')
+    group = {'name': 'data/month/2026-12', 'files': [['file', st.st_size, st.st_mtime_ns]],
+             'objects': [{'key': 'object', 'sha256': ob._sha256(payload)}]}
+    class Backend:
+        def get(self, key, path): path.write_bytes(payload.read_bytes())
+    class Lock:
+        def close(self): pass
+    monkeypatch.setattr(ob, 'backend_for', lambda _: Backend())
+    monkeypatch.setattr(ob, '_workroot', lambda *args: tmp_path)
+    monkeypatch.setattr(ob, '_remote_manifest', lambda *args: ('generation', {'groups': [group]}))
+    monkeypatch.setattr(ob, 'plan_groups', lambda *args: [{'name': 'data/month', 'base': str(source)}])
+    def unpack(parts, key, out):
+        out.mkdir(); (out / 'file').write_text('evil')
+    monkeypatch.setattr(ob, 'unpack', unpack)
+    monkeypatch.setattr(ob, '_lock', lambda **kwargs: Lock())
+    monkeypatch.setattr(ob, 'read_state', lambda: {})
+    monkeypatch.setattr(ob, 'write_state', lambda value: None)
+    result = ob.cmd_drill(cfg={'backend': 'local:test', 'key_file': str(key)}, sources=[('data', source)])
+    assert result['groups'][0]['content_checked'] == 1
+    assert result['groups'][0]['content_mismatch'] == 1
+    assert not result['ok']
+
+
+def test_unreadable_directory_publishes_baseline_objects_and_warns(monkeypatch, tmp_path):
+    source = tmp_path / "source"
+    (source / "group" / "bad").mkdir(parents=True)
+    (source / "group" / "good").write_text("good")
+    key = tmp_path / "key"; key.write_text("key")
+    state = {}; objects = {}; notices = []
+    class Backend:
+        def put(self, name, path): objects[name] = path.read_bytes()
+        def delete(self, name): objects.pop(name, None)
+    monkeypatch.setattr(ob, "read_state", lambda: dict(state))
+    monkeypatch.setattr(ob, "write_state", lambda value: (state.clear(), state.update(value)))
+    monkeypatch.setattr(ob, "_workroot", lambda *args: tmp_path)
+    def pack(group, files, key, directory):
+        part = directory / "part"; part.write_text(json.dumps(files)); return [part]
+    monkeypatch.setattr(ob, "_pack_with_relisting", pack)
+    monkeypatch.setattr(ob, "_encrypt_json", lambda manifest, key, path: path.write_text(json.dumps(manifest)))
+    original = ob.os.walk
+    def walk(path, **kwargs):
+        iterator = original(path, **kwargs)
+        for root, dirs, files in iterator:
+            if "bad" in dirs:
+                dirs.remove("bad")
+                kwargs["onerror"](PermissionError(13, "denied", str(Path(root) / "bad")))
+            yield root, dirs, files
+    monkeypatch.setattr(ob.os, "walk", walk)
+    cfg = {"backend": "local:test", "key_file": str(key)}
+    result = ob._run_locked(False, cfg, Backend(), [("data", source)])
+    manifest_key = next(k for k in objects if k.startswith("manifests/") and k.endswith(".enc"))
+    manifest = json.loads(objects[manifest_key])
+    assert [g["name"] for g in manifest["groups"]] == ["data/group"]
+    assert manifest["groups"][0]["files"][0][0] == "group/good"
+    assert all(o["key"] in objects for g in manifest["groups"] for o in g["objects"])
+    assert result["unreadable_directories"] == [str(source / "group" / "bad")]
+    assert state["last_summary"]["unreadable_directories"] == result["unreadable_directories"]
+    assert "manifests/LATEST" in objects
+    # Compare the publication with the baseline under the same simulated omission.
+    import types
+    baseline = types.ModuleType("baseline_offsite")
+    baseline.__file__ = str(ROOT / ".agents/scripts/offsite_backup.py")
+    code = subprocess.check_output(["git", "show", "3d3ad3499:.agents/scripts/offsite_backup.py"], cwd=ROOT, text=True)
+    exec(compile(code, baseline.__file__, "exec"), baseline.__dict__)
+    baseline_objects = {}; baseline_state = {}
+    class BaselineBackend:
+        def put(self, name, path): baseline_objects[name] = path.read_bytes()
+        def delete(self, name): baseline_objects.pop(name, None)
+    monkeypatch.setattr(baseline, "read_state", lambda: dict(baseline_state))
+    monkeypatch.setattr(baseline, "write_state", lambda value: (baseline_state.clear(), baseline_state.update(value)))
+    monkeypatch.setattr(baseline, "_workroot", lambda *args: tmp_path)
+    monkeypatch.setattr(baseline, "_pack_with_relisting", pack)
+    monkeypatch.setattr(baseline, "_encrypt_json", lambda manifest, key, path: path.write_text(json.dumps(manifest)))
+    # Baseline os.walk has no callback: emulate the same omitted directory.
+    def baseline_walk(path, **kwargs):
+        for root, dirs, files in original(path, **kwargs):
+            if "bad" in dirs: dirs.remove("bad")
+            yield root, dirs, files
+    monkeypatch.setattr(ob.os, "walk", baseline_walk)
+    baseline._run_locked(False, cfg, BaselineBackend(), [("data", source)])
+    baseline_manifest = json.loads(next(v for k, v in baseline_objects.items() if k.startswith("manifests/") and k.endswith(".enc")))
+    def normalized(m):
+        for group in m["groups"]:
+            for obj in group["objects"]:
+                obj["key"] = obj["key"].rsplit("/", 1)[0]
+        return m["groups"]
+    assert normalized(manifest) == normalized(baseline_manifest)
+    assert sorted(v for k, v in objects.items() if k.startswith("objects/")) == sorted(v for k, v in baseline_objects.items() if k.startswith("objects/"))
+    monkeypatch.setattr(ob, "cmd_run", lambda *args: result)
+    monkeypatch.setattr(ob, "_notify", notices.append)
+    assert ob.main(["run", "--notify"]) == 2
+    assert notices and str(source / "group" / "bad") in notices[0]
+
+
+def test_mixed_failures_report_both_and_limit_display(monkeypatch, capsys):
+    paths = [f'/unreadable/{n}' for n in range(7)]
+    result = {'unreadable_directories': paths, 'failed_groups': [{'name': 'upload-timeout'}]}
+    notices = []
+    class Lock:
+        def close(self): pass
+    monkeypatch.setattr(ob, 'backend_for', lambda _: object())
+    monkeypatch.setattr(ob, '_lock', lambda: Lock())
+    monkeypatch.setattr(ob, '_run_locked', lambda *args: result)
+    monkeypatch.setattr(ob, '_notify', notices.append)
+    original_cmd_run = ob.cmd_run
+    run_result = lambda: original_cmd_run(True, {'backend': 'fake'})
+    assert run_result() == result
+    assert '/unreadable/5' not in capsys.readouterr().err
+    monkeypatch.setattr(ob, 'cmd_run', lambda *args: run_result())
+    assert ob.main(['run', '--notify']) == 2
+    output = capsys.readouterr()
+    assert '/unreadable/5' not in output.out + output.err
+    assert len(notices) == 1 and 'upload-timeout' in notices[0]
+    assert '/unreadable/0' in notices[0] and '/unreadable/5' not in notices[0]
+    assert result['unreadable_directories'] == paths
+    result['failed_groups'] = []
+    assert ob.main(['run', '--notify']) == 2
+    output = capsys.readouterr()
+    assert '/unreadable/0' in output.err and '/unreadable/5' not in output.err
+    result['unreadable_directories'] = []
+    assert ob.main(['run', '--notify']) == 0

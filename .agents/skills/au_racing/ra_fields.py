@@ -455,7 +455,12 @@ def apply_to_meeting(folder: Path, day: str, ra_venue_hint: str,
     return {"ok": True, "ra_venue": match["venue"], "ra_key": match["key"],
             "filled": filled, "no_official_rating": blank, "already_had": already,
             "prize_stamped": prize_stamped, "prize_unmatched": prize_unmatched,
-            "racecards_touched": len(touched)}
+            "racecards_touched": len(touched),
+            "race_conditions": {n: {**{k: info[k] for k in ("is_maiden_set_weights", "is_maiden_handicap") if k in info},
+                                    "all_runners_unrated": bool(info["runners"]) and all(
+                                        runner.get("hcp_rating_column_valid") and runner.get("hcp_rating_blank")
+                                        for runner in info["runners"])}
+                                for n, info in races.items()}}
 
 
 def stamp_race_prize(lines: list, races: dict, norm) -> "bool | None":

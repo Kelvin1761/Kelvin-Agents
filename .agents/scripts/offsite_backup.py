@@ -32,6 +32,7 @@
 from __future__ import annotations
 
 import argparse
+from contextvars import ContextVar
 import fcntl
 import hashlib
 import json
@@ -164,7 +165,22 @@ def place_system(restored: Path, *, overwrite: bool = False, dry_run: bool = Fal
                 continue
             if not dry_run:
                 dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src, dst)
+                if (src.name == ".wongchoi_tennis_db" or
+                        (src.name.startswith(".wongchoi_") and src.name.endswith("root"))):
+                    content = src.read_text(encoding="utf-8")
+                    path = content.strip()
+                    if old_home and (path == old_home or path.startswith(old_home.rstrip("/") + "/")):
+                        content = content.replace(path, str(HOME) + path[len(old_home):], 1)
+                    fd, temp_name = tempfile.mkstemp(prefix=".restore-", dir=dst.parent)
+                    try:
+                        with os.fdopen(fd, "w", encoding="utf-8") as temp:
+                            temp.write(content)
+                        shutil.copystat(src, temp_name)
+                        os.replace(temp_name, dst)
+                    finally:
+                        Path(temp_name).unlink(missing_ok=True)
+                else:
+                    shutil.copy2(src, dst)
                 if label in ("home", "wrangler", "rclone"):
                     os.chmod(dst, 0o600)
             placed.append(str(dst))
@@ -330,8 +346,16 @@ def backend_for(spec: str):
 
 # ---------------------------------------------------------------- 分組
 
+_walk_errors = ContextVar("walk_errors", default=None)
+
+
 def _walk(root: Path):
-    for dirpath, dirnames, filenames in os.walk(root):
+    def onerror(error):
+        errors = _walk_errors.get()
+        if errors is not None:
+            errors.add(str(error.filename or error))
+
+    for dirpath, dirnames, filenames in os.walk(root, onerror=onerror):
         dirnames[:] = sorted(d for d in dirnames if d not in SKIP_NAMES)
         for name in sorted(filenames):
             if name in SKIP_NAMES or name.endswith(SKIP_SUFFIXES):
@@ -644,10 +668,10 @@ def cmd_run(dry_run: bool = False, cfg: dict | None = None, sources=None) -> dic
             result = _run_locked(dry_run, cfg, be, sources)
         finally:
             lock.close()
-        failures = result.get("failed_groups") or []
+        failures = result.get("failed_groups") or (result.get("unreadable_directories") or [])
         record.update(state="failed" if failures else "ok", error=failures if failures else None)
         if failures:
-            print(f"❌ 異地備份部分失敗：{failures}", file=sys.stderr, flush=True)
+            print(f"❌ 異地備份部分失敗：{result.get('failed_groups') or failures[:5]}", file=sys.stderr, flush=True)
         return result
     except BaseException as exc:
         record.update(state="failed", error=f"{type(exc).__name__}: {exc}")
@@ -674,6 +698,15 @@ def _latest_key(key_file: str | Path) -> str:
 
 
 def _run_locked(dry_run, cfg, be, sources):
+    errors = set()
+    token = _walk_errors.set(errors)
+    try:
+        return _run_locked_impl(dry_run, cfg, be, sources, errors)
+    finally:
+        _walk_errors.reset(token)
+
+
+def _run_locked_impl(dry_run, cfg, be, sources, walk_errors):
     stored = read_state()
     identity = json.dumps([cfg["backend"], _key_fingerprint(cfg["key_file"])], separators=(",", ":"))
     profiles = dict(stored.get("profiles") or {})
@@ -822,6 +855,7 @@ def _run_locked(dry_run, cfg, be, sources):
                    "carried_groups": len(carried), "absent_sources": sorted(absent),
                    "uploaded_bytes": up_bytes,
                    "files": sum(len(g["files"]) for g in manifest["groups"])}
+        summary["unreadable_directories"] = sorted(walk_errors)
         if dry_run:
             return summary | {"dry_run": True}
         mpath = work / "manifest.enc"
@@ -847,6 +881,7 @@ def _run_locked(dry_run, cfg, be, sources):
             for o in ent["objects"]:
                 if o["key"] not in live:
                     be.delete(o["key"])
+        summary["unreadable_directories"] = sorted(walk_errors)
         state.update({
             "backend": cfg["backend"], "generations": keep,
             # 有組失敗 = 唔更新 last_success，健康檢查 30 鐘後照嗌（manifest 仍然一致、可還原）
@@ -876,7 +911,7 @@ def cmd_drill(n_groups: int = 3, cfg: dict | None = None, seed: int | None = Non
         if not groups:
             raise BackupError("最新一代冇任何組可以還原")
         picked = rng.sample(groups, min(n_groups, len(groups)))
-        base_of = {g["name"]: g["base"] for g in plan_groups([(item[0], item[1]) for item in (SOURCES if sources is None else sources)])}
+        base_of = {_safe(item[0]): item[1] for item in (SOURCES if sources is None else sources)}
         results = []
         for g in picked:
             gdir = work / "dl"
@@ -894,7 +929,8 @@ def cmd_drill(n_groups: int = 3, cfg: dict | None = None, seed: int | None = Non
             missing = [f[0] for f in g["files"] if f[0] not in restored]
             size_bad = [f[0] for f in g["files"] if f[0] in restored and restored[f[0]].stat().st_size != f[1]]
             # 內容抽查：來源冇郁過（大細＋mtime 一樣）嘅檔，逐 byte hash 比較（最多 50 個）
-            base = base_of.get(g["name"])
+            prefixes = [prefix for prefix in base_of if g["name"].startswith(prefix + "/")]
+            base = base_of[max(prefixes, key=len)] if prefixes else None
             checked = content_bad = 0
             if base:
                 for rel, size, mtime in rng.sample(g["files"], min(50, len(g["files"]))):
@@ -1088,11 +1124,20 @@ def main(argv=None) -> int:
                 print("⚠️ 即刻將鑰匙檔內容抄去密碼管理器 —— 部 Mac 冇咗就靠佢解密。")
         elif a.cmd == "run":
             res = cmd_run(a.dry_run)
-            print(json.dumps(res, ensure_ascii=False, indent=1))
+            display = dict(res)
+            if "unreadable_directories" in display:
+                display["unreadable_directories"] = display["unreadable_directories"][:5]
+            print(json.dumps(display, ensure_ascii=False, indent=1))
+            warnings = []
+            if res.get("unreadable_directories"):
+                paths = ", ".join(res["unreadable_directories"][:5])
+                warnings.append(f"有目錄讀唔到：{paths}")
             if res.get("failed_groups"):
                 names = ", ".join(f["name"] for f in res["failed_groups"][:5])
+                warnings.append(f"部分失敗：{len(res['failed_groups'])} 組（{names}）")
+            if warnings:
                 if a.notify:
-                    _notify(f"⚠️ 異地備份部分失敗：{len(res['failed_groups'])} 組（{names}）")
+                    _notify("⚠️ 異地備份" + "；".join(warnings))
                 return 2
         elif a.cmd == "drill":
             rep = cmd_drill(a.groups)

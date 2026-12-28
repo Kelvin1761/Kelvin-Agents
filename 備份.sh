@@ -50,18 +50,20 @@ check_disk "${SOURCES[@]}" || exit 1
 
 if [ "${1:-}" = "--verify" ]; then
   echo "── 核對上次備份 ──"
+  VERIFY_STATUS=0
   for src in "${SOURCES[@]}"; do
     name=$(basename "$src")
-    if [ ! -d "$DEST/$name" ]; then echo "  ❌ $name 未備份過"; continue; fi
-    # A dry run that lists nothing means every file already matches.
-    diff_count=$(rsync -an --itemize-changes "${EXCLUDES[@]}" "$src/" "$DEST/$name/" 2>/dev/null | grep -c '^[<>ch.]' || true)
+    if [ ! -d "$src" ] || [ ! -d "$DEST/$name" ]; then echo "  ❌ $name 來源或備份目錄不存在"; VERIFY_STATUS=1; continue; fi
+    out=$(rsync -an --itemize-changes "${EXCLUDES[@]}" "$src/" "$DEST/$name/" 2>&1); rc=$?
+    if [ "$rc" -ne 0 ] && [ "$rc" -ne 24 ]; then echo "  ❌ $name 核對失敗（rsync exit ${rc}）：$out"; VERIFY_STATUS=1; continue; fi
+    diff_count=$(printf '%s\n' "$out" | grep -c '^[<>ch.]' || true)
     if [ "${diff_count:-0}" -eq 0 ]; then
       echo "  ✅ $name 同本機一致（$(du -sh "$DEST/$name" 2>/dev/null | cut -f1)）"
     else
       echo "  ⚠️  $name 有 $diff_count 個檔同本機唔同 —— 跑一次 ./備份.sh 更新"
     fi
   done
-  exit 0
+  exit "$VERIFY_STATUS"
 fi
 
 mkdir -p "$DEST"
@@ -70,7 +72,7 @@ for src in "${SOURCES[@]}"; do
   name=$(basename "$src")
   echo ""
   echo "── $name ──"
-  if [ ! -d "$src" ]; then echo "  ⚠️  來源唔存在，跳過"; continue; fi
+  if [ ! -d "$src" ]; then echo "  ❌ 來源唔存在"; STATUS=1; continue; fi
   check_disk "$src" || { echo "❌ 備份中途外置碟唔見咗，停手" >&2; exit 1; }
   # --delete keeps the backup an accurate mirror rather than an ever-growing
   # pile; without it a file you deliberately removed lives on forever and the
@@ -91,7 +93,12 @@ for src in "${SOURCES[@]}"; do
 done
 
 check_disk "${SOURCES[@]}" || { echo "❌ 備份中途外置碟唔見咗，唔寫完成時間" >&2; exit 1; }
-date '+%Y-%m-%d %H:%M:%S %Z' > "$DEST/.last_backup"
+if [ "$STATUS" -eq 0 ]; then
+  date '+%Y-%m-%d %H:%M:%S %Z' > "$DEST/.last_backup"
+  echo "備份時間記錄喺 $DEST/.last_backup"
+else
+  echo "❌ 檔案同步未全部成功，唔更新完成時間"
+fi
 
 # launchd can verify the D1 export locally but macOS TCC may deny removable
 # volume access. A foreground backup has that access, so complete the latest
@@ -107,6 +114,5 @@ else
 fi
 
 echo ""
-echo "備份時間記錄喺 $DEST/.last_backup"
 [ "$STATUS" -eq 0 ] && echo "✅ 完成" || echo "❌ 有部分失敗"
 exit "$STATUS"
