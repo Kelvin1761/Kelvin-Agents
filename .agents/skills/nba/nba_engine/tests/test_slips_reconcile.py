@@ -318,6 +318,26 @@ def test_observation_must_share_folder_with_archived_bytes(tmp_path, monkeypatch
     assert sha not in evidence['previous_observed_at']
 
 
+def test_raw_evidence_reads_availability_like_tracking(tmp_path, monkeypatch):
+    """同 nba_tracking 一樣用 nba_featured_availability.read()：正本唔見咗而 .last 在 = error，照帶返上次結果。"""
+    from pathlib import Path
+    from backend.services import nba_tracking
+    monkeypatch.syspath_prepend(str(Path(reconcile.__file__).resolve().parents[2] / 'nba_daily_auto'))
+    import nba_featured_availability as fa
+    monkeypatch.setattr(nba_tracking, '_tracking_roots', lambda _: [tmp_path])
+    folder = tmp_path / '2026-12-15 NBA Analysis'
+    folder.mkdir()
+    brief = json.dumps({'_version': 'RESULTS_BRIEF_V1', 'date': '2026-12-14', 'games': []})
+    (folder / 'Results_Brief_2026-12-14.json').write_text(brief)
+    entry = {'pick': ['A', 'pts', 10.5, 'over'], 'withdrawn_at': '2026-12-15T08:00:00+11:00'}
+    _, errors = reconcile._raw_evidence('2026-12-15')
+    assert not errors                                                     # 從未對過盤 = 正常
+    fa.last_copy(folder).write_text(json.dumps({'BOS_LAL': entry}))
+    evidence, errors = reconcile._raw_evidence('2026-12-15')
+    assert errors == [f'invalid availability: {folder / fa.FILE}']
+    assert evidence['availability'] == [{**entry, 'game_tag': 'BOS_LAL'}]
+
+
 def test_archive_failure_discards_all_unpaired_observation_times(tmp_path, monkeypatch):
     import hashlib
     from backend.services import nba_tracking

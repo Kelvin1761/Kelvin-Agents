@@ -294,6 +294,162 @@ def test_waiting_game_freezes_others_and_retry_preserves_snapshot(tmp_path):
         assert schedule.snapshot_manifest(schedule.latest_snapshot(folder, role=schedule.FreshnessRole.PRODUCTION))['game_tags'] == tags
 
 
+def _unopened_odds(**override) -> dict:
+    """抓到賽事（獨贏＋讓分）、Sportsbet 冇球員盤 tab（group_api no_tabs）、兩個方向都空嘅檔。"""
+    body = {"target_analysis_date": DATE, "matchup": "NYK @ MIA",
+            "game_lines": {"ml_away": "2.10", "ml_home": "1.75", "spread_away": "+2.5"},
+            "player_props": {"points": {}, "rebounds": {}, "assists": {}, "threes_made": {}},
+            "player_props_available_sides": {},
+            "player_props_two_way": {"points": {}, "rebounds": {}, "assists": {}, "threes_made": {}},
+            "two_way_capture": {"version": 1, "ou_pairs": 0, "group_api": "no_tabs"}}
+    body.update(override)
+    return body
+
+
+def test_player_markets_unopened_rule():
+    assert schedule.player_markets_unopened(_unopened_odds(), DATE)
+    assert schedule.player_markets_unopened(                                       # tab 正常讀到但係空
+        _unopened_odds(two_way_capture={"group_api": "ok"}), DATE)
+    assert schedule.player_markets_unopened({k: v for k, v in _unopened_odds().items()
+                                              if k != "player_props_two_way"}, DATE)   # 舊檔冇 two_way
+    broken = [
+        # group_api 唔係「真正冇盤」= 抓取故障／已開波，唔准標未開盤
+        _unopened_odds(two_way_capture={"group_api": "failed"}),
+        _unopened_odds(two_way_capture={"group_api": "partial"}),
+        _unopened_odds(two_way_capture={"group_api": "skipped_live"}),
+        _unopened_odds(two_way_capture={"version": 1}),                            # 欄位缺失
+        _unopened_odds(two_way_capture=None),
+        {k: v for k, v in _unopened_odds().items() if k != "two_way_capture"},
+        _unopened_odds(player_props_available_sides={"points": {"A": {"10.5": {"under": "1.9"}}}}),  # 細嗰邊有盤
+        _unopened_odds(target_analysis_date="2026-10-20"),                         # 第二日嘅檔
+        _unopened_odds(game_lines={"ml_away": "2.10"}),                            # 冇齊獨贏 = 抓取唔完整
+        _unopened_odds(game_lines={"ml_away": "abc", "ml_home": "1.75"}),
+        _unopened_odds(player_props={"points": {"Jalen Brunson": {"lines": {"x": "y"}}}}),  # 有球員但解析唔到
+        _unopened_odds(player_props={"points": []}),                               # 欄位形狀壞
+        _unopened_odds(player_props=None),
+        _unopened_odds(player_props_two_way={"points": {"A": {}}}),
+        {k: v for k, v in _unopened_odds().items() if k != "player_props"},
+        None, [],
+    ]
+    for odds in broken:
+        assert not schedule.player_markets_unopened(odds, DATE), odds
+
+
+def test_split_unopened_needs_another_frozen_game(tmp_path):
+    (tmp_path / "Sportsbet_Odds_NYK_MIA.json").write_text(json.dumps(_unopened_odds()))
+    assert schedule.split_unopened_games(tmp_path, DATE, ["NYK_MIA"], ["BOS_LAL"]) == ([], ["NYK_MIA"])
+    # 冇其他場凍結（全部場次都冇球員盤）→ 照舊真問題
+    assert schedule.split_unopened_games(tmp_path, DATE, ["NYK_MIA"], []) == (["NYK_MIA"], [])
+    assert schedule.split_unopened_games(tmp_path, DATE, ["NYK_MIA"], ["NYK_MIA"]) == (["NYK_MIA"], [])
+    # 讀唔到檔 = 抓取問題
+    assert schedule.split_unopened_games(tmp_path, DATE, ["NYK_MIA", "C_D"], ["BOS_LAL"]) == (["C_D"], ["NYK_MIA"])
+
+
+def _run_waiting_nyk(folder: Path, nyk_odds: dict):
+    """BOS_LAL 正常；NYK_MIA 由 orchestrator 報 player_markets_not_open。"""
+    log = _Log()
+    now = datetime(2026, 10, 21, 0, 30, tzinfo=SYDNEY)
+    events = {"BOS_LAL": now + timedelta(hours=9), "NYK_MIA": now + timedelta(hours=10)}
+
+    def run(command, timeout=3600):
+        if command[:2] == ["git", "rev-parse"]:
+            return subprocess.CompletedProcess(command, 0, "abc123\n", "")
+        if "--compile-only" in command:
+            return subprocess.CompletedProcess(command, 0, "", "")
+        _game(folder, "BOS_LAL")
+        _aggregates(folder)
+        (folder / "Sportsbet_Odds_NYK_MIA.json").write_text(json.dumps(nyk_odds), encoding="utf-8")
+        if "--game" not in command:
+            return subprocess.CompletedProcess(command, 75, _payload(
+                status="waiting_player_markets", reason="player_markets_not_open",
+                waiting_games=["NYK_MIA"]), "")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    with mock.patch.object(schedule, "live_dir", return_value=folder), \
+            mock.patch.object(schedule, "refresh_sportsbet_odds"), \
+            mock.patch.object(schedule, "_check_featured_availability"), \
+            mock.patch.object(schedule, "_run", side_effect=run), \
+            mock.patch.object(schedule, "_ladbrokes_step"), \
+            mock.patch.object(schedule, "send_partial_betting_card"), \
+            mock.patch.object(schedule, "_record_featured_shadow"), \
+            mock.patch.object(schedule, "_deploy") as deploy, \
+            mock.patch.object(schedule, "notify_once") as notify:
+        try:
+            result = schedule.run_pregame(DATE, log, freshness_role=schedule.FreshnessRole.PRODUCTION,
+                                          at=now, schedule_events=(events, True))
+        except schedule.TemporaryFailure as exc:
+            result = exc
+        deploy.assert_not_called()
+        notify.assert_not_called()
+    return log, result
+
+
+def _health(folder: Path):
+    with mock.patch.object(schedule, "live_dir", return_value=folder), \
+            mock.patch.object(schedule, "archived_dirs", return_value=[]), \
+            mock.patch.object(schedule, "load_espn_schedule", return_value=({"BOS_LAL", "NYK_MIA"}, True)):
+        return schedule.health_payload(DATE)
+
+
+@pytest.mark.parametrize("group_api", ["no_tabs", "ok"])
+def test_unopened_game_keeps_partial_state_and_only_adds_text(tmp_path, group_api):
+    """部分場次未開盤：狀態同改動之前一樣（temporary_failure／partial），淨係原因多咗字句。"""
+    folder = tmp_path / "live"
+    folder.mkdir()
+    log, result = _run_waiting_nyk(folder, _unopened_odds(two_way_capture={"group_api": group_api}))
+    # 照舊拋 TemporaryFailure（main → exit 75，control_plane 記 PARTIAL），唔係 return "ok"；21:45 會補跑
+    assert type(result) is schedule.TemporaryFailure
+    assert str(result) == ("games_blocked:NYK_MIA:partial_snapshot_frozen"
+                           "；1 場 Sportsbet 未開球員盤：NYK_MIA")
+    assert not {"markets_not_open", "unopened_games"} & log.payload.keys()
+    assert ("player_markets", "not_open") not in [(n, s) for n, s, _ in log.steps]
+    snapshot = schedule.latest_snapshot(folder)
+    manifest = schedule.snapshot_manifest(snapshot)
+    assert manifest["completeness"] == "partial"
+    assert manifest["game_tags"] == ["BOS_LAL"] and manifest["blocked_game_tags"] == ["NYK_MIA"]
+    assert schedule.latest_snapshot(folder, role=schedule.FreshnessRole.PRODUCTION) is None
+    payload, code = _health(folder)
+    assert (payload["status"], code) == ("partial_prediction", 1)
+    assert payload["reason"] == "blocked_games:NYK_MIA"
+    assert not {"markets_not_open", "unopened_games"} & payload.keys()
+
+
+@pytest.mark.parametrize("nyk_odds", [
+    _unopened_odds(player_props={"points": {"Jalen Brunson": {"lines": {"abc": "x"}}}}),  # 欄位解析壞
+    _unopened_odds(game_lines={}),                                                         # 冇獨贏 = 抓取唔完整
+    _unopened_odds(two_way_capture={"group_api": "failed"}),                              # 球員盤 API 故障
+    _unopened_odds(two_way_capture={"group_api": "partial"}),
+    _unopened_odds(two_way_capture={"group_api": "skipped_live"}),
+    {k: v for k, v in _unopened_odds().items() if k != "two_way_capture"},
+])
+def test_broken_waiting_game_still_fails(tmp_path, nyk_odds):
+    """group_api failed 等：唔標未開盤，訊息同改動之前一字不改。"""
+    folder = tmp_path / "live"
+    folder.mkdir()
+    log, result = _run_waiting_nyk(folder, nyk_odds)
+    assert type(result) is schedule.TemporaryFailure
+    assert str(result) == "games_blocked:NYK_MIA:partial_snapshot_frozen"
+    assert "未開" not in str(result)
+    assert "markets_not_open" not in log.payload
+    payload, code = _health(folder)
+    assert (payload["status"], code) == ("partial_prediction", 1)
+    assert payload["reason"] == "blocked_games:NYK_MIA"
+
+
+def test_firewall_blocked_game_with_empty_props_file_is_not_called_unopened(tmp_path):
+    """orchestrator 冇講 waiting（防火牆擋）就唔當未開盤，就算檔案似未開盤。"""
+    folder = tmp_path / "live"
+    folder.mkdir()
+
+    def blocks(command, timeout=3600):
+        result = _orchestrator_blocks_nyk(command, timeout)
+        (folder / "Sportsbet_Odds_NYK_MIA.json").write_text(json.dumps(_unopened_odds()), encoding="utf-8")
+        return result
+
+    _, error = _run_pregame(folder, blocks)
+    assert str(error) == "games_blocked:NYK_MIA:partial_snapshot_frozen"
+
+
 def test_all_player_markets_waiting_and_game_markets_waiting():
     tags = {'A_B', 'C_D'}
     for status, reason, exception in [

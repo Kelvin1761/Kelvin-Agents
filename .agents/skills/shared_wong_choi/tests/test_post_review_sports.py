@@ -458,6 +458,47 @@ def test_recover_nba_reconciles_archive_without_overwriting_or_telegram(tmp_path
         S.main(["--domain", "nba", "--date", day, "--recover-nba", "--telegram"])
 
 
+def test_missing_availability_stops_nba_review_and_recovery(tmp_path, monkeypatch):
+    """收盤作廢檔缺失（tracking 出 availability 警告）：唔准照計，覆盤同補輸出都停低、唔寫檔。"""
+    import pytest
+    import wongchoi_roi as board
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
+    day = "2026-12-18"
+    card = {"status": "valid", "covered_dates": [day],
+            "records": [{"day": day, "state": "won", "profit": 0.7, "legs": [{}]}],
+            "featured_records": [{"day": day, "state": "won", "profit": 0.9, "legs": [{}]}],
+            "warnings": [f"publication_read_warning:{day}:availability"]}
+    with pytest.raises(OSError, match="featured availability"):
+        S._nba_tracking(lambda repo: card)
+    with pytest.raises(OSError, match="featured availability"):
+        S.build("nba", day, nba_exporter=lambda repo: card)
+    with pytest.raises(OSError, match="featured availability"):
+        S.recover_nba_day(day, exporter=lambda repo: card)
+    assert not S.PR.output_dir("nba").exists() or not any(S.PR.output_dir("nba").iterdir())
+    assert not board.ledger_path().exists()
+    # 正常日子（冇警告）照讀
+    assert S._nba_tracking(lambda repo: {**card, "warnings": []})["records"]
+
+
+def test_old_day_availability_warning_does_not_block_today_review(tmp_path, monkeypatch):
+    """單日覆盤只睇當日收盤作廢檔；無關舊日異常唔拖冧。寫累計板（--recover-nba）先查全部歷史。"""
+    import pytest
+    import wongchoi_roi as board
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
+    monkeypatch.setattr(S, "nba_rows", lambda *a, **k: ([], {}))
+    day = "2026-12-18"
+    card = {"status": "valid", "covered_dates": [day], "records": [],
+            "featured_records": [{"day": day, "state": "won", "profit": 0.9, "legs": [{}]}],
+            "warnings": ["publication_read_warning:2026-11-02:availability"]}
+    assert S._nba_tracking(lambda repo: card, day=day)["featured_records"]
+    assert len(S.build("nba", day, nba_exporter=lambda repo: card)["featured"]) == 1
+    with pytest.raises(OSError, match="featured availability"):
+        S._nba_tracking(lambda repo: card)                                 # 全歷史
+    with pytest.raises(OSError, match="featured availability"):
+        S.recover_nba_day(day, exporter=lambda repo: card)
+    assert not board.ledger_path().exists()
+
+
 def test_tennis_featured_review_uses_sealed_market_after_repricing(tmp_path):
     db = tmp_path / 'tennis.db'
     _tennis_db(db)
