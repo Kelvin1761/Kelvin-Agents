@@ -62,6 +62,13 @@ def test_earlier_cutoff_wins_and_live_results_are_ignored(tmp_path):
     assert r["verified"]["unavailable_races"] == 1
 
 
+def test_input_error_counts_in_sealed_coverage_separately_from_missing_pages(tmp_path):
+    _write(tmp_path, status="input_error")
+    stats = audit.audit_day(tmp_path, DAY)["verified"]
+    assert stats["input_error"] == stats["horses"] == 2
+    assert stats["unavailable_races"] == stats["missing_moved"] == 0
+
+
 def test_unconfirmed_clock_and_tampered_latest_cannot_be_backfilled(tmp_path):
     _, first = _write(tmp_path)
     m = first / "manifest.json"
@@ -311,6 +318,11 @@ def test_sealed_daily_partial_page_or_invalid_split_warns(tmp_path, monkeypatch)
     def check():
         return daily.au_sectional_check(now, root=tmp_path)
     assert check()["status"] == "ok"
+    verified.update(input_error=3, ok=0)
+    report = check()
+    assert report["status"] == "warn" and "3 匹分段輸入讀取失敗" in report["error"]
+    assert report["runtime"]["input_error"] == 3 and report["runtime"]["pages"] == 0
+    verified.update(input_error=0, ok=3)
     segments["placeholder_unverified"] = 1
     assert check()["status"] == "warn" and "未能核實有冇影響" in check()["error"]
     segments["placeholder_unverified"] = 0

@@ -55,7 +55,11 @@ def hk_starts(horse, *, _legacy=False):
         form = str(horse.get('last_6_finishes') or data.get('last_6_finishes') or '').strip()
         detail = str(data.get('recent_6_detail') or horse.get('recent_6_detail') or '')
         local_n = len([x for x in re.findall(r'\d+', form) if int(x) > 0])
-        local_n = max(local_n, len(re.findall(r'第\d+仗\(', detail)))
+        from .starts import is_valid_start
+
+        # Logic appends 名 to the raw finish, including withdrawals and empty cells.
+        finishes = re.findall(r'第\d+仗\([^|]*?\):[ \t]*([^\s|]*)', detail)
+        local_n = max(local_n, sum(is_valid_start(raw.removesuffix('名')) for raw in finishes))
         for source in (horse, data):
             if source.get('hk_starts_source') != 'facts_hk_starts':
                 continue

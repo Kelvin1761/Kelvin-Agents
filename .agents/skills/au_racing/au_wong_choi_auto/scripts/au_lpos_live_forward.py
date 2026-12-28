@@ -28,6 +28,7 @@ TARGET_RACES = 2500
 
 def collect(root, start=START_DATE):
     """Read only pre-race snapshots, never results or mutable meeting Logic."""
+    from au_lpos_common import LPOS_STATUSES
     from corpus_paths import meeting_dirs
     from live_record_exclusions import is_excluded
     from engine_score import engine_score, require_complete_delta
@@ -61,7 +62,7 @@ def collect(root, start=START_DATE):
                     rows = []
                     break
                 # An older or partial snapshot must not be silently counted as zero coverage.
-                if auto.get('lpos_status') not in ('ok', 'no_history', 'identity_mismatch', 'no_prerace_page'):
+                if auto.get('lpos_status') not in LPOS_STATUSES:
                     raise ValueError(f'{path}: missing Lpos status')
                 base, cand = float(auto['score_pre_lpos']), engine_score(auto)
                 if not math.isfinite(base) or not math.isfinite(cand):

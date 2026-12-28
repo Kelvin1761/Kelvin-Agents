@@ -632,6 +632,8 @@ def current_sectional_advisories(day, *, root=None, now=None):
             parts.append(exposure)
         if report.get("invalid_cells"):
             parts.append(f"異常分段 {report['invalid_cells']} 格，冇計入覆蓋")
+        if report.get("input_error"):
+            parts.append(f"{report['input_error']} 匹分段輸入讀取失敗")
         if report["mismatch"]:
             parts.append(f"{report['mismatch']} 匹評分時身份對唔上")
         if parts:
@@ -672,7 +674,7 @@ def _current_lpos_context(root, day, at, *, daily=None):
     if info.get("unverified_meeting") or info.get("duplicate_or_linked_meeting"):
         lines.append("另有馬場未能核實")
     for key, label in (("no_history", "欠合用往績"), ("no_prerace_page", "欠分段頁"),
-                       ("identity_mismatch", "身份未對上")):
+                       ("identity_mismatch", "身份未對上"), ("input_error", "分段輸入讀取失敗")):
         if stats.get(key):
             lines.append(f"{stats[key]} 匹{label}")
     return "，".join(lines) + "。"
@@ -711,7 +713,7 @@ def lpos_coverage_advisories(day: str, *, root: Path | None = None) -> list[str]
                 stats = daily[0]
                 all_missing_page = (stats.get("horses", 0) > 0 and
                                     stats.get("no_prerace_page", 0) == stats["horses"])
-                if lines or all_missing_page:
+                if lines or all_missing_page or stats.get("input_error"):
                     context = _current_lpos_context(root, day, at, daily=daily)
                     if context:
                         lines.append("ℹ️ " + context)

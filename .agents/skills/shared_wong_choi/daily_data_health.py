@@ -256,7 +256,7 @@ def build_report(root, *, now=None):
                             'code', 'slot', 'seconds', 'limit', 'locked', 'baseline_seconds', 'recent_seconds', 'issues',
                             'sealed', 'pages', 'moved', 'missing_venues', 'mismatched', 'legacy', 'races', 'unverified_segments',
                             'partial_races', 'partial_missing_horses', 'invalid_cells', 'placeholder_impact',
-                            'placeholder_unverified', 'horses',
+                            'placeholder_unverified', 'input_error', 'horses',
                             'podiums', 'pending', 'pending_races', 'pending_priced', 'irregular', 'finish_gaps',
                             'stale', 'matched', 'void', 'unpaired', 'missing_place', 'settle_errors',
                             'expected', 'missing_meetings', 'unverified_reason')}))

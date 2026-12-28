@@ -602,6 +602,7 @@ def render_markdown(platform: str, model: dict, stats: dict | None, engine_dir: 
         A(f"加分 = {lpos.WEIGHT:.2f} × 場內原分 pstdev × z。缺資料、同場不足兩個有效值或冇差距時 z = 0。")
         A("")
         A("資料來源：04:30 抓當日手機頁 `_prerace`，配合賽前 formguide；冇合資格頁面則加分為 0。")
+        A("單仗 RaceL600 格式錯誤會跳過嗰仗；全場分段輸入讀取失敗會記 `input_error`，沿用扣位調整前嘅分數。")
         A("開關：`au_auto_orchestrator.py` 嘅 `LPOS_LIVE`。")
         A("")
         A("證據 EXP-20261116-22：log-lik +0.0057 [+0.0021, +0.0094]；AUC +0.008 [−0.001, +0.017]。")

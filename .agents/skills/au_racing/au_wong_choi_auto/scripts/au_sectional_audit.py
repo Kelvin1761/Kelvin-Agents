@@ -24,7 +24,7 @@ for _folder in (HERE.parents[4], HERE.parents[2], HERE.parents[2] / "shared_raci
 
 from engine_score import engine_score, require_complete_delta  # noqa: E402
 from live_record_exclusions import is_excluded  # noqa: E402
-from au_lpos_common import _norm, venue_key  # noqa: E402
+from au_lpos_common import LPOS_STATUSES, _norm, venue_key  # noqa: E402
 from au_lpos_input_audit import FIELDS, input_summary  # noqa: E402,F401
 from shared_wong_choi.immutable_snapshot import bounded_regular_read  # noqa: E402
 from shared_wong_choi.evidence import EvidenceStore  # noqa: E402
@@ -33,7 +33,6 @@ from wongchoi_paths import DATA_ROOT, is_snapshot_staging_dir, prediction_snapsh
 _MEETING = re.compile(r"(\d{4}-\d\d-\d\d) (.+) Race 1-([1-9]\d*)")
 _LOGIC = re.compile(r"Race_([1-9]\d*)_Logic\.json")
 _SCOPE = "Race_Snapshot_Scope.json"
-_STATUS = {"ok", "no_history", "identity_mismatch", "no_prerace_page"}
 
 
 def _time(value):
@@ -236,7 +235,7 @@ def _rows(logic, day, venue, no):
                 or (auto["lpos_status"] != "ok" and value is not None)):
             raise ValueError("invalid sectional value")
         base, final = auto["score_pre_lpos"], auto["ability_score"]
-        if (n < 1 or n in rows or auto["lpos_status"] not in _STATUS or
+        if (n < 1 or n in rows or auto["lpos_status"] not in LPOS_STATUSES or
                 any(type(v) not in (float, int) or not math.isfinite(v) for v in (base, final))):
             raise ValueError("missing or invalid score")
         rows[n] = {"n": n, "name": horse["horse_name"], "base": base, "cand": engine_score(auto),
@@ -425,6 +424,7 @@ def current_sources(root, day, now):
     return {"sealed": len(selected), "expected": info.get("expected", 0),
             "partial_races": used.get("partial_races", 0),
             "partial_missing_horses": used.get("partial_missing_horses", 0),
+            "input_error": used.get("input_error", 0),
             "invalid_cells": segments.get("cell_invalid", 0),
             **{key: segments.get(key, 0) for key in FIELDS},
             "unused": used.get("unavailable_races", 0), "mismatch": used.get("identity_mismatch", 0),

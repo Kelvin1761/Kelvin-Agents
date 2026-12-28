@@ -1,6 +1,8 @@
 """Frozen Lpos feature and race-level candidate scoring (EXP-20261116-20)."""
 from __future__ import annotations
 
+import logging
+import math
 import re
 import statistics
 from datetime import datetime
@@ -10,6 +12,7 @@ import au_mobile_sectionals as ams
 WEIGHT = 0.10
 LPOS_A, LPOS_B = -1.1008497873571432, -0.10976351609298357
 LAST_N = 4
+LPOS_STATUSES = frozenset(("ok", "no_history", "identity_mismatch", "no_prerace_page", "input_error"))
 
 
 def valid_prerace_snapshot(record: dict, *, event_id: int | None, race_day: str,
@@ -45,6 +48,20 @@ def venue_key(name: str) -> str:
     return re.sub(r"[^a-z]", "", (name or "").lower())
 
 
+def formguide_race_l600(line: str) -> float | None:
+    """Read the whole seconds token so a damaged value cannot become a partial time."""
+    match = re.search(r"\bRaceL600:(\S*)", line)
+    if not match:
+        return None
+    raw = match.group(1)
+    if re.fullmatch(r"[\d.]+", raw):
+        seconds = ams._f(raw)
+        if seconds is not None and math.isfinite(seconds):
+            return seconds
+    logging.warning("Invalid RaceL600 %r in Formguide run %s", raw, line.partition(" cond:")[0])
+    return None
+
+
 def formguide_runs(text: str) -> dict:
     """→ {馬名(normalised): {日期: {race_l600, pos800, starters}}}；試閘唔要。"""
     heads = list(_HDR.finditer(text or ""))
@@ -56,10 +73,9 @@ def formguide_runs(text: str) -> dict:
             d = re.search(r"\bR\d+\s+(\d{4}-\d{2}-\d{2})\s+\d{3,4}m\s+cond:", line)
             if not d or "(TRIAL)" in line:
                 continue
-            rl = re.search(r"RaceL600:([\d.]+)", line)
             p8 = re.search(r"(\d+)(?:st|nd|rd|th)@800m", line)
             st = re.search(r"starters:(\d+)", line)
-            runs[d.group(1)] = {"race_l600": float(rl.group(1)) if rl else None,
+            runs[d.group(1)] = {"race_l600": formguide_race_l600(line),
                                 "pos800": int(p8.group(1)) if p8 else None,
                                 "starters": int(st.group(1)) if st else None}
         out[_norm(h.group(2))] = runs

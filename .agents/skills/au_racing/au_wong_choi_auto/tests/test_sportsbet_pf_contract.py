@@ -105,6 +105,7 @@ Somewhere R1 2026-07-01 1200m PF[L600 Delta: -0.4]
         parsed = _parse_formguide_pf_metrics(
             Path("Race 1 Facts.md"),
             formguide_text=text,
+            target_date="2026-08-09",
         )
         self.assertEqual(
             parsed["1"]["pf_aggregates"]["source"],
