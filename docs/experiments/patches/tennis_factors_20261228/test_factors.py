@@ -238,6 +238,49 @@ def test_judge_refuses_bad_inputs(tmp_path):
             j.judge(write_docs(tmp_path, *docs_case), ref_case)
 
 
+# ---------- 主體方向同 tennis2 重播一致（I467） ----------
+
+# (行號, canonical_event_key, provider_match_id, player_id, opponent_id, won)
+ORIENT_CASES = {
+    # 行號細嗰行 player_id 字串都細（'10' < '9'）
+    'row_order_same': [(11, None, 'm1-winner', '10', '9', 1), (12, None, 'm1-loser', '9', '10', 0)],
+    # 行號細嗰行 player_id 字串反而大；數字次序會同行號一樣，所以順便驗字串比較
+    'row_order_opposite': [(11, None, 'm1-winner', '9', '10', 1), (12, None, 'm1-loser', '10', '9', 0)],
+    # 行 canonical_event_key 共用欄嗰條配對路，次序相反
+    'shared_canonical_key': [(11, 'ck-1', 'x-7', '9', '10', 0), (12, 'ck-1', 'y-8', '10', '9', 1)],
+}
+
+
+@pytest.mark.parametrize('case', sorted(ORIENT_CASES))
+def test_pair_orientation_matches_replay(tmp_path, case):
+    import hashlib
+    import sqlite3
+    ext = module(HERE / 'build_extra_table.py', 'factor_extra_orient')
+    audit = module(HERE / 'audit_tennis_db.py', 'factor_audit_orient')
+    import tennis_replay  # build_extra_table 已將 dimension_pair_20261224 放上 sys.path
+
+    c = sqlite3.connect(tmp_path / 'm.db')
+    c.row_factory = sqlite3.Row
+    c.execute("""CREATE TABLE player_match_history (id INTEGER PRIMARY KEY, source_provider TEXT, canonical_event_key TEXT,
+                 provider_match_id TEXT, match_date TEXT, tour TEXT, player_id TEXT, opponent_id TEXT, won INTEGER, history_status TEXT)""")
+    c.executemany('INSERT INTO player_match_history VALUES (?,?,?,?,?,?,?,?,?,?)',
+                  [(i, 'jeff_sackmann', ck, ref, '2024-05-01', 'ATP', pid, opp, won, 'ACTIVE')
+                   for i, ck, ref, pid, opp, won in ORIENT_CASES[case]])
+
+    pairs, _ = tennis_replay.paired([dict(r) for r in c.execute('SELECT * FROM player_match_history')])
+    assert len(pairs) == 1
+    a, b = pairs[0]
+    mid = min(a['id'], b['id'])
+    if hashlib.sha256(str(mid).encode()).digest()[0] & 1:
+        a, b = b, a
+    expect = (a['id'], b['id'], a['won'])
+
+    p, q = ext.find_pair(c, mid)
+    assert (p['id'], q['id'], p['won']) == expect
+    p, q = audit.pair_for_match_id(c, mid)
+    assert (p['id'], q['id'], p['won']) == expect
+
+
 # ---------- build_extra_table pure logic ----------
 
 def test_extra_facts_and_antisymmetry():

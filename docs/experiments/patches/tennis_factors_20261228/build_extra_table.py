@@ -171,6 +171,7 @@ def find_pair(conn, match_id):
     if len(others) != 1:
         raise ValueError(f'match_id={match_id} 配唔到唯一對手（搵到 {len(others)}）')
     q = others[0]
+    p, q = sorted((p, q), key=lambda r: r['player_id'])  # 同 tennis_replay.paired 一樣：player_id 細者先，唔係行號細者（I467）
     if hashlib.sha256(str(int(match_id)).encode()).digest()[0] & 1:
         p, q = q, p
     return p, q
