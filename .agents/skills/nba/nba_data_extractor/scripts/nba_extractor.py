@@ -724,6 +724,16 @@ def extract_single_game(game_info, adv_stats, defender_data, team_dvp, team_stat
             history_cutoff_day(game_info.get('date')), (away_abbr, home_abbr))
     except Exception as exc:  # shadow data must never break extraction
         package["minutes_context"] = {"status": "error", "error": f"{type(exc).__name__}: {exc}"}
+    # EXP-20261224-47 新底（試上線）：兩隊名單球員嘅賽前 102 欄；出錯只會令新底退舊底，唔准中斷提取
+    from nba_engine import new_base
+    if new_base.enabled():
+        try:
+            import nba_new_base_features
+            package["new_base"] = nba_new_base_features.game_context(
+                target_season, history_date_to(game_info.get('date')), history_cutoff_day(game_info.get('date')),
+                game_info, package["players"])
+        except Exception as exc:
+            package["new_base"] = {"status": "error", "error": f"{type(exc).__name__}: {exc}"}
     package["meta"]["stat_source"] = stat_source(package)
     return apply_availability(package, availability_maps)
 

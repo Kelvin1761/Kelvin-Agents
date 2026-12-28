@@ -95,3 +95,14 @@ def test_stat_source_reads_game_logs_and_league_tables():
     assert stat_source(package(['nba','nba'],None))=='nbacom'
     assert stat_source(package(['espn','nba'],'espn_box'))=='mixed'
     assert stat_source(package(['espn'],None))=='mixed', 'an nba.com table beside ESPN logs is two rulers'
+
+
+
+def test_new_base_failure_does_not_invalidate_legacy_extractor_cache(tmp_path, monkeypatch):
+    payload = {'meta': {'statistics_contract': 3, 'stat_source': 'espn', 'season_phase': 'REGULAR_SEASON'},
+               'team_stats': {'BOS': {'PACE': 99}}, 'players': {'BOS': [{'position': 'C', 'advanced': {'USG_PCT': 20}}]},
+               'new_base': {'status': 'history_incomplete'}}
+    path = tmp_path / 'data.json'
+    path.write_text(json.dumps(payload))
+    monkeypatch.setenv('WC_NBA_NEW_BASE', '1')
+    assert o.extractor_cache_current(str(path))

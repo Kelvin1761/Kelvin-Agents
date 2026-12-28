@@ -5752,3 +5752,27 @@ test('tennis shadow progress reports failed dispute checks without inventing zer
   assert.match(render(), /250／250/);
   assert.match(render(), /保留/);
 });
+
+
+test('NBA featured new base displays the trial, the official model and EV', () => {
+  const day='2026-12-28';
+  const row={id:'official',day,game_tag:'AAA_BBB',event_name:'AAA @ BBB',state:'pending',stake:1,
+    odds:2,edge:.1,p_model:.6,p_fair:.5,ev:.2,official_source:'new_base',
+    legs:[{player:'P',market:'pts',stat:'PTS',side:'over',ou_line:9.5,why:{p_new_base:.7,p_s4:.4}}]};
+  const trial={day,label:'試上線・forward 監察中',tooltip:'比舊底準：−0.00063 [−0.00124,+0.00001]，未證明贏到莊家'};
+  const render=(tab,active)=> {
+    const pick=active?row:{...row,ev:undefined,legs:[{...row.legs[0],why:{p_s4:.4}}]};
+    const tracking={status:'valid',records:[],featured_records:[pick],featured_trial:active?trial:undefined};
+    const ui=loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,sports_feed:{sports:{nba:{tracking}}}});
+    ui.setNowForTest(Date.parse('2026-12-28T00:00:00Z'));
+    ui.setSportsTabForTest(tab);
+    return ui.renderSportsWorkspace('nba');
+  };
+  for(const tab of ['history','featured']){
+    const html=render(tab,true);
+    assert.match(html,/title="比舊底準：−0.00063 \[−0.00124,\+0.00001\]，未證明贏到莊家">試上線・forward 監察中/);
+    assert.match(html,/模型 EV \+20%/);
+    assert.match(html,/自己模型（唔睇賠率）<\/h5><p>大 9\.5 嘅機會係 <b>70%<\/b>/);
+    assert.doesNotMatch(render(tab,false),/比舊底準|模型 EV/);
+  }
+});

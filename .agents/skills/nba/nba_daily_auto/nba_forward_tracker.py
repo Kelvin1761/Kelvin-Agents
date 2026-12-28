@@ -45,6 +45,7 @@ _OU_SGM_TESTS = frozenset(("OU_SGM_BUFFER", "OU_SGM_VALUE", "OU_SGM_LADBROKES", 
 _FEATURED_BET_TESTS = frozenset(("F250", "F1000", "FU_AVG", "FU_EDGE", "V2_250", "V2_600", "FEATURED_V2_ROLLBACK", "FEATURED_V3_POINTS", "FEATURED_BACKFILL"))
 
 
+_NEW_BASE_TEST = "NEW_BASE_60"
 FORWARD_TESTS: tuple[ForwardTest, ...] = (
     ForwardTest("ast_residual", "助攻大細盤校準殘差", "EXP-20261201-02", "docs/experiments/patches/nba_market_residual/evaluate.py", "AST", "紙上訊號，由 Kelvin 決定下一步"),
     ForwardTest("fg3_residual", "三分大細盤校準殘差", "EXP-20261201-03", "docs/experiments/patches/nba_market_residual/evaluate.py", "FG3", "紙上訊號，由 Kelvin 決定下一步"),
@@ -155,6 +156,9 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
                 "supported = 只係紙上證據，要真錢要 Kelvin 決定兼另開 forward；rejected／undecided = 記低"),
     ForwardTest("bet_return_sgm_v1_lb4", "Bet Return Ladbrokes 4 腿紙上", "bet_return_sgm_v1", "docs/experiments/patches/nba_bet_return_sgm/evaluate.py", "BR4", "200 張；按比賽日 bootstrap ROI（bonus 折算 0.70）95% CI 下限 > 0 才算通過，由 Kelvin 決定"),
     ForwardTest("bet_return_sgm_v1_sb3", "Bet Return Sportsbet 3 腿紙上", "bet_return_sgm_v1", "docs/experiments/patches/nba_bet_return_sgm/evaluate.py", "BR3", "200 張；按比賽日 bootstrap ROI（bonus 折算 0.70）95% CI 下限 > 0 才算通過，由 Kelvin 決定"),
+    ForwardTest("new_base_rollback", "大細盤新底撤回監察", "EXP-20261224-47",
+                "docs/experiments/patches/nba_new_base_live_20261228/forward_eval.py", _NEW_BASE_TEST,
+                "首 60 個賽日，log-loss 差 95% 下界 > 0 建議撤回（Kelvin 決定）"),
 )
 
 REGISTERED_TIMEOUT_SECONDS = 600
@@ -504,6 +508,8 @@ def _load(script: str):
 
 
 def _verdict(result: dict) -> str:
+    if result.get("test") == _NEW_BASE_TEST:
+        return "⚠️ 建議撤回新底（Kelvin 決定）" if result.get("verdict") == "recommend_rollback" else "撤回門檻未達（Kelvin 決定）"
     if result.get("test") == "OU_SGM_OVER" and result.get("frozen"):   # EXP-20261222-22 預先登記三段
         low, high = result.get("ci95") or [None, None]
         if low is not None and low > 0:
@@ -557,6 +563,10 @@ def _verdict(result: dict) -> str:
 
 def _numbers(test: ForwardTest, result: dict) -> str:
     ci = result.get("ci95") or [None, None]
+    if test.test == _NEW_BASE_TEST:
+        from nba_engine.featured import NEW_BASE_TOOLTIP
+        return (f"{result['days']} 日、{result['n_legs']} 線，log-loss 差 {result['delta_new_minus_old']:+.5f} "
+                f"[{ci[0]:+.5f}, {ci[1]:+.5f}]\n11 月開發段：{NEW_BASE_TOOLTIP}")
     fmt = lambda v: "N/A" if v is None else f"{v * 100:+.1f}pp"  # noqa: E731
     if test.test in _OU_SGM_TESTS:   # EXP-20261221-08/09：對照只係參考，唔凍結
         head = (f"{result.get('progress', {}).get('bets')} 張；ROI {fmt(result.get('roi'))} "
@@ -990,6 +1000,17 @@ def _validate_stopped_result(test, result):
     return progress
 
 
+def _enabled_tests(tests):
+    if any(t.test == _NEW_BASE_TEST for t in tests):
+        nba = str(Path(__file__).resolve().parents[1])
+        if nba not in sys.path:
+            sys.path.insert(0, nba)
+        from nba_engine.new_base import enabled
+        if not enabled():
+            return tuple(t for t in tests if t.test != _NEW_BASE_TEST)
+    return tests
+
+
 @_less_gc
 def check(*, ledger: Path, analysis: Path, reports: Path,
           notify: Callable[[str, str], object],
@@ -1018,6 +1039,8 @@ def check(*, ledger: Path, analysis: Path, reports: Path,
         ref = evaluated.get('baseline_reference') if isinstance(evaluated, dict) and evaluated.get('cutoff') == cutoff else None
         return {**result, 'baseline_reference': ref if isinstance(ref, dict) and ref.get('cutoff') == cutoff else None}
 
+    production_registry = tests is FORWARD_TESTS and loader is _load
+    tests = _enabled_tests(tests)
     queue = [(test, None) for test in tests]
     extra = []   # 分版本測試另外加嘅行：(test, key, 標籤)
     for test, pinned in queue:   # pinned：其他模型版本 ID，或者已有凍結檔路徑
@@ -1149,7 +1172,7 @@ def check(*, ledger: Path, analysis: Path, reports: Path,
             reading = _checked_result(test, result, version)
         report[key] = _frozen_item(test, reading)
         (_notify_frozen(notify, test, notification_result(test, reading, result)) if reading.valid else _notify_unverified(notify, key, test, reading))
-    registered = _registered_cached_and_start() if tests is FORWARD_TESTS and loader is _load else []
+    registered = _registered_cached_and_start() if production_registry else []
     for aid, arm, state in registered:
         report[f"learn_{aid}_{arm['sha'][:12]}"] = state
     board_published, rows = False, []
@@ -1171,7 +1194,7 @@ def check(*, ledger: Path, analysis: Path, reports: Path,
     if receipt is not None:
         try:
             receipt.update(_tracking_receipt(tests, report, registered, rows, board_published,
-                                              asynchronous=tests is FORWARD_TESTS and loader is _load))
+                                              asynchronous=production_registry))
         except Exception:  # Observational metadata must never alter tracker outcomes.
             receipt.clear()
             receipt.update({'version': 1, 'status': 'unavailable'})
@@ -1253,7 +1276,7 @@ def summary_line(report: dict) -> str:
     parts.extend(f'NBA 自學登記 ⚠️ {error}' for error in errors)
     parts.extend(f"{key} {item.get('blocked_reason') or '⚠️ 最新證據：' + item['latest_error']}" for key, item in report.items()
                  if item.get("latest_error") or str(item.get("blocked_reason") or "").startswith("阻塞："))
-    for test in FORWARD_TESTS:
+    for test in _enabled_tests(FORWARD_TESTS):
         item = report.get(test.key) or {}
         if isinstance(item.get("checkpoint"), dict):   # 凍結檔冇某個門檻欄：顯示「?」，唔好成句 KeyError
             item = {**item, "checkpoint": _Shown(item["checkpoint"])}
@@ -1261,6 +1284,8 @@ def summary_line(report: dict) -> str:
             parts.append(f"{test.experiment} 已停（{test.stop_note}）")
         elif item.get("error") or not item.get("checkpoint"):
             parts.append(f"{test.experiment} ⚠️")
+        elif test.test == _NEW_BASE_TEST:
+            parts.append(f"{test.label} {item.get('days')}/{item['checkpoint']['days']} 日" + (" ✅" if item.get("ready") else ""))
         elif test.test in ("BUF500", "BUF2500", "BAL500", "BAL2500"):
             parts.append(f"{test.label} {item.get('bets')}/{item['checkpoint']['bets']} 注"
                          + (f"（{item['blocked_reason']}）" if item.get('blocked_reason') else "")

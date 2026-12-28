@@ -236,11 +236,16 @@ def valid_game(game) -> bool:
     return True
 
 
-def _game(event_id: str, day: date, get=None) -> dict | None:
+def _game(event_id: str, day: date, get=None, *, offline=False) -> dict | None:
     path = cache_root() / "games" / f"{event_id}.json"
     cached = _read(path)
     if cached is not None and valid_game(cached):
         return cached
+    if offline:
+        import nba_espn_http
+        url = f"{SITE}/summary?event={event_id}"
+        payload = nba_espn_http.cached(url, datetime(1970, 1, 1, tzinfo=US_EASTERN))
+        return parse_summary(payload, day) if payload else None
     if time.monotonic() < _repair_retry_after.get(path, 0):
         return None
     # A cached game that fails validation (written before the check existed) is re-read, never used.
@@ -269,7 +274,8 @@ def _game(event_id: str, day: date, get=None) -> dict | None:
     return game
 
 
-def season_games(season: str, date_to, *, get=None, season_types=(REGULAR_SEASON,)) -> list[dict]:
+def season_games(season: str, date_to, *, get=None, season_types=(REGULAR_SEASON,), missing_games=None,
+                 offline=False) -> list[dict]:
     """Final games of ``season`` ('2026-27') on or before ``date_to``, regular season by default.
 
     Point-in-time by construction: only US dates <= ``date_to`` are read, the
@@ -281,11 +287,22 @@ def season_games(season: str, date_to, *, get=None, season_types=(REGULAR_SEASON
     day = date(int(str(season)[:4]), 10, 1)
     games = []
     while day <= last:
-        for event in _scoreboard_events(day, get=get):
+        if offline:
+            events = _read(cache_root() / "scoreboard" / f"{day.isoformat()}.json")
+            if events is None:
+                if missing_games is not None:
+                    missing_games.append(day.isoformat())
+                day += timedelta(days=1)
+                continue
+        else:
+            events = _scoreboard_events(day, get=get)
+        for event in events:
             if event["season_type"] in season_types and event["final"]:
-                game = _game(event["id"], day, get=get)
+                game = (_game(event["id"], day, offline=True) if offline else _game(event["id"], day, get=get))
                 if game is not None:
                     games.append({**game, "event_id": event["id"], "season_type": event["season_type"]})
+                elif missing_games is not None:
+                    missing_games.append(event["id"])
         day += timedelta(days=1)
     return games
 
