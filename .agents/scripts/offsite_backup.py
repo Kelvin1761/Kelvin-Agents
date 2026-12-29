@@ -899,8 +899,11 @@ def _run_locked_impl(dry_run, cfg, be, sources, walk_errors):
 
 # ---------------------------------------------------------------- drill
 
-def cmd_drill(n_groups: int = 3, cfg: dict | None = None, seed: int | None = None, sources=None) -> dict:
-    """還原演練：攞最新 manifest，隨機 n 組下載、核 sha256、解密解壓，同來源比對（冇郁過嘅檔要內容一樣）。"""
+def cmd_drill(n_groups: int = 3, cfg: dict | None = None, seed: int | None = None, sources=None,
+              backup_incomplete: bool = False) -> dict:
+    """還原演練：攞最新 manifest，隨機 n 組下載、核 sha256、解密解壓，同來源比對（冇郁過嘅檔要內容一樣）。
+
+    `backup_incomplete`：當日備份未完全成功（例如有資料夾讀唔到）都照做（I477），報告標明，健康檢查照顯示。"""
     cfg = cfg or load_config()
     be = backend_for(cfg["backend"])
     work = Path(tempfile.mkdtemp(prefix="offsite-drill-", dir=_workroot()))
@@ -950,6 +953,8 @@ def cmd_drill(n_groups: int = 3, cfg: dict | None = None, seed: int | None = Non
         ok = bool(results) and all(r["missing"] == 0 and r["size_mismatch"] == 0 and r["content_mismatch"] == 0
                                    for r in results)
         report = {"generation": gen, "ok": ok, "groups": results, "at": datetime.now(timezone.utc).isoformat()}
+        if backup_incomplete:
+            report["backup_incomplete"] = True
         identity = json.dumps([cfg["backend"], _key_fingerprint(cfg["key_file"])], separators=(",", ":"))
         # 收尾要同備份用同一把鎖，並重新讀取狀態再合併；唔係演練期間成功提交嘅世代會被舊狀態蓋走。
         lock = _lock(wait=True)
@@ -1064,7 +1069,8 @@ def status(now: datetime | None = None) -> dict:
     out = {"configured": CONFIG.exists(), "backend": prof.get("backend"),
            "last_success": prof.get("last_success"), "generations": len(prof.get("generations") or []),
            "last_drill_ok": (drill or {}).get("ok"),
-           "last_drill_at": (drill or {}).get("at")}
+           "last_drill_at": (drill or {}).get("at"),
+           "last_drill_backup_incomplete": bool((drill or {}).get("backup_incomplete"))}
     if out["last_success"]:
         age = (now - datetime.fromisoformat(out["last_success"])).total_seconds() / 3600
         out["age_hours"] = round(age, 1)
@@ -1106,6 +1112,8 @@ def main(argv=None) -> int:
     d = sub.add_parser("drill")
     d.add_argument("--groups", type=int, default=3)
     d.add_argument("--notify", action="store_true")
+    d.add_argument("--backup-incomplete", action="store_true",
+                   help="當日備份未完全成功，照做演練並喺報告標明（排程用）")
     rs = sub.add_parser("restore")
     rs.add_argument("--dest", required=True)
     rs.add_argument("--group")
@@ -1140,11 +1148,14 @@ def main(argv=None) -> int:
                     _notify("⚠️ 異地備份" + "；".join(warnings))
                 return 2
         elif a.cmd == "drill":
-            rep = cmd_drill(a.groups)
+            rep = cmd_drill(a.groups, backup_incomplete=a.backup_incomplete)
             print(json.dumps(rep, ensure_ascii=False, indent=1))
+            partial = "（當日備份未完全成功，演練嘅係遠端最新一代）" if a.backup_incomplete else ""
+            if partial:
+                print(f"⚠️ 還原演練{'通過' if rep['ok'] else '失敗'}{partial}", file=sys.stderr)
             if not rep["ok"]:
                 if a.notify:
-                    _notify(f"⚠️ 異地備份還原演練失敗（{rep['generation']}）：{rep['groups']}")
+                    _notify(f"⚠️ 異地備份還原演練失敗{partial}（{rep['generation']}）：{rep['groups']}")
                 return 1
         elif a.cmd == "place":
             print(json.dumps(place_system(Path(a.src), overwrite=a.overwrite, dry_run=a.dry_run),

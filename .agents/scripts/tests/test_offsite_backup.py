@@ -73,6 +73,37 @@ class OffsiteBackupTests(unittest.TestCase):
         finally:
             ob.load_config = orig
 
+    def test_drill_after_incomplete_backup_is_marked(self):
+        """I477：備份未完全成功都照做演練，報告同 status 標明；正常演練唔標。"""
+        self.run_backup()
+        orig = ob.load_config
+        ob.load_config = lambda: self.cfg
+        try:
+            rep = ob.cmd_drill(1, cfg=self.cfg, sources=self.sources, backup_incomplete=True)
+            self.assertTrue(rep["ok"], rep)
+            self.assertTrue(rep["backup_incomplete"])
+            self.assertTrue(ob.status()["last_drill_backup_incomplete"])
+            rep = ob.cmd_drill(1, cfg=self.cfg, sources=self.sources)
+            self.assertNotIn("backup_incomplete", rep)
+            self.assertFalse(ob.status()["last_drill_backup_incomplete"])
+        finally:
+            ob.load_config = orig
+
+    def test_drill_cli_labels_incomplete_backup(self):
+        """I477：CLI `--backup-incomplete` 傳落 cmd_drill；失敗通知要寫明當日備份未完全成功，正常就唔寫。"""
+        from unittest import mock
+        notices, calls = [], []
+
+        def fake_drill(n, backup_incomplete=False):
+            calls.append(backup_incomplete)
+            return {"generation": "G", "ok": False, "groups": []}
+        with mock.patch.object(ob, "cmd_drill", fake_drill), mock.patch.object(ob, "_notify", notices.append):
+            self.assertEqual(ob.main(["drill", "--notify", "--backup-incomplete"]), 1)
+            self.assertEqual(ob.main(["drill", "--notify"]), 1)
+        self.assertEqual(calls, [True, False])
+        self.assertIn("當日備份未完全成功", notices[0])
+        self.assertNotIn("當日備份未完全成功", notices[1])
+
     def test_destination_and_key_are_isolated(self):
         self.run_backup()
         original = dict(self.cfg)
