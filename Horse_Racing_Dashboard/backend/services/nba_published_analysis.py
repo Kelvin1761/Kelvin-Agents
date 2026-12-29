@@ -15,12 +15,15 @@ def _time(value):
         return None
 
 
-def verified_published_reports(folder, target_date, firewall, *, include_warmup=False, all_publications=False, on_unavailable=None):
+def verified_published_reports(folder, target_date, firewall, *, include_warmup=False, all_publications=False, on_unavailable=None,
+                             snapshot_id=None, game_tag=None):
     roles = {"production", "final_refresh"} | ({"warmup"} if include_warmup else set())
     root = prediction_snapshot_dir(Path(folder))
     seen = set()
     result = []
     for manifest_path in sorted(root.glob("*/manifest.json"), reverse=True):
+        if snapshot_id is not None and manifest_path.parent.name != snapshot_id:
+            continue
         active_tag = None
         try:
             manifest = json.loads(manifest_path.read_text())
@@ -35,6 +38,8 @@ def verified_published_reports(folder, target_date, firewall, *, include_warmup=
             if len(files) != len(manifest["files"]):
                 continue
             for tag in manifest.get("game_tags", []):
+                if game_tag is not None and game_tag != tag:
+                    continue
                 if tag in manifest.get("blocked_game_tags", []):
                     continue
                 if ((tag in seen and not all_publications) or not isinstance(tag, str)

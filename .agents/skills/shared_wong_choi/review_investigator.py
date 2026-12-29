@@ -48,7 +48,7 @@ import model_probability as M  # noqa: E402
 import pair_autopsy as PA  # noqa: E402
 import post_review as PR  # noqa: E402
 import review_ai  # noqa: E402
-from investigator_design import relabel  # noqa: E402
+from investigator_design import au_packet_evidence, evidence_key, normalized_field, relabel  # noqa: E402
 
 VERSION = "review-investigator-v3"
 MAX_PACKET_BYTES = 60_000
@@ -401,9 +401,14 @@ def _write_phase(out: Path, files: dict[str, str]) -> Path:
     """寫一個階段（pre／post）嘅封包＋檔案白名單（verify 只准引用白名單入面嘅檔）。"""
     out.mkdir(parents=True, exist_ok=True)
     files = _fit_packet_budget(files)
+    manifest = out / MANIFEST
+    if manifest.is_file():
+        for name in set(manifest.read_text(encoding="utf-8").splitlines()) - files.keys():
+            if (name == "CASE.json" or name.startswith(("PRE_", "POST_"))) and Path(name).name == name:
+                (out / name).unlink(missing_ok=True)
     for fname, content in files.items():
         (out / fname).write_text(content, encoding="utf-8")
-    (out / MANIFEST).write_text("\n".join(sorted(files)) + "\n", encoding="utf-8")
+    manifest.write_text("\n".join(sorted(files)) + "\n", encoding="utf-8")
     return out
 
 
@@ -430,15 +435,15 @@ def _news(domain: str, names: list[str], start: Any) -> str | None:
         return None
 
 
-def _nba_extras(day: str, combo: dict[str, Any], leg: dict[str, Any]) -> tuple[str | None, str | None]:
+def _nba_extras(day: str, combo: dict[str, Any], leg: dict[str, Any], timing: dict) -> tuple[str | None, str | None]:
     """賽前背景同比賽經過；任何一步出錯都照做原本嘅封包。"""
     if os.environ.get("PYTEST_CURRENT_TEST"):
         return None, None
     try:
         import review_context_nba
-        before, after = review_context_nba.extras(day, str(combo.get("game_tag") or ""), leg)
-        found = review_context_nba._load(review_context_nba.game_file(day, str(combo.get("game_tag") or "")))
-        news = _news("nba", [str(leg.get("player") or "")], ((found or {}).get("meta") or {}).get("date"))
+        before, after = review_context_nba.extras(day, str(combo.get("game_tag") or ""), leg,
+                                                  pick=combo, timing=timing)
+        news = _news("nba", [str(leg.get("player") or "")], combo.get("published_at"))
         return (f"{before}\n{news}" if before and news else before), after
     except Exception:  # noqa: BLE001
         return None, None
@@ -463,10 +468,11 @@ NBA_PRE_WHY_DROP = ("actual", "result", "state", "settled", "act_minutes", "minu
 
 
 def build_nba_packet(combo: dict[str, Any], leg: dict[str, Any], out_dir: Path | str,
-                     extras: tuple[str | None, str | None] = (None, None)) -> Path:
+                     extras: tuple[str | None, str | None] = (None, None), *, day: str | None = None) -> Path:
     """NBA 斷纜腿：`pre/`（只有賽前欄位＋框架句）同 `post/`（實際數據、分鐘）分開兩個封包、兩次呼叫。"""
     out = Path(out_dir)
-    before, after = extras                              # review_context_nba：證明到係開賽前嘅背景、完場後嘅比賽經過
+    timing = {}
+    before, after = _nba_extras(day, combo, leg, timing) if day else extras                              # review_context_nba：證明到係開賽前嘅背景、完場後嘅比賽經過
     why = leg.get("why") if isinstance(leg.get("why"), dict) else {}
     pre_leg: dict[str, Any] = {k: leg.get(k) for k in NBA_PRE_KEYS if k in leg}
     if leg.get("implied_p") is not None:
@@ -474,6 +480,9 @@ def build_nba_packet(combo: dict[str, Any], leg: dict[str, Any], out_dir: Path |
     pre_leg["devig_p"] = _nba_devig_p(leg)
     # Review legs are reconstructed from settled records, not a verified pre-game seal.
     pre_leg["decision_context"] = {k: "見 PRE_context.md" if before else "未封存" for k in ("對手", "傷兵", "樣本明細")}
+    pre_leg.update(snapshot_id=combo.get("snapshot_id"), published_at=combo.get("published_at"))
+    if timing:
+        pre_leg["verified_availability"] = timing
     if why:
         pre_leg["why"] = {k: v for k, v in why.items() if k not in NBA_PRE_WHY_DROP}
     label = leg.get("selection") or f"{leg.get('player')} {leg.get('market')} {leg.get('line')}"
@@ -675,6 +684,14 @@ _FRAMING = {
 }
 
 
+def _sydney_date(moment: datetime) -> str:
+    """封存時間轉悉尼日期（AU Days 規則用）；冇時區就照原日期。"""
+    from zoneinfo import ZoneInfo
+    if moment.utcoffset() is None:
+        return moment.date().isoformat()
+    return moment.astimezone(ZoneInfo("Australia/Sydney")).date().isoformat()
+
+
 def _pre_case(kind: str, case: dict[str, Any], above: dict[str, Any], below: dict[str, Any]) -> dict[str, Any]:
     """賽前封包用嘅 CASE：只有排名、模型分同拆分理由，冇 SP、冇名次、冇馬位（Sol 2026-11-29：防後見之明）。"""
     def horse(h: dict[str, Any]) -> dict[str, Any]:
@@ -731,7 +748,8 @@ def build_packet(
     try:
         snapshot, _created, cutoff = core.select_prerace_snapshot(meeting_path, platform)
         if snapshot is not None:
-            SealedSnapshot(snapshot).verify()
+            seal = SealedSnapshot(snapshot)
+            seal.verify()
     except SnapshotArchiveOffline as exc:
         raise PacketBuildError(f"快照外置碟離線：{exc}") from exc
     except SnapshotCorrupt as exc:
@@ -742,26 +760,44 @@ def build_packet(
         raise PacketBuildError("搵唔到賽前快照")
     snapshot_dir = Path(snapshot)
 
-    logic = PA._load_logic_race(snapshot_dir, race_num)
+    logic_name = f"Race_{race_num}_Logic.json"
+    logic = json.loads(seal.read(logic_name)) if seal.verified and (snapshot_dir / logic_name).is_file() else PA._load_logic_race(snapshot_dir, race_num)
     horses_by_no = PA._horses_by_no(logic) if logic else {}
     facts_path = _find_race_file(snapshot_dir, race_num, "Facts.md")
-    facts_text = facts_path.read_text(encoding="utf-8", errors="replace") if facts_path else ""
+    facts_text = seal.read(facts_path.name).decode("utf-8", errors="replace") if facts_path else ""
     preamble, facts_sections = _split_horse_sections(facts_text) if facts_text else ("", {})
     formguide_text = ""
     if platform == "au":
         fg_path = _find_race_file(snapshot_dir, race_num, "Formguide.md")
-        formguide_text = fg_path.read_text(encoding="utf-8", errors="replace") if fg_path else ""
+        formguide_text = seal.read(fg_path.name).decode("utf-8", errors="replace") if fg_path else ""
     tw_text = ""
     if platform == "hkjc":
         tw_path = _find_race_file(snapshot_dir, race_num, "晨操.md")   # 只讀快照；冇就冇（唔退返場次目錄）
         tw_text = tw_path.read_text(encoding="utf-8", errors="replace") if tw_path else ""
     _tw_pre, tw_sections = _split_horse_sections(tw_text) if tw_text else ("", {})
 
+    aligned = False
+    pace_matches = False
     if platform == "au" and logic:
         race = logic.get("race_analysis") or {}
         meeting = race.get("meeting_intelligence") or {}
         speed = race.get("speed_map") or {}
         going = meeting.get("going") or speed.get("going") or speed.get("track_condition") or race.get("going")
+        if seal.verified and facts_text:
+            PA._ensure_sys_path(PA.AU_SCRIPTS)
+            PA._ensure_sys_path(DELEGATE.parent)
+            from au_racing_engine import data_prep
+            try:
+                data_prep.validate_facts_horse_alignment(facts_text, logic_horse_keys=horses_by_no)
+                data_prep._validate_formguide_horse_alignment(formguide_text, horses_by_no, source="調查封包")
+                aligned = True
+                pace_fields = ("leaders", "pressers", "predicted_pace", "pace_confidence")
+                parsed = data_prep._parse_speed_map(preamble)
+                pace_matches = all(f"**{k}:**" in preamble and parsed.get(k) == speed.get(k) for k in pace_fields)
+            except ValueError:
+                preamble = "馬號或馬名未能核實，保留調查。\n" + preamble
+        if race.get("prize") is not None:
+            preamble = f"今場獎金：{race['prize']}\n{preamble}"
         if going:
             preamble = f"場地分 Logic 地況輸入：{going}（步速圖的 going 欄另列）\n\n{preamble}"
 
@@ -771,12 +807,23 @@ def build_packet(
     }
     for hno in horse_nos:
         parts_md = [facts_sections.get(hno) or ("（Facts.md 搵唔到馬號 %s 段落）" % hno if facts_text else "（快照內搵唔到 Facts.md）")]
+        fg_sec = None
         if formguide_text:
             fg_sec = _extract_formguide_section(formguide_text, hno)
             if fg_sec:
                 parts_md.append("\n## Formguide\n" + fg_sec)
         pre[f"PRE_horse_{hno}.md"] = "\n".join(parts_md).strip() + "\n"
-        pre[f"PRE_model_{hno}.json"] = _dump(_model_subset(horses_by_no.get(hno), hno))
+        model = _model_subset(horses_by_no.get(hno), hno)
+        if aligned and hno in horses_by_no and facts_sections.get(hno):
+            try:
+                model["design_evidence"] = au_packet_evidence(
+                    horses_by_no[hno], race, horses_by_no, facts_sections[hno], fg_sec,
+                    meeting_path.name[:10], _sydney_date(_created))
+                if not pace_matches:
+                    model["design_evidence"].pop("predicted_pace", None)
+            except (KeyError, ValueError, TypeError, AttributeError, IndexError, OverflowError) as exc:
+                model["design_evidence_status"] = f"未核實（{type(exc).__name__}）"
+        pre[f"PRE_model_{hno}.json"] = _dump(model)
         if tw_sections.get(hno):
             pre[f"PRE_trackwork_{hno}.md"] = tw_sections[hno].strip() + "\n"
     if platform == "hkjc":
@@ -786,6 +833,7 @@ def build_packet(
     out = Path(out_dir)
     _write_phase(out / "pre", pre)
 
+    # AU 逐場更新對照只喺覆盤 md（post_review.py race_updates）另列；唔開賽後 AI 階段（POST_TASK 係問賽中事）。
     if platform == "hkjc":
         results_file = (sorted(meeting_path.glob("*全日賽果.json")) or [None])[0]
         race_incidents: dict[int, dict[str, Any]] = {}
@@ -1111,10 +1159,36 @@ def verify(findings: Any, packet_dir: Path | str, phase: str = "pre") -> tuple[l
                 continue
             conf = item.get("confidence")
             field = item.get("field")
-            kept.append({"type": ftype, "phase": phase, "claim": str(item.get("claim") or "").strip()[:120],
-                         "field": field if isinstance(field, str) and field else None,
-                         "evidence": verified_ev,
-                         "confidence": conf if isinstance(conf, str) and conf in VALID_CONFIDENCE else "low"})
+            finding = {"type": ftype, "phase": phase, "claim": str(item.get("claim") or "").strip()[:120],
+                       "field": field if isinstance(field, str) and field else None, "evidence": verified_ev,
+                       "confidence": conf if isinstance(conf, str) and conf in VALID_CONFIDENCE else "low"}
+            if phase == "pre":
+                claim = finding["claim"].lower()
+                key = evidence_key(normalized_field(field), claim)
+                subjects = {m[1] for fn in cited if (m := re.fullmatch(r"PRE_(?:horse|model)_(\d+)\.(?:json|md)", fn))}
+                if key == "predicted_pace" and set(cited) == {"PRE_race.md"}:
+                    subjects = {m[1] for fn in allowed_files if (m := re.fullmatch(r"PRE_model_(\d+)\.json", fn))}
+                if subjects and set(re.findall(r"[#＃](\d+)", claim)) <= subjects:
+                    diagnostics = []
+                    for number in sorted(subjects):
+                        lines = _file_lines(f"PRE_model_{number}.json")
+                        try:
+                            diagnostics.append(json.loads("\n".join(lines or []))["design_evidence"])
+                        except (KeyError, TypeError, ValueError):
+                            diagnostics.append({})
+                    first = diagnostics[0]
+                    common = len(diagnostics) == 1 or (key == "predicted_pace" and
+                             all(d.get(key) == first.get(key) for d in diagnostics))
+                    inputs = {key: first[key]} if common and key in first else {}
+                    # A table label may apply to multiple runners. Individual scores never transfer between them.
+                    header = first.get("facts_header")
+                    if header and all(d.get("facts_header") == header for d in diagnostics):
+                        inputs["facts_header"] = header
+                    if inputs:
+                        finding["design_inputs"] = inputs
+                elif key == "availability" and nba_pre_leg and nba_pre_leg.get("verified_availability"):
+                    finding["design_inputs"] = {key: nba_pre_leg["verified_availability"]}
+            kept.append(finding)
         except Exception as exc:  # noqa: BLE001 —— 一條壞 finding 唔可以拖死成日
             dropped.append(_drop_entry(repr(item)[:300], f"核實出錯：{type(exc).__name__}"))
     return kept, dropped
@@ -1165,9 +1239,12 @@ def _extract_nba_cases(review: dict[str, Any]) -> list[tuple[dict[str, Any], dic
         if parsed:
             player, code, side, line = parsed.groups()
             event = str(pick.get("event") or "")
-            out.append(({"id": f"nba:featured:{event}", "event": event, "game_tag": event.replace(" @ ", "_"), "tracking_kind": "featured"},
+            out.append(({"id": f"nba:featured:{event}", "event": event, "game_tag": pick.get("game_tag") or event.replace(" @ ", "_"), "tracking_kind": "featured",
+                         "snapshot_id": pick.get("snapshot_id"), "published_at": pick.get("published_at"),
+                         "snapshot_published_at": pick.get("snapshot_published_at")},
                         {"selection": pick["pick"], "player": player, "market_code": {"3PM": "fg3m"}.get(code, code.lower()), "line": float(line),
                          "side": "over" if side == "大" else "under", "model_p": pick.get("p_model"), "price": pick.get("odds"),
+                         "team": pick.get("team"), "exp_minutes": pick.get("exp_minutes"),
                          "actual": pick.get("actual"), "act_minutes": pick.get("minutes"), "state": "lost"}))
     return out
 
@@ -1278,7 +1355,7 @@ def _run_case_into(
     writers: set[str] = set()
     for phase, task in (("pre", PRE_TASK), ("post", POST_TASK)):
         phase_dir = pkt_dir / phase
-        if not phase_dir.is_dir():
+        if not phase_dir.is_dir() or ((phase_dir / MANIFEST).is_file() and not (phase_dir / MANIFEST).read_text().strip()):
             continue
         if deadline is not None and time.time() >= deadline:
             cases_out.append({"case_ref": case_ref, "findings_kept": kept_all, "findings_dropped": dropped_all,
@@ -1328,7 +1405,7 @@ def investigate_day(
     if domain not in VALID_DOMAINS:
         raise ValueError(f"不支援 domain：{domain}（只支援 {VALID_DOMAINS}）")
 
-    version = {"tennis": "review-investigator-v5", "nba": "review-investigator-v4"}.get(domain, VERSION)
+    version = {"tennis": "review-investigator-v5", "nba": "review-investigator-nba-v6", "au": "review-investigator-au-v6"}.get(domain, VERSION)
     out = Path(out_dir) if out_dir is not None else PR.output_dir(domain)
     out.mkdir(parents=True, exist_ok=True)
     done = review_ai.review_file(out, f"{day}.investigate.json")
@@ -1464,7 +1541,7 @@ def investigate_day(
                     pkt_dir = tmp_root / f"case_{idx:03d}"
                     stopped_reason = _run_case_into(
                         case_ref,
-                        lambda cb=combo, lg=leg, p=pkt_dir: build_nba_packet(cb, lg, p, _nba_extras(day, cb, lg)),
+                        lambda cb=combo, lg=leg, p=pkt_dir: build_nba_packet(cb, lg, p, day=day),
                         pkt_dir,
                         runner,
                         timeout,

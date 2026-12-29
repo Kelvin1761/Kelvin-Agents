@@ -109,7 +109,7 @@ def test_scheduler_wiring():
     assert "_post_review(yesterday)" in ten and '"--domain", "tennis"' in ten
 
 
-def test_nba_featured_joins_ledger_leg_with_int_line(monkeypatch):
+def test_featured_review_never_borrows_minutes_from_model_population(monkeypatch):
     day = "2026-11-25"
     leg = S._row(day, "k", 0.6, 0.55, 0, ["market:得分"], game="DAL_DEN", player="Daniel Gafford", market="得分",
                  line=9.5, side="under", minutes=8.0, picked=False, raw_close=0.55)
@@ -122,8 +122,8 @@ def test_nba_featured_joins_ledger_leg_with_int_line(monkeypatch):
         {"event_name": "BOS @ WAS", "game_tag": "BOS_WAS", "odds": 1.87, "p_model": 0.57, "p_fair": 0.5, "state": "lost",
          "profit": -1, "legs": [{"player": "Paul George", "market": "ast", "ou_line": 5, "side": "under"}]}])
     rv = S.nba_review(day, 30)
-    assert rv["featured"][0]["minutes"] == 8.0 and rv["featured"][0]["miss"].startswith("上陣時間")   # 真配對到
-    assert rv["featured"][1]["minutes"] == 33.0                                                       # 5 對 5.0
+    assert [p["minutes"] for p in rv["featured"]] == [None, None]
+    assert rv["summary"]["legs"] == 2
 
 
 def test_nba_gap_uses_decision_price(monkeypatch):
@@ -588,3 +588,21 @@ def test_public_recap_files_cannot_change_ai_input(tmp_path, monkeypatch):
         ai = json.loads((tmp_path / f"{day}.json").read_bytes())
         assert ai["featured"][0]["pick"].startswith("Legacy") and "official_featured" not in ai
         assert "精選（紙上盤）：0/0 中" in (tmp_path / f"{day}.md").read_text()
+
+def test_featured_ou_minutes_and_publication_reach_investigator_without_eval_legs(monkeypatch):
+    import review_investigator as RI
+    day = "2026-12-28"
+    rec = {"day": day, "event_name": "ATL @ SAS", "game_tag": "ATL_SAS", "snapshot_id": "original",
+           "published_at": "2026-12-27T21:00:00+11:00", "state": "lost",
+           "legs": [{"player": "P", "stat": "PTS", "market": "pts", "ou_line": 5.5, "side": "under",
+                     "minutes": "31:30", "why": {"expect": {"minutes": 22.6}}}]}
+    monkeypatch.setattr(S, "nba_rows", lambda *a: ([], {}))
+    rv = S.nba_review(day, tracking={"records": [], "featured_records": [rec]})
+    (combo, leg), = RI._extract_nba_cases(rv)
+    assert rv["summary"]["legs"] == 0
+    assert combo["snapshot_id"] == "original" and combo["published_at"] == rec["published_at"]
+    assert (leg["act_minutes"], leg["exp_minutes"]) == (31.5, 22.6)
+    for invalid in ("NaN", "inf", -1, "30:90"):
+        rec["legs"][0].update(minutes=invalid, why={"expect": {"minutes": invalid}})
+        row, = S._nba_featured_rows([rec])
+        assert row["exp_minutes"] is None and row["minutes"] is None

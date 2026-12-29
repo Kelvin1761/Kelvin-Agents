@@ -33,7 +33,7 @@ SEEDS = [
     dict(id='AU-FORMLINE-TRIAL', domain='au', title='試閘 First Start 負名次',
          regex=r'(?:負名次|first\s*start.{0,40}(?:負|-\s*\d))', types=[], status='open'),
     dict(id='AU-CLASS-LABEL', domain='au', title='班次獎金標籤',
-         regex=r'(?=.*班次)(?=.*獎金)', types=[], status='open'),
+         regex=r'\sau_facts_prize_column_mislabeled$', types=[], status='open'),
     dict(id='AU-STRONG-RATIO-LABEL', domain='au', title='強組比例標籤',
          regex=r'強組比例', types=[], status='open'),
     # --- Known repeating clusters (2026-12-09 sample triage) ---

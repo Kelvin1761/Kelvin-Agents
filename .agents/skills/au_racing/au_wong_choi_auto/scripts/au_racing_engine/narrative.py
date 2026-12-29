@@ -348,7 +348,7 @@ class NarrativeMixin:
         if key == "stability":
             return self._anchor_lines(
                 ("近績序列", str(self.data.get("recent_form") or self.horse_data.get("recent_form") or "").strip()),
-                ("Last 10 / 警告", str(self.data.get("warning_line") or self.data.get("last10_raw") or "").strip()),
+                ("近績字串 / 警告", str(self.data.get("warning_line") or self.data.get("last10_raw") or "").strip()),
                 ("狀態週期", self._status_cycle_display()),
                 ("趨勢總評", self._deduped_trend_summary()),
                 ("寬恕因素", self._forgiveness_brief()),

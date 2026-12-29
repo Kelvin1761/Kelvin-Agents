@@ -1430,7 +1430,7 @@ def write_meeting(races, out_dir, date_str, venue, verbose=True,
                 f_fg.write(f"T: {ov.get('trainer','')} (LY: {_ly('Trainer', ov.get('trainer',''))}) "
                            f"| J: {ov.get('jockey','')} (LY: {_ly('Jockey', ov.get('jockey',''))})\n\n")
                 f_fg.write(f"{'Career:':<10} {st.get('Career','-'):<15} "
-                           f"{'Last 10:':<10} {ov.get('last6','-'):<15} "
+                           f"{'Sportsbet last6:':<16} {ov.get('last6','-'):<7} (最多六個字元，含休賽符號 x) "
                            f"{'Prize:':<10} {st.get('Prizemoney','-'):<15}\n")
                 f_fg.write(f"{'Win %:':<10} {ov.get('win_pct','-'):<15} "
                            f"{'Place %:':<10} {ov.get('place_pct','-'):<15} "
@@ -1453,6 +1453,8 @@ def write_meeting(races, out_dir, date_str, venue, verbose=True,
                 # Sportsbet 獨有／之前冇寫出嚟嘅欄位。純新增行，唔會撞到既有 regex。
                 # `Days` = 距上仗日數（久休訊號）；`Ave $` = 平均獎金（班次代理）；
                 # `J/H` = 人馬配搭往績（`jockey_horse_fit_score` 缺咗嘅嘢）。
+                if not historical and meta.get("form_page_date"):
+                    f_fg.write(f"Sportsbet 表格抓頁日: {meta['form_page_date']}\n")
                 f_fg.write(f"{'Days:':<10} {ov.get('days','-') or '-':<15} "
                            f"{'Ave $:':<10} {ov.get('ave_prize','-'):<15} "
                            f"{'J/H:':<10} {st.get('Jockey','-'):<15}\n")
@@ -1996,7 +1998,18 @@ def main():
                 print(f"   ⚠️ R{i} 攞唔到，跳過")
                 continue
             pr = parse_race(html)
-            _attach_cached_markets(pr["meta"], f._cache_path(base_url))
+            cache = f._cache_path(base_url)
+            _attach_cached_markets(pr["meta"], cache)
+            # Date the actual page version, including cache-only retries.
+            from datetime import datetime
+            from zoneinfo import ZoneInfo
+            try:
+                with cache.open(encoding="utf-8") as stream:
+                    stamp = os.fstat(stream.fileno()).st_mtime
+                    if stream.read() == html:
+                        pr["meta"]["form_page_date"] = datetime.fromtimestamp(stamp, ZoneInfo("Australia/Sydney")).date().isoformat()
+            except OSError:
+                pass
             race_no = pr["meta"].get("race_number", i)
             out.append((race_no, pr, parse_runner_blocks(html)))
             # Expert Tips 存檔（2026-10-14）：賽前頁先有，賽後重抽就冇咗，以前

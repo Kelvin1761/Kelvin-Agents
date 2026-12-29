@@ -218,7 +218,7 @@ def test_au_packet_distinguishes_logic_going_from_speed_map_unknown(tmp_path):
     snap = next((m / "_prediction_snapshots").iterdir())
     path = snap / "Race_1_Logic.json"
     logic = json.loads(path.read_text(encoding="utf-8"))
-    logic["race_analysis"] = {"meeting_intelligence": {"going": "Good 4"}, "speed_map": {"going": ""}}
+    logic["race_analysis"] = {"prize": 27000, "meeting_intelligence": {"going": "Good 4"}, "speed_map": {"going": ""}}
     path.write_text(json.dumps(logic), encoding="utf-8")
     facts = snap / "11-26 Race 1 Facts.md"
     facts.write_text(facts.read_text(encoding="utf-8").replace("步速預判", "- **going:** 未知\n步速預判"), encoding="utf-8")
@@ -226,6 +226,20 @@ def test_au_packet_distinguishes_logic_going_from_speed_map_unknown(tmp_path):
     text = (pkt / "pre" / "PRE_race.md").read_text(encoding="utf-8")
     assert "場地分 Logic 地況輸入：Good 4" in text
     assert "**going:** 未知" in text
+    assert "今場獎金：27000" in text
+    # 逐場更新只喺覆盤 md 另列：就算已核實兼有變化，都唔開 AU 賽後 AI 階段（唔會每個案多叫一次 AI）
+    change = {"no": 3, "before": {"name": "X", "jockey": None}, "after": {"name": "X", "jockey": "J"}, "status": "更新"}
+    for update in (dict(baseline=snap.name, status="已核實", update="u", changes=[change]),
+                   dict(baseline=snap.name, status="未有可核實嘅逐場更新")):
+        RI.build_packet(dict(AU_CASE, race_update=update), "au", m, pkt)
+        assert not (pkt / "post").exists()
+
+
+def test_seal_date_uses_sydney_calendar():
+    from datetime import datetime, timezone
+    assert RI._sydney_date(datetime(2026, 12, 27, 20, 0, tzinfo=timezone.utc)) == "2026-12-28"   # 悉尼朝早 07:00
+    assert RI._sydney_date(datetime(2026, 12, 27, 1, 0, tzinfo=timezone.utc)) == "2026-12-27"
+    assert RI._sydney_date(datetime(2026, 12, 27, 23, 0)) == "2026-12-27"                         # 冇時區照原日期
 
 
 def test_hkjc_trackwork_only_from_snapshot_and_post_phase_with_incidents(tmp_path):
@@ -736,3 +750,62 @@ def test_tennis_frozen_quote_requires_identity_and_predecision_times(tmp_path, m
     con.execute('UPDATE featured_picks SET frozen_evidence_json=? WHERE id=1', (json.dumps(frozen),)); con.commit()
     assert packet()['odds_status'] == '賠率時點未核實'
     con.close()
+
+
+@pytest.mark.parametrize("heading,expected", [("班次", True), ("獎金升降（代理）", False)])
+def test_verified_facts_header_drives_class_seed_on_rerun(tmp_path, heading, expected):
+    import hashlib
+    import problem_board_triage as triage
+    cols = ['#', '類型／歷史HC', '日期', '場地', '路程', '場地狀況', '檔位', '名次', heading, '跑位軌跡',
+            'PI', '段速', '早段步速', 'L600/RT', '走位跑法', '走位消耗', '備註', '寬恕認定', '獎金', 'Sportsbet原始班次']
+    header = '| ' + ' | '.join(cols) + ' |'
+    m = _make_au_meeting(tmp_path / 'au', extra_text=header)
+    snap = next((m / '_prediction_snapshots').iterdir())
+    facts = next(snap.glob('*Facts.md'))
+    facts.write_text(facts.read_text() + '\n' + header + '\n')
+    manifest = snap / 'manifest.json'
+    meta = json.loads(manifest.read_text())
+    def build_and_match():
+        pre = RI.build_packet(AU_CASE, 'au', m, tmp_path / 'pkt').joinpath('pre')
+        name = 'PRE_horse_3.md'
+        lines = (pre / name).read_text().splitlines()
+        f = dict(type='data_gap', claim='Facts 班次欄用獎金代理', field='class_score',
+                 evidence=[dict(file=name, line=lines.index(header) + 1, quote=header)])
+        kept, dropped = RI.verify([f], pre)
+        assert len(kept) == 1 and not dropped
+        finding = RI.relabel('au', kept[0])
+        assert RI.relabel('au', finding) == finding
+        single = (triage.match_bug(triage.SEEDS, 'au', finding) or {}).get('id')
+        other = 'PRE_horse_5.md'
+        other_line = (pre / other).read_text().splitlines().index(header) + 1
+        both = dict(f, claim='#3 同 #5 嘅 Facts 班次欄用獎金代理',
+                    evidence=f['evidence'] + [dict(file=other, line=other_line, quote=header)])
+        checked, rejected = RI.verify([both], pre)
+        assert not rejected
+        assert (triage.match_bug(triage.SEEDS, 'au', RI.relabel('au', checked[0])) or {}).get('id') == single
+        return single
+    assert build_and_match() != 'AU-CLASS-LABEL'  # legacy manifest has no hashes
+    meta['files'] = [dict(name=p.name, bytes=p.stat().st_size, sha256=hashlib.sha256(p.read_bytes()).hexdigest())
+                     for p in snap.iterdir() if p != manifest]
+    manifest.write_text(json.dumps(meta))
+    for _ in range(2):
+        assert (build_and_match() == 'AU-CLASS-LABEL') is expected
+    facts = next(snap.glob('*Facts.md'))
+    facts.write_text(facts.read_text().replace(heading, 'tampered'))
+    from sealed_snapshot import SnapshotCorrupt
+    with pytest.raises(SnapshotCorrupt):
+        build_and_match()
+
+
+def test_race_only_citation_requires_consistent_sealed_pace_for_compared_runners(tmp_path):
+    pace = dict(leaders=[], predicted='未明', expected_pace='未明', confidence='Clear', expected='Clear')
+    quote = '零領放，預計步速未明，跑法信心 Clear'
+    finding = dict(type='data_gap', field='predicted_pace', claim=quote,
+                   evidence=[dict(file='PRE_race.md', line=1, quote=quote)])
+    for second, expected in ((pace, True), (dict(pace, confidence='Low'), False), ({}, False)):
+        files = {'PRE_race.md': quote,
+                 'PRE_model_1.json': RI._dump({'design_evidence': {'predicted_pace': pace}}),
+                 'PRE_model_2.json': RI._dump({'design_evidence': {'predicted_pace': second}})}
+        RI._write_phase(tmp_path, files)
+        kept, dropped = RI.verify([finding], tmp_path, 'pre')
+        assert not dropped and ('label' in RI.relabel('au', kept[0])) is expected
