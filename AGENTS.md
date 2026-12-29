@@ -55,9 +55,9 @@ NBA／網球 `field_health_sports`）同假設帳，回覆要列「查過咩＋�
 
 每個賽日／比賽日賽後自動覆盤（AU、HKJC、NBA、網球）：Python 出數（`shared_racing/scripts/post_review.py`、
 `shared_wong_choi/post_review_sports.py`，`<WongChoiControl>/reviews/<domain>/<日>`），AI 解讀（`shared_wong_choi/review_ai.py`：
-寫手降級鏈 **Hydrogen →（可選官方 Gemini API）→ 唯讀 Terra (`analyze`) → 唯讀 Luna (`quick`) → Sonnet → Plan B-2 Colab T4 Qwen2.5-7B → Plan B-1 Python 確定性港式中文摘要＋額度恢復自動補跑** → Python 核數字 → Sol 審假設（Sonnet 後備） → 假設帳 `learning/hypotheses.jsonl`），每週一 Opus 總結（後備 Neon → Terra → Sonnet → Colab L4 Qwen2.5-14B → Python 確定性週報）。調查員（`review_investigator.py`）同自動維修診斷（`self_repair_triage.py`）／健康巡查（`health_sweep.py`）亦跟同一條唯讀降級鏈。設計同門檻：
+寫手降級鏈 **Hydrogen →（可選官方 Gemini API）→ 唯讀 Terra (`analyze`) → 唯讀 Luna (`quick`) → Sonnet → Plan B-2 Colab T4 Qwen2.5-7B → Plan B-1 Python 確定性港式中文摘要＋額度恢復自動補跑** → Python 核數字 → Sol 審假設（Sonnet 後備） → 假設帳 `learning/hypotheses.jsonl`），每週一 Opus 總結（後備 Neon → Terra → Sonnet → Colab L4 Qwen2.5-14B → Python 確定性週報）。調查員（`review_investigator.py`）同自動維修診斷（`.agents/scripts/self_repair_triage.py`）／健康巡查（`health_sweep.py`）亦跟同一條唯讀降級鏈。設計同門檻：
 `docs/plans/2026-11-26-self-learning-loop.md`。**AI 同覆盤永遠唔改模型**：假設只可以用出世之後嘅新數據驗證、經預先登記 forward
-（AU：`au_hypothesis_forward.ARMS` 加一行）判，上唔上線係 Kelvin。新開 domain 要喺同一個改動接覆盤。
+（AU：`.agents/skills/au_racing/au_wong_choi_auto/scripts/au_hypothesis_forward.py` 嘅 `ARMS` 加一行）判，上唔上線係 Kelvin。新開 domain 要喺同一個改動接覆盤。
 
 ### 自學系統 v2（Kelvin 2026-12-15 拍板，全部照 Astra 設計建議）
 
@@ -386,7 +386,7 @@ python3 .agents/skills/shared_racing/scripts/data_contract.py --platform au \
 
 ### 已知失敗
 
-**而家冇。** `run_tests.sh` 九個 suite 全綠。
+**而家冇。** `run_tests.sh` 全部 suite 全綠。
 
 之前 `Agent scripts` 由 2026-08-03 起一直紅：`test_hkjc_high_quality_features.py`
 assert 緊兩個冇 merge 過嘅嘢 —— `rating_series` 只存在於

@@ -53,3 +53,9 @@ p=docs/experiments/patches/sports_tabicl_20261229
 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
   python -m pytest -q docs/experiments/patches/sports_tabicl_20261229/test_sports.py
 ```
+
+## 修訂（2026-12-29 18:11，未有任何 NBA TabICL 結果）
+
+對照線 `sptab-ref-2026` 釘死 xgboost 3.5.0，83,012 行幾乎全部同 EXP-47 封存機率唔同（最大 0.091）。輸入 356,760 行逐格相同；診斷單只改做唔釘版本（即係 EXP-47 原本用嘅 Colab 預裝版），全部 83,012 行對返，最大差 0.000005。判官 5.1e-6 門檻冇改。對照五張改用原環境、T4，連新方法五張以 `sptab-refb-*`／`sptab-nbab-*` 重新登記；舊登記標 superseded。
+
+對照核對（2026-12-29 20:34，新方法五張未開跑）：2022–2026 五年共 405,916 行，盤口線全部相同，機率最大差 0.000005，超出門檻 0 行。舊線重現成功。

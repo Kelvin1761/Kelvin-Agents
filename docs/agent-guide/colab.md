@@ -29,7 +29,7 @@ Colab 只計新模型機率，本機混合同發佈；失敗就沿用排位冇�
   dashboard「改善空間」亦有。判決程式最後要印一行「判決：…」（REJECT／值得再驗／樣本分唔到），下一步按呢行分類；冇就當純分析。
   佢只列建議：唔判 KEEP、唔改入分、唔自動開新實驗，「總指揮跟進」嘅項目由開住嘅 session 做。試睇：`colab_next_steps.py preview`。
   一輪最多接單 3 個鐘，做完手上嗰張就收工，下一輪（30 分鐘內）再接。
-  **每日維度**（EXP-20261224-01 香港馬、-32 澳洲馬、-34 NBA）：每輪開工前行 `shared_wong_choi/dimension_daily.py`，每日 06:00 後每個旺財派一張 `dim-…`，香港八日、澳洲九日、NBA 六日一轉；加旺財＝加 `resources/dimension_daily_*.json`＋輸入定義，計法共用；轉中途唔准改程式、門檻或者資料表。
+  **每日維度**（EXP-20261224-01 香港馬、-32 澳洲馬、-34 NBA）：每輪開工前行 `shared_wong_choi/dimension_daily.py`，每日 06:00 後每個旺財派一張 `dim-…`（另有網球，`resources/dimension_daily_tennis.json`），香港八日、澳洲九日、NBA 六日、網球七日一轉；加旺財＝加 `resources/dimension_daily_*.json`＋輸入定義，計法共用；轉中途唔准改程式、門檻或者資料表。
   只出研究結果，唔改入分；「值得再驗」要用未見過嘅數據確認再問 Kelvin。`dim-` 單用 `dimension_daily.py` 自己判。
 - **上限**：最多 3 部機同時開；每個文字檔 ≤10 MB（大檔要拆）；每月 200 CU；隊列冇單日上限（Kelvin 2026-12-24：想用得晒），餘額少過 20 CU（`MIN_BALANCE`）先停，留畀正式評分。GPU 機一跑完即停。開唔到機就等 5 分鐘再試。
 - `colab_queue.py` 報 `Resource temporarily unavailable` = 有工作揸住隊列鎖跑緊，唔係壞，遲啲再睇。

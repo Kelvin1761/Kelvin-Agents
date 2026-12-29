@@ -4,7 +4,7 @@
 
 ### Claude 主導、Codex 分擔（Kelvin 2026-11-24）
 
-**2026-12-20 更新（Kelvin）**：Gemini Helium 取代 Hydrogen 同 Terra 做主力工作模型：quick／scan／third／chore 用 Helium，sprint／b_write 同寫入重活 work 用 Helium high；Helium 不可用時日常先試 Hydrogen，sprint／b_write 型號缺席時先試 Neon，之後退 Codex。Helium 429 暫記入 Gemini 共用 quota 檔並先試 Hydrogen；兩者額度是否共用未知。Gemini 寫入角色唔准行 shell，測試由總指揮跑，或直接揀 Terra。盲測兩題已知答案，Helium medium／high 全對，質素至少相當 Hydrogen、速度相若（證據：`/private/tmp/claude-501/s/685317910620/scratchpad/helium/`）。B 級獨立覆核仍係 Astra → Sol → Neon → Opus；Helium 未經另行盲測，唔准做 B 級覆核。以下舊分工描述如有衝突，以此更新為準。
+**2026-12-20 更新（Kelvin）**：Gemini Helium 取代 Hydrogen 同 Terra 做主力工作模型：quick／scan／third／chore 用 Helium，sprint／b_write 同寫入重活 work 用 Helium high；Helium 不可用時日常先試 Hydrogen，sprint／b_write 型號缺席時先試 Neon，之後退 Codex。Helium 429 按 tier 分檔記入 `gemini_quota_helium.json`（舊共用 `gemini_quota.json` 只作相容讀取）並先試 Hydrogen；兩者額度是否共用未知。Gemini 寫入角色唔准行 shell，測試由總指揮跑，或直接揀 Terra。盲測兩題已知答案，Helium medium／high 全對，質素至少相當 Hydrogen、速度相若（證據：`/private/tmp/claude-501/s/685317910620/scratchpad/helium/`）。B 級獨立覆核仍係 Astra → Sol → Neon → Opus；Helium 未經另行盲測，唔准做 B 級覆核。以下舊分工描述如有衝突，以此更新為準。
 
 Kelvin 唔再自己開 Codex；**Claude Code 做主導**（計劃、判斷、拍板），自己決定幾時將子任務派畀 Codex CLI，
 唔使 Kelvin 開口。入口係 `.agents/scripts/codex_delegate.py`（`status` 報 Codex／Gemini 狀態、系列預算同收貨率；`route` 揀人；`run <角色>` 派工；Claude 額度用 `mcp__ccd_session_mgmt__get_usage` 睇），
@@ -17,7 +17,7 @@ Claude 額度緊張時 Kelvin 可改用 **Gemini Orchestrator / Neon** 做總指
 - **Gemini Pro（`agy`，Kelvin 嘅 Google AI Pro 訂閱）**：按顯式分級選型（**唔准用 Gemini Flash／Lite**）：
   - **Hydrogen**：`quick`（唯讀查詢）、`scan`（大 context 掃描）、`chore`（簡單改檔）、`third`（快速 A 級檢查），以及自動覆盤／調查員／自動維修第一線。
   - **Neon**：`sprint`（快手 feature／測試，僅改檔）、`b_review`（**B 級獨立覆核第二選**，只喺 Astra 同 Sol 用唔到或 Claude 自己寫嘢要跨家族覆核時用）、`b_write`（B 級實作，寫完必經獨立 Astra／Sol／Opus 覆核）。
-  - 撞 429 會按訊息 `Resets in …` 寫入 `gemini_quota.json` 停派到真正重置時間，期間自動退返 Codex／Sonnet。
+  - 撞 429 會按訊息 `Resets in …` 寫入 `gemini_quota_<tier>.json` 停派到真正重置時間，期間自動退返 Codex／Sonnet。
 - **Gemini Orchestrator / Neon 做總指揮時（`--orchestrator gemini`）**：可主導規劃、A/B 級寫作與拆工；**但 B 級獨立覆核先用 Codex Astra（其次 Sol，再其次 Opus），絕不自我覆核（唔准 Neon 審 Gemini 自己寫嘅 B 級 code）**，KEEP／REJECT、holdout 同 `./保存.sh` 原則照守。
 - **Terra**（`grunt` 寫入；`analyze` 唯讀）：大型實作、要跑 shell 測試、重構、3D／Blender（bpy）、唯讀自學分析。**Astra**（`review`）：B 級改動首選獨立把關；**Sol**（`review_sol`）次選。
 - **Astra**（`design` = 開工前睇架構／實驗設計、難題；`deep` = 分歧終審）＋每週一 08:00 深度審計
