@@ -931,6 +931,7 @@ def test_morning_existing_meeting_keeps_only_rescored_races(tmp_path, monkeypatc
         return True
     monkeypatch.setattr(S, 'step_refresh_active', refresh)
     monkeypatch.setattr(S, 'step_analyse_next_day', analyse)
+    monkeypatch.setattr(S, '_has_meeting_seal', lambda *a, **k: True)   # 已封過全場；未封過嗰種見 test_morning_fill_seal_merge（I272）
     monkeypatch.setattr(S, 'refresh_fill_today_odds', fill)
     monkeypatch.setattr(S, 'race_numbers', lambda f: [1, 2, 3])
     monkeypatch.setattr(S, '_race_is_future', lambda *a: True)
