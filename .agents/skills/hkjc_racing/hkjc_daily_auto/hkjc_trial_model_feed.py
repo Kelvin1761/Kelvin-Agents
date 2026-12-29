@@ -41,8 +41,15 @@ def rankings(logic):
             raw, delta, p = (float(auto[k]) for k in ('ability_score_raw', 'model_blend_delta', 'model_blend_p'))
             if not all(math.isfinite(x) for x in (raw, delta, p)) or not 0 <= p <= 1:
                 return None
-            rows.append(dict(no=str(no), name=str(horse.get('horse_name') or ''), p=p,
-                             current_raw=forward.current_score(auto), blend_raw=raw))
+            row = dict(no=str(no), name=str(horse.get('horse_name') or ''), p=p,
+                       current_raw=forward.current_score(auto), blend_raw=raw)
+            # 試閘分由 barrier_trial.py 寫低，混合之後先足額加（model_blend.py）；照抄俾頁面解釋名次，唔另計
+            trial = auto.get('trial_score_delta')
+            if trial is not None:
+                if isinstance(trial, bool) or not math.isfinite(float(trial)):
+                    return None
+                row['trial_score_delta'] = float(trial)
+            rows.append(row)
         if not rows:
             return None
         top = {}
