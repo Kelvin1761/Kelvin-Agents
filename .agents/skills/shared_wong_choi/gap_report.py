@@ -399,7 +399,7 @@ def attach_experiments(domains: dict, rejects: dict, directory: Path | None = No
                     gap["related_rejects"] = related[:3]
 
 
-def watching(root: Path) -> list[dict]:
+def watching(root: Path, *, full: bool = False) -> list[dict]:
     p = root / "learning" / "hypotheses.jsonl"
     rows = []
     if p.exists():
@@ -408,8 +408,8 @@ def watching(root: Path) -> list[dict]:
                 h = json.loads(line)
             except ValueError:
                 continue
-            if h.get("state") == "watching":
-                rows.append({k: h.get(k) for k in ("id", "domain", "born", "title", "cohort", "direction")})
+            if isinstance(h, dict) and h.get("state") == "watching":
+                rows.append(h if full else {k: h.get(k) for k in ("id", "domain", "born", "title", "cohort", "direction")})
     return rows
 
 

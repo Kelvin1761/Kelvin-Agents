@@ -1,4 +1,5 @@
 import json
+import os
 import re
 import subprocess
 import sys
@@ -46,6 +47,7 @@ def marked(cmd, code=0, rc=None, nonce=None):
 
 @pytest.fixture
 def env(tmp_path, monkeypatch):
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(tmp_path / 'control'))
     monkeypatch.setattr(cq, "process_start", lambda pid: "test-start")
     script = tmp_path / 'job.py'
     script.write_text('print(1)')
@@ -962,12 +964,42 @@ def test_tick_unblocks_only_after_verified_stop(env):
     assert '✅ next' in _tick(q)[1][0]
 
 
-def test_tick_leaves_a_manual_run_alone(env):
+def test_tick_leaves_a_manual_run_alone(env, monkeypatch):
     q, _, _, add = env
     add('x')
+    monkeypatch.setattr(cq, 'TICK_LOCK_GRACE', .3)
     with q.lock():
         rc, sent, doc = _tick(q)
     assert (rc, sent, doc['state'], doc.get('done')) == (0, [], 'dormant', None)
+
+
+def test_tick_waits_briefly_for_worker_finish_lock(env):
+    q, _, _, add = env
+    add('x')
+    q.job_runner = lambda args: 0
+    held = threading.Event()
+    def worker_finish():                   # worker 收尾核實停機：短暫揸住隊列鎖
+        with q.lock(wait=True):
+            held.set()
+            time.sleep(1)
+    t = threading.Thread(target=worker_finish)
+    t.start()
+    try:
+        assert held.wait(3)
+        rc, _, doc = _tick(q)
+    finally:
+        t.join(5)
+    assert (rc, doc['state']) == (0, 'ok') and [j['id'] for _, j in q.items('done')] == ['x']
+
+
+def test_renew_handoff_still_refreshes_reports(env, monkeypatch):
+    refreshed = []
+    def renewing_tick(q, *args, **kwargs):
+        q.renew = True
+        return 0
+    monkeypatch.setattr(cq, 'tick', renewing_tick)
+    monkeypatch.setattr(cq, 'refresh_reports', lambda q, send=None: refreshed.append(q.root))
+    assert cq.main(['tick']) == 75 and len(refreshed) == 1
 
 
 def test_tick_resends_after_telegram_failure(env):
@@ -1019,7 +1051,15 @@ def test_tick_survives_odd_status_file(env, body):
 
 
 def test_notify_disabled_is_not_sent(monkeypatch):
+    monkeypatch.delenv('WC_TELEGRAM_DISABLE', raising=False)     # 測 sender 回 disabled 嗰條路
     fake = SimpleNamespace(send_message=lambda text, audience: {'ok': True, 'status': 'disabled'})
+    monkeypatch.setitem(sys.modules, 'racing_telegram', fake)
+    assert cq.notify('x') is False
+
+
+def test_notify_disable_flag_never_reaches_sender(monkeypatch):
+    monkeypatch.setenv('WC_TELEGRAM_DISABLE', '1')
+    fake = SimpleNamespace(send_message=lambda *a, **k: pytest.fail('real notify reached'))
     monkeypatch.setitem(sys.modules, 'racing_telegram', fake)
     assert cq.notify('x') is False
 
@@ -2475,3 +2515,623 @@ def test_tennis_phase2_columns_registered_exactly(env, tmp_path):
 def test_tennis_phase2_rejects_unlisted_columns(env, tmp_path, header):
     with pytest.raises(ValueError):
         _add(env, _domain_csv(tmp_path, 'tennis', header=header, cell='1'), 'tennis')
+
+
+def test_cloud_arguments_before_input(env, tmp_path, capsys):
+    q, _, script, add = env
+    marker = tmp_path / 'must-not-write'
+    script.write_text("import argparse\nfrom pathlib import Path\n"
+                      "def main():\n    parser = argparse.ArgumentParser()\n"
+                      "    parser.parse_args()\n    Path(%r).write_text('ran')\n"
+                      "if __name__ == '__main__':\n    main()\n" % str(marker))
+    with pytest.raises(ValueError, match='-f'):
+        add('bad')
+    script.write_text(script.read_text().replace('parse_args()', 'parse_known_args()'))
+    add('good')
+    assert not marker.exists() and len(q.items('pending')) == 1
+
+
+def test_admission_explains_reserved_boundary(env, capsys):
+    q, _, script, _ = env
+    zone = ZoneInfo('Australia/Sydney')
+    for minute, timeout, expected in [(0, 3299, False), (0, 3300, True), (1, 3300, True)]:
+        q.clock = lambda: datetime(2026, 6, 1, 20, minute, tzinfo=zone)
+        q.add({'script': str(script), 'timeout': timeout}, 'clock', 0, 1, 2)
+        assert ('保留' in capsys.readouterr().err) == expected
+
+
+def test_second_dispatcher_counts_a_live_claim(env):
+    q, fake, _, add = env
+    add('old')
+    started, release = threading.Event(), threading.Event()
+    q.job_runner = lambda args: (started.set(), release.wait(10), 0)[-1]
+    thread = threading.Thread(target=q.run_once, kwargs={'limit': 1})
+    thread.start()
+    try:
+        assert started.wait(4)
+        add('new')
+        other = cq.Queue(q.root, fake, job_runner=lambda args: 0, clock=q.clock)
+        assert other.recover(unblock=True) == 0
+        assert other.run_once(limit=1) == 0
+        assert [j['id'] for _, j in other.items('done')] == ['new']
+        assert [j['id'] for _, j in other.items('running')] == ['old']
+    finally:
+        release.set()
+        thread.join(5)
+
+
+def test_account_capacity_across_formal_and_research_roots(env, monkeypatch, tmp_path):
+    q, fake, script, add = env
+    control = tmp_path / 'account'
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(control))
+    formal = cq.Queue(control / 'au_model_blend/queue', fake, clock=q.clock)
+    formal.add({'script': str(script)}, 'formal', 100, 1, 2, 'formal')
+    add('a')
+    add('b')
+    entered, release = threading.Event(), threading.Event()
+    formal.job_runner = lambda args: (entered.set(), release.wait(8), 0)[-1]
+    t = threading.Thread(target=formal.run_once, kwargs={'only': 'formal'})
+    t.start()
+    try:
+        assert entered.wait(3)
+        observed = []
+        def guarded(args):
+            observed.append(len(q.items('running')) + len(formal.items('running')))
+            time.sleep(.15)
+            return 0
+        q.job_runner = guarded
+        assert q.run_once() == 0 and len(q.items('done')) == 2
+        assert max(observed) == cq.MACHINE_CAP
+    finally:
+        release.set()
+        t.join(4)
+
+
+@pytest.fixture
+def cloud_processes(tmp_path, monkeypatch):
+    """Actual detached Python workers, filesystem-only Colab CLI. No service credentials."""
+    bindir = tmp_path / 'bin'
+    bindir.mkdir()
+    control = tmp_path / 'control'
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(control))
+    monkeypatch.setenv('WC_TELEGRAM_DISABLE', '1')       # worker 子程序自己判結果：notify 喺 sender 之前就截
+    monkeypatch.setenv('PATH', str(bindir) + ':/usr/bin:/bin')
+    # The managed macOS sandbox disallows ps. Simulate its PID/start contract.
+    (bindir / 'ps').write_text(
+        '#!' + sys.executable + '\nimport os, sys\npid = int(sys.argv[2])\n'
+        'try: os.kill(pid, 0)\nexcept ProcessLookupError: sys.exit(1)\nprint("fixture-start", pid)\n')
+    (bindir / 'colab').write_text('#!' + sys.executable + '\n' + r"""
+import os, re, sys, time
+from pathlib import Path
+root = Path(os.environ['WONGCHOI_CONTROL_STATE_ROOT'])
+cmd = sys.argv[1]
+sessions = list(root.glob('wcq-*'))
+if cmd == 'usage':
+    print(f'Current balance: 100 compute units\nActive assignments: {len(sessions)}')
+elif cmd == 'sessions':
+    print('\n'.join(f'[{p.name}] endpoint | Hardware: CPU' for p in sessions)
+          or '[colab] No active sessions found on server.')
+else:
+    session = root / sys.argv[sys.argv.index('-s') + 1]
+    if cmd == 'new':
+        session.touch(exist_ok=False)
+    elif cmd == 'exec':
+        (root / ('entered-' + session.name)).touch()
+        limit = time.monotonic() + 20
+        while session.name.startswith('wcq-long-') and not (root / 'release').exists():
+            if time.monotonic() > limit or not session.exists(): sys.exit(1)
+            time.sleep(.03)
+        wrapper = Path(sys.argv[sys.argv.index('-f') + 1]).read_text()
+        print(re.search(r'WC_DONE [0-9a-f]{32}', wrapper).group(), '0')
+    elif cmd == 'download':
+        Path(sys.argv[-1]).write_text('result')
+    elif cmd == 'stop':
+        session.unlink(missing_ok=True)
+    elif cmd != 'upload':
+        sys.exit(2)
+""")
+    for path in bindir.iterdir():
+        path.chmod(0o700)
+    q = cq.Queue(control / 'colab_queue', clock=lambda: datetime(2026, 6, 1, 12, tzinfo=ZoneInfo('Australia/Sydney')))
+    script = tmp_path / 'cloud.py'
+    script.write_text("open('/content/result.json', 'w').write('result')")
+    def add(ident):
+        q.add(dict(script=str(script), output=['/content/result.json']), ident, 0, 1, 2, ident)
+    yield q, control, add
+    (control / 'release').touch()
+
+
+def until(predicate, seconds=10):
+    end = time.monotonic() + seconds
+    while not predicate():
+        assert time.monotonic() < end, 'timed out waiting for fake Colab'
+        time.sleep(.04)
+
+
+@pytest.mark.parametrize('renewal', ['version', 'time'])
+def test_detached_rollover_and_two_ticks(cloud_processes, monkeypatch, renewal):
+    q, control, add = cloud_processes
+    version = ['old']
+    monkeypatch.setattr(cq, 'code_version', lambda: version[0])
+    if renewal == 'time':
+        monkeypatch.setattr(cq, 'TICK_SECONDS', 3)
+    add('long')
+    reports = []
+    old = threading.Thread(target=lambda: reports.append(cq.tick(q, lambda _: True, detached=True)))
+    old.start()
+    try:
+        until(lambda: any(control.glob('entered-wcq-long-*')))
+        old_pid = q.items('running')[0][1]['pid']
+        assert old_pid != os.getpid()
+        assert cq.tick(q, lambda _: True, detached=True) == 0  # racing tick cannot take same job
+        if renewal == 'version':
+            version[0] = 'new'
+        old.join(7)
+        assert not old.is_alive() and reports == [0] and q.renew
+        assert q.recover(unblock=True) == 0
+        add('short')
+        assert cq.tick(q, lambda _: True, detached=True) == 0
+        assert [(j['id'], j['pid']) for _, j in q.items('running')] == [('long', old_pid)]
+        assert [j['id'] for _, j in q.items('done')] == ['short']
+    finally:
+        (control / 'release').touch()
+        old.join(8)
+    until(lambda: len(q.items('done')) == 2)
+    for _, job in q.items('done'):
+        assert job['attempt_serial'] == 1 and job['shutdown'] == 'stopped' and q.outputs_ok(job, job)
+    assert len(list(control.glob('entered-*'))) == 2
+
+
+def test_detached_worker_death_recovers_owned_attempt(cloud_processes):
+    import signal
+    q, control, add = cloud_processes
+    add('long')
+    rc = []
+    thread = threading.Thread(target=lambda: rc.append(cq.tick(q, lambda _: True, detached=True)))
+    thread.start()
+    try:
+        until(lambda: any(control.glob('entered-wcq-long-*')))
+        job = q.items('running')[0][1]
+        assert job['ownership']['session_name'] == job['session_name']
+        os.killpg(job['pid'], signal.SIGKILL)  # group contains only the fake worker and fake CLI
+        thread.join(8)
+        assert not thread.is_alive() and rc[0] != 0
+        assert q.recover(unblock=True) == 0 and q.recover(unblock=True) == 0
+        (_, retry), = q.items('pending')
+        assert retry['attempt_serial'] == 1 and len(retry['charges']) == 1
+        assert not (control / job['session_name']).exists()
+    finally:
+        (control / 'release').touch()
+        thread.join(8)
+
+
+def test_multiple_literal_output_names(env, capsys):
+    q, _, script, _ = env
+    script.write_text("from pathlib import Path\nPath('/content/result.csv').write_text('a')\n"
+                      "open('/content/model.bin','wb').write(b'x')\n")
+    names = ['/content/result.csv', '/content/model.bin']
+    q.add({'script': str(script), 'output': names}, 'both', 0, 1, 2)
+    with pytest.raises(ValueError, match='model.json'):
+        q.add({'script': str(script), 'output': names + ['/content/model.json']}, 'extra', 0, 1, 2)
+    script.write_text("from pathlib import Path\nPath('/content/' + 'a').write_text('x')\n")
+    q.add({'script': str(script), 'output': ['/content/a']}, 'dynamic', 0, 1, 2)
+    assert '/content/a' in capsys.readouterr().err
+
+
+def test_recover_never_stops_live_owner_with_conflicting_block(env):
+    q, fake, _, add = env
+    add('live')
+    path, job = q.items('pending')[0]
+    job.update(pid=os.getpid(), process_start='test-start', session_name='wcq-live-test', session_reserved=True)
+    q.move(path, 'running', job)
+    fake.names.add(job['session_name'])
+    q.block('unverified', job['session_name'], owned=True)
+    assert q.recover(unblock=True) == 3
+    assert fake.names == {job['session_name']}
+    assert not any(c[1] == 'stop' for c in fake.calls)
+
+
+def test_probe_stops_at_data_access_and_detects_argv_failure(env, tmp_path):
+    q, fake, script, add = env
+    missing = tmp_path / 'missing.csv'
+    prefix = "import sys\nif sys.argv[1] == '-f':\n    raise RuntimeError('unexpected kernel flag')\n"
+    script.write_text(prefix + f"open({str(missing)!r}).read()\n")
+    with pytest.raises(ValueError, match='unexpected kernel flag'):
+        add('bad')
+    script.write_text(f"open({str(missing)!r}).read()\n" + prefix)
+    add('before-data')
+    assert not fake.calls and [j['id'] for _, j in q.items('pending')] == ['before-data']
+
+
+def test_probe_returns_from_taken_branch(env):
+    q, _, script, add = env
+    script.write_text("import argparse\nimport sys\ndef main():\n"
+                      "    if sys.argv[1] == '-f':\n        return 0\n"
+                      "    argparse.ArgumentParser().parse_args()\n"
+                      "if __name__ == '__main__':\n    raise SystemExit(main())\n")
+    add('normal')
+    assert q.items('pending')
+
+
+def test_concurrent_ticks_share_one_attempt_per_job(cloud_processes):
+    q, control, add = cloud_processes
+    for ident in ('a', 'b', 'c'):
+        add(ident)
+    other = cq.Queue(q.root, clock=q.clock)
+    ready, codes = threading.Barrier(3), []
+    def start(queue):
+        ready.wait(4)
+        codes.append(cq.tick(queue, lambda _: True, detached=True))
+    threads = [threading.Thread(target=start, args=(queue,)) for queue in (q, other)]
+    for thread in threads:
+        thread.start()
+    ready.wait(4)
+    for thread in threads:
+        thread.join(15)
+    assert codes == [0, 0] and len(list(control.glob('entered-*'))) == 3
+    assert len(q.items('done')) == 3 and all(j['attempt_serial'] == 1 for _, j in q.items('done'))
+
+
+def test_dispatcher_killed_after_handoff(cloud_processes):
+    q, control, add = cloud_processes
+    add('long')
+    program = ("import sys; from datetime import datetime; from zoneinfo import ZoneInfo; "
+               "sys.path.insert(0, sys.argv[1]); import colab_queue as q; "
+               "sys.exit(q.tick(q.Queue(sys.argv[2], clock=lambda: datetime(2026,6,1,12,"
+               "tzinfo=ZoneInfo('Australia/Sydney'))), lambda _: True, detached=True))")
+    parent = subprocess.Popen([sys.executable, '-c', program, str(Path(cq.__file__).parent), str(q.root)],
+                              start_new_session=True)
+    try:
+        until(lambda: any(control.glob('entered-wcq-long-*')))
+        parent.kill()
+        parent.wait(timeout=5)
+        assert q.recover(unblock=True) == 0 and q.items('running')
+        add('short')
+        assert cq.tick(q, lambda _: True, detached=True) == 0
+        assert [j['id'] for _, j in q.items('done')] == ['short']
+    finally:
+        (control / 'release').touch()
+        if parent.poll() is None:
+            parent.kill()
+            parent.wait(timeout=5)
+    until(lambda: len(q.items('done')) == 2)
+    assert len(list(control.glob('entered-*'))) == 2
+    assert all(len(job['charges']) == job['attempt_serial'] == 1 for _, job in q.items('done'))
+
+
+def test_worker_launch_failure_has_no_cloud_charge(env, monkeypatch):
+    q, fake, _, add = env
+    add('launch')
+    def failed(job):
+        raise OSError('no worker')
+    monkeypatch.setattr(q, 'start_worker', failed)
+    with pytest.raises(OSError, match='no worker'):
+        q.run_once(detached=True)
+    assert q.recover() == 0 and not q.items('pending')[0][1]['charges']
+    assert not any(c[1] in ('new', 'stop') for c in fake.calls)
+
+
+def test_cloud_only_setup_before_parser_reports_flag_compatibility(env, capsys):
+    q, _, script, add = env
+    script.write_text("import pandas as pd\nimport argparse\nGAP = pd.Timedelta(days=14)\n"
+                      "def main(job):\n    p = argparse.ArgumentParser()\n"
+                      "    p.add_argument('--days', type=int, default=job['days'])\n"
+                      "    p.parse_known_args()\n"
+                      "if __name__ == '__main__':\n    main({'days': 10})\n")
+    add('compatible')
+    assert '獨立預演接受 -f' in capsys.readouterr().err
+    script.write_text(script.read_text().replace('parse_known_args()', 'parse_args()'))
+    add('verify')
+    assert '獨立預演拒絕 -f' in capsys.readouterr().err
+
+
+def test_draining_worker_releases_dispatcher_output_pipe(cloud_processes):
+    q, control, add = cloud_processes
+    add('long')
+    program = ("import sys; sys.path.insert(0, sys.argv[1]); import colab_queue as q; "
+               "q.TICK_SECONDS = 3; sys.exit(q.tick(q.Queue(sys.argv[2]), lambda _: True, detached=True))")
+    parent = subprocess.Popen([sys.executable, '-c', program, str(Path(cq.__file__).parent), str(q.root)],
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    try:
+        until(lambda: any(control.glob('entered-wcq-long-*')))
+        parent.communicate(timeout=6)
+        assert parent.returncode == 0 and q.items('running')
+    finally:
+        (control / 'release').touch()
+        parent.communicate(timeout=8)
+        until(lambda: bool(q.items('done')))
+
+
+def test_formal_priority_and_existing_owner(env, monkeypatch):
+    q, fake, _, add = env
+    add('a-research')
+    add('z-formal')
+    path, formal = q.items('pending')[1]
+    formal['args']['job_category'] = cq.colab_job.TABICL_CATEGORY
+    cq.atomic(path, formal)
+    validate = cq.validate_job
+    def validate_fixture(args, title, priority, cost, attempts, **kwargs):
+        if args['job_category'] == cq.colab_job.TABICL_CATEGORY:
+            return args, cost  # frozen-script validation is covered by the prerace suite
+        return validate(args, title, priority, cost, attempts, **kwargs)
+    monkeypatch.setattr(cq, 'validate_job', validate_fixture)
+    started, release = threading.Event(), threading.Event()
+    order = []
+    def run(args):
+        order.append(args.title)
+        if args.title == 'z-formal':
+            started.set()
+            assert release.wait(8)
+        return 0
+    q.job_runner = run
+    t = threading.Thread(target=q.run_once, kwargs={'limit': 1})
+    t.start()
+    try:
+        assert started.wait(4) and order == ['z-formal']
+        other = cq.Queue(q.root, fake, job_runner=lambda _: pytest.fail('second owner'), clock=q.clock)
+        def pause(_):
+            release.set()
+            t.join(4)
+        assert cq.run_job(other, 'z-formal', 60, sleep=pause) == 0
+        assert order == ['z-formal', 'a-research'] and len(q.items('done')) == 2
+    finally:
+        release.set()
+        t.join(4)
+
+
+def formal_job(q, add, monkeypatch, ident='formal'):
+    add(ident)
+    path, job = next((p, j) for p, j in q.items('pending') if j['id'] == ident)
+    job['args']['job_category'] = cq.colab_job.TABICL_CATEGORY
+    cq.atomic(path, job)
+    validate = cq.validate_job
+    def fixture(args, title, priority, cost, attempts, **kwargs):
+        if args.get('job_category') == cq.colab_job.TABICL_CATEGORY:
+            return args, cost  # frozen-script validation is covered by the prerace suite
+        return validate(args, title, priority, cost, attempts, **kwargs)
+    monkeypatch.setattr(cq, 'validate_job', fixture)
+    q.job_runner = lambda args: 0
+
+
+def research_root(tmp_path, fake, script, clock, session='wcq-long-live', ownership=True):
+    """標準研究隊列：一張仍然生存嘅長單。"""
+    research = cq.Queue(tmp_path / 'control' / 'colab_queue', fake, clock=clock)
+    research.add({'script': str(script)}, 'long', 0, 1, 2, 'long')
+    path, job = research.items('pending')[0]
+    job.update(pid=os.getpid(), process_start='test-start', session_name=session, session_reserved=True,
+               started=time.time(), attempts=1, attempt_serial=1)
+    if ownership:
+        job['ownership'] = {'session_name': session, 'time': time.time()}
+    research.move(path, 'running', job)
+    return research
+
+
+@pytest.mark.parametrize('incident_alive, opened', [(False, True), (True, False)])
+def test_research_incident_counts_only_when_cloud_lists_it(env, monkeypatch, tmp_path, incident_alive, opened):
+    q, fake, script, add = env
+    formal_job(q, add, monkeypatch)
+    research = research_root(tmp_path, fake, script, q.clock)
+    fake.names.add('wcq-long-live')
+    research.block('unverified', 'wcq-done-gone', owned=True)   # 收尾核實逾時，雲端其實已停
+    if incident_alive:
+        fake.names.add('wcq-done-gone')
+    assert q.run_once(1, only='formal') == 0
+    assert bool(q.items('done')) == opened and bool(q.items('pending')) != opened
+
+
+@pytest.mark.parametrize('owned, extra, opened', [(True, 0, True), (False, 1, False)])
+def test_formal_job_survives_session_list_failure(env, monkeypatch, tmp_path, owned, extra, opened):
+    q, fake, script, add = env
+    formal_job(q, add, monkeypatch)
+    research_root(tmp_path, fake, script, q.clock, ownership=owned)
+    if owned:
+        fake.names.add('wcq-long-live')
+    fake.extra = extra
+    failures = [None]                      # 只係開工前嗰次讀唔到
+    monkeypatch.setattr(q, 'sessions', lambda: failures.pop() if failures else cq.Queue.sessions(q))
+    assert q.run_once(1, only='formal') == 0
+    assert not failures and bool(q.items('done')) == opened
+    assert sum(c[1] == 'usage' for c in fake.calls) >= 1
+
+
+def test_research_job_still_waits_when_session_list_fails(env, tmp_path):
+    _, fake, script, _ = env
+    research = research_root(tmp_path, fake, script, env[0].clock)
+    fake.names.add('wcq-long-live')
+    research.add({'script': str(script)}, 'next', 0, 1, 2, 'next')
+    fake.fail_list = True
+    assert research.run_once(1) == 0
+    assert [j['id'] for _, j in research.items('pending')] == ['next']
+    assert not any(c[1] == 'new' for c in fake.calls)
+
+
+@pytest.mark.parametrize('broken, extra, opened', [('running/bad.json', 0, True), ('running/bad.json', 1, False),
+                                                   ('blocked.json', 0, True)])
+def test_unreadable_other_queue_counts_as_one_slot(env, monkeypatch, tmp_path, broken, extra, opened):
+    q, fake, _, add = env
+    formal_job(q, add, monkeypatch)
+    bad = tmp_path / 'control' / 'colab_queue' / broken
+    bad.parent.mkdir(parents=True, exist_ok=True)
+    bad.write_text('{broken')
+    fake.extra = extra
+    assert q.run_once(1, only='formal') == 0
+    assert bool(q.items('done')) == opened
+
+
+def test_unreadable_version_takes_no_job_without_error(env, monkeypatch):
+    q, fake, _, add = env
+    add('one')
+    monkeypatch.setattr(cq, 'code_version', time.monotonic_ns)
+    assert q.run_once() == 0 and not q.renew
+    assert q.items('pending') and not fake.calls
+    monkeypatch.setattr(cq, 'code_version', lambda: 'same')
+    q.job_runner = lambda args: (setattr(args, 'result_record', {}), 0)[-1]
+    assert q.run_once() == 0 and q.items('done')
+
+
+def test_worker_dead_before_go_costs_nothing(env, monkeypatch):
+    q, fake, _, add = env
+    add('handoff')
+    dead = []
+
+    class Child:
+        pid = 4194311
+        returncode = 1
+
+        def __init__(self, *args, **kwargs):
+            self.stdin = self
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            dead.append(True)              # 未讀 go 就死
+
+        def write(self, data):
+            pass
+
+        def poll(self):
+            return 1
+
+    real = q.start_worker
+    def start(job):
+        with monkeypatch.context() as m:
+            m.setattr(cq.subprocess, 'Popen', Child)
+            return real(job)
+    monkeypatch.setattr(q, 'start_worker', start)
+    monkeypatch.setattr(cq, 'process_start',
+                        lambda pid: 'test-start' if pid == os.getpid() else (None if dead else 'child-start'))
+    assert q.run_once(detached=True) == 3
+    (_, row), = q.items('running')
+    assert row['pid'] == Child.pid and row['session_reserved'] is False
+    assert (q.root / 'workers' / 'handoff-attempt-1.log').is_file()
+    assert not any(f.is_file() for f in (q.root / 'results' / 'handoff').rglob('*'))
+    assert q.recover() == 0
+    (_, retry), = q.items('pending')
+    assert retry['charges'] == [] and retry['error'] == 'worker died before session reservation'
+    assert not any(c[1] in ('new', 'stop') for c in fake.calls)
+
+
+def test_worker_log_outside_results_keeps_judge_registration_open(cloud_processes, tmp_path):
+    import colab_followup
+    q, control, add = cloud_processes
+    judge = tmp_path / 'judge.py'
+    judge.write_text('print("判決：樣本分唔到")')
+    add('long')
+    thread = threading.Thread(target=cq.tick, args=(q, lambda _: True), kwargs={'detached': True})
+    thread.start()
+    try:
+        until(lambda: any(control.glob('entered-wcq-long-*')))
+        assert q.items('running')[0][1]['session_reserved'] is True     # 收到 go 先標
+        assert (q.root / 'workers' / 'long-attempt-1.log').is_file()
+        assert colab_followup.register(q.root, 'long', str(judge))['status'] == 'waiting'
+    finally:
+        (control / 'release').touch()
+        thread.join(10)
+    until(lambda: bool(q.items('done')))
+    with pytest.raises(ValueError, match='事後揀尺'):      # 結果出咗照拒收，規則冇放寬
+        colab_followup.register(q.root, 'long', str(judge))
+
+
+def test_orphaned_worker_runs_followup(env, monkeypatch, tmp_path):
+    import colab_followup
+    calls = []
+    monkeypatch.setattr(colab_followup, 'run', lambda root, send: calls.append(root))
+    root = colab_followup.queue_root()
+    assert not cq.followup_if_orphaned(root, os.getppid(), send=None) and not calls   # 派單程序仲喺度：佢自己判
+    assert cq.followup_if_orphaned(root, -1, send=None) and calls == [root]
+    assert not cq.followup_if_orphaned(tmp_path / 'private', -1, send=None) and calls == [root]
+    monkeypatch.setattr(cq.os, 'getppid', lambda: 1)        # 開工時派單程序已經走咗：parent 已經係 launchd
+    assert cq.followup_if_orphaned(root, 1, send=None) and calls == [root, root]
+
+
+@pytest.mark.parametrize('route', ['finish', 'recover'])
+@pytest.mark.parametrize('alive, opened', [(False, True), (True, False)])
+def test_blocked_research_row_counts_as_incident_not_claim(env, monkeypatch, tmp_path, route, alive, opened):
+    """研究單封住：running/<id>.json 同 blocked.json 同時存在。雲端已停就唔准霸正式評分機位。"""
+    q, fake, script, add = env
+    formal_job(q, add, monkeypatch)
+    research = research_root(tmp_path, fake, script, q.clock, session='wcq-stuck')
+    (_, job), = research.items('running')
+    fake.fail_list = True                              # 收尾核實讀唔到雲端列表 → unverified
+    if route == 'finish':
+        assert research.finish_attempt(job, (0, '', 10, 'none', {'owned': True})) == 3
+    else:
+        job['process_start'] = 'ended'                 # worker 死咗，下一轉 recover 核實
+        cq.atomic(research.root / 'running' / 'long.json', job)
+        assert research.recover() == 3
+    fake.fail_list = False
+    assert research.items('running') and (research.root / 'blocked.json').exists()
+    fake.names.add('external-live')
+    if alive:
+        fake.names.add('wcq-stuck')
+    assert q.run_once(1, only='formal') == 0
+    assert bool(q.items('done')) == opened
+
+
+def test_capacity_registry_only_written_for_queues_under_control(env, tmp_path):
+    q, fake, _, _ = env                                # q 喺 tmp_path/queue，唔喺 control 之下
+    registry = tmp_path / 'control' / 'colab_capacity_roots.json'
+    with q.account_capacity():
+        pass
+    assert not registry.exists()
+    inside = cq.Queue(tmp_path / 'control' / 'colab_queue', fake, clock=q.clock)
+    with inside.account_capacity():
+        pass
+    assert json.loads(registry.read_text()) == [str(inside.root)]
+
+
+@pytest.mark.parametrize('body', ['{broken', '{"a": 1}', '[1]', '""'])
+def test_broken_capacity_registry_counts_one_slot_then_heals(env, tmp_path, body):
+    _, fake, _, _ = env
+    inside = cq.Queue(tmp_path / 'control' / 'colab_queue', fake)
+    registry = tmp_path / 'control' / 'colab_capacity_roots.json'
+    registry.write_text(body)
+    with inside.account_capacity() as account:
+        assert len(account) == 1 and not account[0].get('incident')
+    assert json.loads(registry.read_text()) == [str(inside.root)]
+    with inside.account_capacity() as account:
+        assert account == []
+
+
+@pytest.mark.parametrize('where, validated', [('local', 0), ('cloud', 1)])
+def test_full_slots_stop_before_validating_each_pending(env, monkeypatch, where, validated):
+    q, fake, _, add = env
+    if where == 'local':                               # 上一個派單程序留低兩個 detached worker，今轉 futures 係空
+        for n in ('w1', 'w2'):
+            add(n)
+            path, job = next((p, j) for p, j in q.items('pending') if j['id'] == n)
+            session = f'wcq-{n}-live'
+            job.update(pid=os.getpid(), process_start='test-start', session_name=session, session_reserved=True,
+                       started=time.time(), attempts=1, attempt_serial=1, ownership={'session_name': session, 'time': time.time()})
+            q.move(path, 'running', job)
+            fake.names.add(session)
+    else:                                              # 兩部機喺雲端，本地冇認領
+        fake.extra = 2
+    add('a')
+    add('b')
+    calls = []
+    real = cq.validate_job
+    monkeypatch.setattr(cq, 'validate_job', lambda *a, **k: (calls.append(a[1]), real(*a, **k))[-1])
+    q.job_runner = lambda args: pytest.fail('opened past machine cap')
+    assert q.run_once(detached=True) == 0
+    assert len(calls) == validated
+    assert sorted(j['id'] for _, j in q.items('pending')) == ['a', 'b']
+
+
+def test_reserved_head_job_retried_in_same_tick_after_release(env):
+    q, fake, script, _ = env
+    q.clock = lambda: datetime(2026, 6, 1, 19, 0, tzinfo=ZoneInfo('Australia/Sydney'))
+    q.add({'script': str(script), 'timeout': 7200}, 'long', 5, 1, 2, 'long')   # 連開收機掂到 21:15 保留時段
+    q.add({'script': str(script)}, 'short', 0, 1, 2, 'short')
+    fake.names.add('external')
+    order = []
+    def job(args):
+        order.append(args.title)
+        if args.title == 'short':
+            fake.names.discard('external')             # 外部機收咗：釋放一個位
+        args.result_record = {}
+        return 0
+    q.job_runner = job
+    assert q.run_once() == 0
+    assert order == ['short', 'long'] and len(q.items('done')) == 2

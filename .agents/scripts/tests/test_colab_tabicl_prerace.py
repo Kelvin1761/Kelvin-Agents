@@ -20,6 +20,12 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+@pytest.fixture(autouse=True)
+def isolated_control(tmp_path, monkeypatch):
+    # run_once 會讀寫帳戶機位登記檔：每個測試自己一個 control root
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(tmp_path / 'control'))
+
+
 @pytest.fixture
 def data(tmp_path, monkeypatch):
     script = tmp_path / 'cloud.py'

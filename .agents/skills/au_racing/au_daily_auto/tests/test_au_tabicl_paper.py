@@ -60,6 +60,12 @@ def _digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+@pytest.fixture(autouse=True)
+def _isolated_control_root(tmp_path, monkeypatch):
+    # run_job → run_once 會讀寫帳戶機位登記檔：每個測試自己一個 control root（測試自己 setenv 會蓋過）
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path / "queue-control"))
+
+
 def _make_au_meeting(base: Path, day: str = "2026-12-23", venue: str = "Randwick", n_horses: int = 5, start_epoch: int = START_EPOCH) -> Path:
     meeting = base / f"{day} {venue} Race 1-1"
     meeting.mkdir(parents=True, exist_ok=True)

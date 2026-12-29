@@ -25,4 +25,6 @@ queue_status=0
 "$PY" "$PROJECT_ROOT/.agents/scripts/colab_queue.py" tick || queue_status=$?
 # 隊列空咗就開 colab_backlog.json 已登記、未開嘅確認題目（K220）；出錯自己通知，唔改隊列退出碼
 "$PY" "$PROJECT_ROOT/.agents/scripts/research_supply.py" || true
+# 長單由原 worker 收尾。換版或三小時交棒時，即刻用新程序重入每日派題。
+if (( queue_status == 75 )); then exec /bin/zsh "$0"; fi
 exit $queue_status

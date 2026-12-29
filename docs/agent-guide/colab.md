@@ -28,11 +28,14 @@ Colab 只計新模型機率，本機混合同發佈；失敗就沿用排位冇�
 - **人話同下一步（Kelvin 2026-12-24，K151）**：判決同維度深入查出咗之後，`colab_next_steps.py` 夾埋一條 Telegram（🧭）講即係點、下一步，
   dashboard「改善空間」亦有。判決程式最後要印一行「判決：…」（REJECT／值得再驗／樣本分唔到），下一步按呢行分類；冇就當純分析。
   佢只列建議：唔判 KEEP、唔改入分、唔自動開新實驗，「總指揮跟進」嘅項目由開住嘅 session 做。試睇：`colab_next_steps.py preview`。
-  一輪最多接單 3 個鐘，做完手上嗰張就收工，下一輪（30 分鐘內）再接。
+  排程 tick 每三個鐘或者偵測到換版就交棒，wrapper 即刻重新行每日派題同 tick。已開嘅單由原 worker 收結果、核實停機同記帳。
   **每日維度**（EXP-20261224-01 香港馬、-32 澳洲馬、-34 NBA）：每輪開工前行 `shared_wong_choi/dimension_daily.py`，每日 06:00 後每個旺財派一張 `dim-…`，香港八日、澳洲九日、NBA 六日一轉；加旺財＝加 `resources/dimension_daily_*.json`＋輸入定義，計法共用；轉中途唔准改程式、門檻或者資料表。
   只出研究結果，唔改入分；「值得再驗」要用未見過嘅數據確認再問 Kelvin。`dim-` 單用 `dimension_daily.py` 自己判。
-- **上限**：最多 3 部機同時開；每個文字檔 ≤10 MB（大檔要拆）；每月 200 CU；隊列冇單日上限（Kelvin 2026-12-24：想用得晒），餘額少過 20 CU（`MIN_BALANCE`）先停，留畀正式評分。GPU 機一跑完即停。開唔到機就等 5 分鐘再試。
-- `colab_queue.py` 報 `Resource temporarily unavailable` = 有工作揸住隊列鎖跑緊，唔係壞，遲啲再睇。
+- **上限**：最多 2 部機同時開（以 `colab_queue.MACHINE_CAP` 為準）；每個文字檔 ≤10 MB（大檔要拆）；每月 200 CU；隊列冇單日上限（Kelvin 2026-12-24：想用得晒），餘額少過 20 CU（`MIN_BALANCE`）先停，留畀正式評分。GPU 機一跑完即停。開唔到機就等 5 分鐘再試。
+- 入隊本機會用 notebook 嘅 `-f` 參數預演 Python 啟動，限時 10 秒，冇上載。碰到讀檔、雲端套件或者未支援嘅程式會列出未核實位置。可證明多報嘅輸出會拒絕，動態檔名逐個提示。時限連開收機掂到保留時段亦會提示。
+- 手動、重試同正式評分共用認領流程。`.tick.lock` 保護 tick 狀態同通知，隊列 `.lock` 保護認領、收尾同 recover，帳戶 `.colab_capacity.lock` 串行核對雲端用量同寫入機位。帳戶 `colab_capacity_roots.json` 指向要一齊數嘅隊列。`.add.lock` 保護單號、內容比對同原子搬單。
+- tick 將嘗試寫入 `running`，啟動獨立 worker，先保存 worker PID、程序啟動時間同 session，再放行。新 tick 會把未喺雲端列表出現嘅認領都計入機位；其他隊列 `blocked.json` 嘅事故只按雲端列表計（部機仲喺度先佔位），所以研究隊列封住唔會霸住正式評分。正式單遇到 `colab sessions` 讀唔到照用 `usage` 開，未有開機證據（`ownership`）嘅認領一律當佔位。worker 收到 `go` 先標 `session_reserved`，記錄寫 `workers/<單號>-attempt-N.log`（唔放 `results/`，判官照登記得）；派單程序已換版離開嘅 worker 收尾後自己行 `colab_followup`。recover 核對 PID 同啟動時間，死機先核對 session、結果同嘗試紀錄；`blocked.json` 記低未核實停機，核實後先解封。第一次切換仍揸全程鎖嘅舊 tick 要自然收尾。
+- 研究供應由 `.supply.lock` 保護。每輪從四域觀察中假設、已判有線索嘅維度、改善空間板舊 REJECT 整理 `learning/colab_backlog.json`。已核輸入指紋嘅 `kind=confirm` 草稿入 `items`，欠資料或證據矛盾入 `needs_input`。草稿保留來源，正式登記仲要落實確認用資料、程式同判官。用 `research_supply.py --dry-run` 可以唯讀預覽。
 - **開工目錄要乾淨**：有未 commit 改動會拒絕打包。開一個 detached worktree 專門畀 Colab 用。
 - **用之前先對數**：新打包要先用幾個場次同正式引擎逐匹對分，一模一樣先跑四季。2026-12-22 發現舊包漏咗六張評分表，
   0/92 場對得上，累三個研究作廢。`hkjc-1213-fix-20261216` 嘅 `base.jsonl` 唔准再用。
