@@ -62,6 +62,7 @@ _GAME_MARGIN_SLOPE = 11.26
 _GAME_HANDICAP_RAW_SHRINK = 0.65
 
 _UNINFORMATIVE_NAME = re.compile(r"^\s*\d+\s*-\s*\d{4}\s*$")
+_UTR_TOKEN = re.compile(r"\bUTR\b")
 _PLAYER_NAME_IN_MARKET = {
     "player_total_games": r"^(.*?)\s+total games(?:\s+\d|$)",
     "player_win_a_set": r"^(.*?)\s+to win at least (?:one|1) set",
@@ -116,7 +117,9 @@ def tier_of(tournament_name: str | None, level: str | None = None) -> str:
     if "ITF" in name or "FUTURES" in name:
         return "ITF"
     if "UTR" in name:
-        return "UTR"
+        # I469：獨立 UTR 字先係 UTR 賽事；Utrecht 只係字母撞到 = 級別未明（同 ingest_odds.tier_policy 一致）。
+        # 唔升做 TOUR／CHALLENGER：會郁正式揀注同定價，要另外量度先改。
+        return "UTR" if _UTR_TOKEN.search(name) else "UNKNOWN"
     if "CHALLENGER" in name:
         return "CHALLENGER"
     if _UNINFORMATIVE_NAME.match(name):
@@ -401,6 +404,10 @@ def _price_match(conn, m: _Match, match_rows, match_date, p_a, weight) -> list[d
         value = original_weight(family)
         weights_used[family] = value
         return value
+
+    # I479：局數盤最先出，以前只封到自己嗰個權重；先攞齊，每行封存同一份完整權重（數值不變，只係多記）。
+    for family in PRICED_FAMILIES:
+        weight(family)
 
     def emit(rows: list[dict]) -> None:
         for row in rows:
