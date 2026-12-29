@@ -30,7 +30,7 @@ Antigravity 目前最重要嘅兩條賽馬主線已經轉咗做 **full Python pi
 如果你係新加入 repo，建議先讀：
 
 1. [`SETUP.md`](../../SETUP.md)
-2. 呢份 `AGENTS.md`
+2. [AGENTS.md](../../AGENTS.md)
 3. [`.agents/ARCHITECTURE.md`](../../.agents/ARCHITECTURE.md) 了解高層 folder map
 4. [`CLOUDFLARE_DEPLOYMENT.md`](../../CLOUDFLARE_DEPLOYMENT.md) 了解另一部機 deploy 條件
 
@@ -112,7 +112,7 @@ HKJC unattended scheduler：
 候選只會建立 non-draft PR，唔會自動 merge。
 
 macOS launchd 用 `.wongchoi_hk_data_root` 指向 local primary（`~/WongChoiData`）。
-Google Drive 鏡像已於 2026-11-21 退役（Kelvin：冇人睇 Drive），見下面「Google Drive 已退役」。
+Google Drive 鏡像已於 2026-11-21 退役（Kelvin：冇人睇 Drive），見 `AGENTS.md`「Google Drive 已退役」一節。
 
 macOS 安裝入口：
 
@@ -220,14 +220,14 @@ Deploy wrapper：
   `featured_records`（**唔入** `records`，所以 SGM 嗰行 ROI、穩膽停損、SGM 顯示都唔受影響）；21:00 card 同覆盤文字喺
   `nba_daily_auto/nba_featured_card.py`。改揀注規則 = 開新版本（新 `RULE`），唔准改舊版。
 - **朝早唔換注單（Kelvin 2026-12-01，取代 11-11 朝早更新）**：由 2026-12-02 賽日起，21:00 已出嘅 SGM 注單，朝早 final refresh
-  唔會替換、唔會作廢（多數注前一晚已落）；21:00 未有注單嘅場朝早都唔補記 —— SGM tracking 只認 production（21:00）快照（Kelvin 2026-12-01「只認 21:00」，87a82908；`nba_tracking.NO_MORNING_CHANGE_FROM`）；精選唔受影響。
+  唔會替換、唔會作廢（多數注前一晚已落）；21:00 未有注單嘅場朝早都唔補記 —— SGM tracking 只認 production（21:00）快照（Kelvin 2026-12-01「只認 21:00」，87a82908；`Horse_Racing_Dashboard/backend/services/nba_tracking.py` 嘅 `NO_MORNING_CHANGE_FROM`）；精選唔受影響。
   之前賽日嘅朝早更新紀錄（`morning_update`）照保留。SGM 卡同大細盤／網球一樣有 Sportsbet 連結（未結算先出）。
 - **S2 shadow（EXP-20261111-05）**：`nba_minutes.py` 計賽前時間特徵 → package `minutes_context` → 每條腿 `p_s2`（sidecar／ledger）。
   **唔入 `p_final`**；forward 判 MS2（S 份額 0.35）對現行 MS。
-- **大細盤精選排頂（Kelvin 2026-11-16；SGM「只追蹤」已由 2026-12-22 重開研究取代，見「改模型嘅規矩」）**：dashboard NBA「今日投注」精選放最頂、SGM 放下面；ROI 只計精選（見上面 ROI 口徑）。
+- **大細盤精選排頂（Kelvin 2026-11-16；SGM「只追蹤」已由 2026-12-22 重開研究取代，見「改模型嘅規矩」）**：dashboard NBA「今日投注」精選放最頂、SGM 放下面；ROI 只計精選（見 `AGENTS.md`「Telegram 收件人同 ROI 格式」一節）。
   **SGM 唔再發 Telegram**（同日，EXP-20261116-09）：21:00／部分場次 SGM card、朝早換單通知、傷停提示、覆盤 SGM 摘要全部停；
   content 只收精選 card、精選覆盤同 ROI 板。dashboard 照追蹤 SGM、穩膽停損照跑（暫停／S3 通知照發 primary）。
-  開關：`nba_daily_schedule.SGM_TELEGRAM`（`True` 即恢復）。milestone 腿唔好剷：精選嘅模型機率就係借 milestone 腿嘅 `p_final`。
+  開關：`.agents/skills/nba/nba_daily_auto/nba_daily_schedule.py` 嘅 `SGM_TELEGRAM`（`True` 即恢復）。milestone 腿唔好剷：精選嘅模型機率就係借 milestone 腿嘅 `p_final`。
 - **精選原盤收咗 = 作廢不計（Kelvin 2026-11-17）**：每次開波前 odds refresh 之後，`nba_featured_availability.py` 逐場對返
   精選嘅「球員 - 項目」大細盤；成個盤冇咗（同場同項目其他球員仲有盤）就寫入當日 `Featured_Availability.json`，**永久**作廢
   （`void_reason = market_withdrawn`，之後盤返嚟都唔變），dashboard 標「已收盤 · 不計」並 content Telegram 一次。
