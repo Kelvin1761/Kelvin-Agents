@@ -241,6 +241,42 @@ def test_error_detail_stays_out_of_public_text(conn):
     assert view["error"] and view["error"] not in public
 
 
+def _run_marker(c, day=DAY, readiness=None, legacy=False):
+    from tennis_wc.sources.raw_response_store import store_raw_response
+
+    body = {"mode": "live_full", "errors": [], "warnings": []}
+    if not legacy:
+        body["readiness"] = readiness
+    store_raw_response("tennis_wc_pipeline", "/run-daily/source-errors", {"date": day}, body, 200,
+                       "run_daily_source_errors", day, conn=c)
+    c.commit()
+
+
+def test_analysis_completed_only_when_latest_run_marker_is_ready(conn):
+    """2026-12-29：當日分析成功但 0 注，feed 停喺舊日；「已完成」要有證據先算，唔可以放寬成永遠成功。"""
+    from tennis_wc.publish import daily_view
+
+    assert daily_view.analysis_completed(conn, DAY) is False          # 未分析
+    _run_marker(conn, legacy=True)
+    assert daily_view.analysis_completed(conn, DAY) is False          # 舊標記冇 readiness：證明唔到
+    _run_marker(conn, readiness={"severity": "ok"})
+    assert daily_view.analysis_completed(conn, DAY) is True
+    assert daily_view.analysis_completed(conn, "2026-12-30") is False  # 第二日唔借
+    _run_marker(conn, readiness={"severity": "retry"})
+    assert daily_view.analysis_completed(conn, DAY) is False          # 最新一次失敗就唔算
+    _match(conn, 2, 2, 3, 4)
+    assert _build(conn)["analysis_completed"] is False
+
+
+def test_record_run_writes_readiness_into_the_marker(conn):
+    from tennis_wc import run
+    from tennis_wc.publish import daily_view
+
+    run._record_run(DAY, {"source_errors": [], "source_warnings": [],
+                          "readiness": {"horizon": "same_day", "severity": "ok", "observed": [], "reasons": []}})
+    assert daily_view.analysis_completed(conn, DAY) is True
+
+
 def test_telegram_does_not_call_unpriced_matches_incomplete(conn):
     from tennis_wc.publish import daily_view
 

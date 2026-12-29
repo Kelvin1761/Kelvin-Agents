@@ -312,9 +312,12 @@ def publish_day(match_date: str, payload: dict) -> dict:
 def _record_run(match_date: str, payload: dict) -> None:
     from tennis_wc.sources.raw_response_store import store_raw_response
 
+    # readiness 一定要入標記：dashboard 同補班「呢日已完成分析」只認 severity == "ok"
+    # （daily_view.analysis_completed）。失敗嘅 run 都會寫標記，冇 readiness 就分唔到成功定失敗。
     store_raw_response("tennis_wc_pipeline", "/run-daily/source-errors", {"date": match_date},
                        {"mode": "live_full", "errors": payload["source_errors"],
-                        "warnings": payload["source_warnings"]},
+                        "warnings": payload["source_warnings"],
+                        "readiness": payload.get("readiness")},
                        207 if payload["source_errors"] else 200, "run_daily_source_errors", match_date)
 
 

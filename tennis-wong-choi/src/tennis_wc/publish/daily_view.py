@@ -46,6 +46,28 @@ def _has_table(conn, name: str) -> bool:
     return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
 
 
+RUN_MARKER = ("tennis_wc_pipeline", "run_daily_source_errors")  # tennis_wc.run._record_run 寫
+
+
+def analysis_completed(conn, match_date: str) -> bool:
+    """「呢日已完成分析」唯一定義：dashboard 發佈日期、零注照發、補班核對全部靠呢個。
+
+    ``price_day`` 每次行完都寫 run 標記（失敗都寫），所以只認最新一個標記嘅 readiness.severity == "ok"。
+    舊標記冇 readiness、未有標記、讀唔到 = 證明唔到完成，一律 False（唔放寬）。
+    """
+    try:
+        if not _has_table(conn, "raw_api_responses"):
+            return False
+        row = conn.execute(
+            "SELECT response_json FROM raw_api_responses WHERE provider_name = ? AND entity_type = ?"
+            " AND entity_external_id = ? ORDER BY id DESC LIMIT 1", (*RUN_MARKER, match_date)).fetchone()
+        payload = json.loads(row[0] or "{}") if row else {}
+    except (sqlite3.Error, TypeError, ValueError):
+        return False
+    readiness = payload.get("readiness") if isinstance(payload, dict) else None
+    return isinstance(readiness, dict) and readiness.get("severity") == "ok"
+
+
 def _is_doubles(tournament_name, a_name, b_name) -> bool:
     # 同 dashboard 覆蓋率一樣嘅雙打定義：賽事名有 Doubles，或者「球員」名係 A/B 組合。
     return ("doubles" in str(tournament_name or "").lower()
@@ -152,7 +174,8 @@ def low_tier_text(view: dict) -> str | None:
 def _empty(match_date: str, status: str, error: str | None = None) -> dict:
     view = {"match_date": match_date, "status": status, "error": error, "notice": PAPER_NOTICE,
             "predictions": [], "low_tier_matches": 0, "unknown_tier_matches": 0,
-            "funnel": {}, "gates": {}, "picks": 0, "no_pick_reason": "unreadable" if status != "ok" else None}
+            "funnel": {}, "gates": {}, "picks": 0, "analysis_completed": False,
+            "no_pick_reason": "unreadable" if status != "ok" else None}
     view["no_pick_text"] = reason_text(view)
     view["low_tier_text"] = None
     return view
@@ -251,7 +274,8 @@ def _build(conn, match_date: str, now: datetime) -> dict:
         funnel["picked"] = len(picked)
         view = {"match_date": match_date, "status": "ok", "error": None, "notice": PAPER_NOTICE,
                 "predictions": predictions, "low_tier_matches": low, "unknown_tier_matches": unknown,
-                "funnel": funnel, "gates": gates, "picks": len(picked)}
+                "funnel": funnel, "gates": gates, "picks": len(picked),
+                "analysis_completed": analysis_completed(conn, match_date)}
         # 有冇真係跑過揀注：18:00 預備班只定價，唔揀；嗰陣零注唔可以話「被規則剷走」。
         view["selected"] = bool(picked) or (_has_table(conn, "featured_run_log") and conn.execute(
             "SELECT 1 FROM featured_run_log WHERE match_date = ? LIMIT 1", (match_date,)).fetchone() is not None)
