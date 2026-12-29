@@ -230,15 +230,35 @@ def strip_snapshot(src, dest):
     return write_once(dest, raw.getvalue())
 
 
+NONCE = re.compile(rb'\n[ \t]*"_validation_nonce": "[^",\n]*",(?=\n)')
+
+
+def drop_nonces(root):
+    """Remove the random skeleton nonce: nothing reads it and the gate reads 8-digit runs in its hex as dates."""
+    for path in root.glob("replay/*/Race_*_Logic.json"):
+        data = path.read_bytes()
+        clean = NONCE.sub(b"", data)
+        want = json.loads(data)
+        for horse in (want.get("horses") or {}).values():
+            horse.pop("_validation_nonce", None)
+        if b"_validation_nonce" in clean or json.loads(clean) != want:
+            raise Refused(f"{path}: 剷走隨機碼之後內容唔一致")
+        path.write_bytes(clean)
+
+
 def upload_corpus(corpus, out):
-    """Copy-on-write copy of the verified pack without the horses file, which goes up in scanned parts."""
+    """Copy of the verified pack minus the horses file (sent in scanned parts) and the random nonces."""
     dest = out / "upload/corpus"
     names = lambda root: {str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()}  # noqa: E731
     skip = "hk_dev_racing/parsed/horses.jsonl.gz"
     if not dest.exists():
         dest.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run(["cp", "-cR", str(corpus), str(dest)], check=True)
-        (dest / skip).unlink()
+        with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:  # 未做完唔會留低半份
+            copy = Path(tmp) / "corpus"
+            subprocess.run(["cp", "-cR", str(corpus), str(copy)], check=True)
+            (copy / skip).unlink()
+            drop_nonces(copy)
+            copy.rename(dest)
     if names(dest) != names(corpus) - {skip}:
         raise Refused(f"{dest}: 同原包差嘅唔止馬匹往績檔")
     return dest

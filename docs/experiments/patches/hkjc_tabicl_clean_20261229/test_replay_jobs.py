@@ -236,3 +236,15 @@ def test_strip_snapshot_changes_nothing_else_and_can_be_staged(tmp_path):
     assert kept == [{k: v for k, v in x.items() if k != "snapshot"} for x in rows]
     spec, files = mj.stage(dest, *mj.SOURCES["horses"], tmp_path / "staged", limit=2000)
     assert worker.materialize(spec, tmp_path / "staged", tmp_path / "content").read_bytes() == dest.read_bytes()
+
+
+def test_drop_nonces_removes_only_the_random_code(tmp_path):
+    path = tmp_path / "replay/2020-09-09_HappyValley/Race_5_Logic.json"
+    path.parent.mkdir(parents=True)
+    race = {"horses": {"1": {"_locked": True, "_validation_nonce": "SKEL_a95160919b", "horse_name": "甲"}}}
+    path.write_text(json.dumps(race, ensure_ascii=False, indent=2))
+    mj.drop_nonces(tmp_path)
+    assert json.loads(path.read_text()) == {"horses": {"1": {"_locked": True, "horse_name": "甲"}}}
+    path.write_text(json.dumps(race, ensure_ascii=False))  # 唔係預期格式：寧願停
+    with pytest.raises(mj.Refused, match="隨機碼"):
+        mj.drop_nonces(tmp_path)
