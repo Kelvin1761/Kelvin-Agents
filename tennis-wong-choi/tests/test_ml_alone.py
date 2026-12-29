@@ -402,7 +402,8 @@ def test_shared_forward_file_freezes_and_retries_only_the_failed_monitor(monkeyp
     first = json.loads(path.read_text())
     assert set(first) == expected | {"other"} and first["other"] == {"keep": True}
     assert verdict == first[elo_key if elo_key in expected else k253_key]["verdict"]
-    assert set(sent) == {first[k]["message"] for k in expected}
+    assert len(sent) == len(expected)
+    assert all(any(msg.startswith(first[k]["message"]) and "決定" in msg for msg in sent) for k in expected)
     fault = None
     recovered = telegram.forward_milestone(tmp_path)
     final = json.loads(path.read_text())

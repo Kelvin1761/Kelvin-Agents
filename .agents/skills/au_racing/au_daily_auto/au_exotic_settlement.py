@@ -176,7 +176,13 @@ def update(root, archive, work, review_day):
             lower = sorted(values)[49]
             evaluation = {'verdict': 'PASS' if lower > 0 else 'FAIL', 'lower_95': lower,
                           'days': chosen, 'bets': n, 'bootstrap': 2000, 'seed': 20261218}
+    # 只讀報告：用凍結判決嗰批日子重計 ROI（evaluation 本身一字不改；total 之後會繼續變）。
+    frozen_report = None
+    if isinstance(evaluation, dict) and isinstance(evaluation.get('days'), list):
+        picked = [v for day in evaluation['days'] for v in groups.get(day, [])]
+        frozen_report = {'bets': len(picked), 'roi': sum(picked) / len(picked) if picked else None}
     status = {'races_collected': count, 'target_races': 300, 'min_days': MIN_DAYS, 'evaluation': evaluation,
+              'frozen_report': frozen_report,
               'eligible_days': len(groups), 'report': report, 'errors': errors,
               'ready': evaluation is not None and not errors}
     atomic_json(status_path, status)

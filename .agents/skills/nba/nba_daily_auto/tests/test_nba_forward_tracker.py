@@ -45,7 +45,9 @@ def test_registered_child_captures_judge_result_and_exception(monkeypatch, capsy
         return {'state': 'evaluated', 'evaluations': {'a': {'verdict': 'PASS'}}}
     monkeypatch.setitem(sys.modules, 'nba_registered_forward', SimpleNamespace(registered=lambda: (arms, [], None), main=main))
     monkeypatch.setitem(sys.modules, 'hypothesis_judge', SimpleNamespace(control_root=lambda: Path('/nonexistent-fixture')))
-    monkeypatch.setattr(sys, 'argv', ['child', '/tmp'])
+    shared = str(Path(tracker.__file__).resolve().parents[2] / 'shared_wong_choi')  # 同正式子程序一樣嘅路徑
+    monkeypatch.setattr(sys, 'argv', ['child', shared])
+    monkeypatch.setattr(sys, 'path', list(sys.path))
     exec(tracker._REGISTERED_CHILD, {})
     result = json.loads(capsys.readouterr().out)
     assert result['judgments']['a']['evaluations']['a']['verdict'] == 'PASS'
@@ -182,7 +184,7 @@ def test_ready_evaluates_once_and_notifies(tmp_path):
     assert fake.evaluated == ["M"]
     # M 未登記規格：只報夠數通知，唔顯示判決。
     assert [k for k, _ in sent] == ["forward-ready:minutes_risk:unverified"]
-    assert "上唔上線係你決定" in sent[0][1] and "判決：" not in sent[0][1]
+    assert "請人手核對凍結檔" in sent[0][1] and "判決：" not in sent[0][1]
     assert "未登記" in report["minutes_risk"]["spec_note"]
 
 
@@ -216,7 +218,8 @@ def test_evaluation_error_does_not_block_later_test_or_board(tmp_path, monkeypat
                            loader=lambda _: Script(), notify=lambda key, msg: sent.append(key))
     assert 'bad locked JSON' in report[tests[0].key]['error']
     assert report[tests[1].key]['verdict'] == 'UNDECIDED'
-    assert sent == [f'forward-ready:{tests[1].key}']
+    assert sent == [f'forward-ready:{tests[0].key}:unverified']
+    assert published[1]['notification_suppressed']
     assert len(published) == 2 and published[0]['status'] == 'error'
 
 
@@ -603,9 +606,14 @@ def test_whole_scan_failure_keeps_frozen_verdict(tmp_path):
 
 
 def test_null_verdict_file_reports_error(tmp_path):
-    import subprocess, sys, json
-    code = tracker._REGISTERED_CHILD
-    assert 'frozen verdict is not a verdict object' in code
+    from shared_wong_choi.forward_notice import registered_judgment
+    folder = tmp_path / 'learning/forward/nba'
+    folder.mkdir(parents=True)
+    manifest = {'family_id': 'family', 'family_digest': 'a' * 64}
+    assert registered_judgment(tmp_path, 'nba', 'arm', manifest) is None
+    (folder / 'family.verdict.json').write_text('null')
+    assert registered_judgment(tmp_path, 'nba', 'arm', manifest)['state'] == 'error'
+
 
 
 def test_bad_progress_keeps_valid_verdict_and_bad_verdict_is_error():
@@ -940,3 +948,45 @@ def test_frozen_file_names_match_the_scripts():
     for test in tracker.FORWARD_TESTS:
         source = (REPO / test.script).read_text(encoding='utf-8')
         assert test.experiment.split()[0] in source and '-result.json' in source, test.key
+
+
+def test_frozen_fail_is_quiet_and_pass_names_verdict():
+    calls = []
+    t = tracker.FORWARD_TESTS[0]
+    for passed in (False, True):
+        tracker._notify_frozen(lambda key, msg: calls.append(msg), t, {'pass': passed})
+    assert len(calls) == 1 and 'PASS' in calls[0] and len(calls[0].splitlines()) <= 5
+
+
+def test_registered_frozen_notice_survives_paused_blind_status_and_corrupt_evidence():
+    arm = {'sha': 'a' * 64}
+    sent = []
+    notify = lambda k, m: sent.append((k, m))
+    state = {'state': 'paused', 'counts': {'legs': 3205, 'games': 100, 'days': 30}}
+    for verdict in ('NO_PASS', 'PASS'):
+        state['judgment'] = {'state': 'evaluated', 'evaluations': {'arm': {
+            'verdict': verdict, 'statistics': {'delta_logloss': -.01, 'ci_95': [-.02, -.001]}}}}
+        tracker._registered_notice(notify, 'arm', arm, state)
+    state['judgment'] = {'state': 'error', 'detail': 'broken result'}
+    tracker._registered_notice(notify, 'arm', arm, state)
+    assert len(sent) == 2 and 'PASS' in sent[0][1] and 'broken result' in sent[1][1]
+    assert all(len(m.splitlines()) <= 5 for _, m in sent)
+
+
+def test_legacy_rollback_annotation_cannot_suppress_frozen_stop():
+    result = {'test': 'BUF500', 'stop': True, 'rollback_decision': {'state': '維持現狀'}}
+    assert 'STOP' in tracker._verdict(result)
+    assert not tracker._quiet_result(result)
+
+
+def test_missing_previous_frozen_family_sends_evidence_alert(tmp_path, monkeypatch):
+    meta = {'sha': 'a' * 64, 'N': 3205, 'min_days': 30}
+    progress = {'state': 'ready', 'counts': {'legs': 3205, 'games': 99, 'days': 30}}
+    judgment = {'state': 'evaluated', 'evaluations': {'arm': {'verdict': 'NO_PASS'}}}
+    tracker._write_cache(tmp_path, {'at': 'T0', 'ok': True, 'entries': [['arm', meta, {**progress, 'judgment': judgment}]]})
+    monkeypatch.setattr(tracker, '_registered_progress', lambda _: [('arm', meta, dict(progress))])
+    sent = []
+    tracker._scan_and_cache(tmp_path, lambda key, msg: sent.append((key, msg)), 'T1')
+    assert len(sent) == 1 and sent[0][0].endswith(':unverified')
+    row = tracker._read_cache(tmp_path)['entries'][0][2]
+    assert row['judgment'] == judgment and row.get('judgment_error')

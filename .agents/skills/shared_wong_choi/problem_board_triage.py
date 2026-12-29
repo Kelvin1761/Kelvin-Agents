@@ -269,39 +269,18 @@ def _load_state(base):
     state.setdefault('sent_domains', {})
     return path, state
 
-def _send(text):
-    """發 primary Telegram；回傳 True = 真發出（disabled／dry_run 唔算）。"""
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'shared_racing/scripts'))
-    import racing_telegram
-    response = racing_telegram.send_message(text, audience='primary')
-    if not response.get('ok'):
-        raise RuntimeError(f'Telegram 發送失敗：{response.get("status")}')
-    return response.get('status') not in ('disabled', 'dry_run')
+def _record_domains(base, results):
+    # 舊讀者／回看照認得已處理嘅賽日同 domain；晚到嘅調查檔照入每日板。
+    path, state = _load_state(base)
+    for result in results:
+        day = result['date']
+        domains = set(DOMAINS) - set(result['missing_domains'])
+        state['sent_domains'][day] = sorted(domains.union(state['sent_domains'].get(day, ())))
+    atomic_json(path, state)
 
-def _available(result):
-    return [d for d in DOMAINS if d not in result['missing_domains']]
-
-def _sent_before(state, day):
-    """呢日（賽日）已發過邊啲 domain。舊 sent_dates 係「執行日」語義（嗰陣讀錯咗今日嘅調查檔，
-    發出去嘅唔係嗰個賽日嘅結果），所以回看模式唔當佢已發。"""
-    return set(state['sent_domains'].get(day, ()))
-
-def _run_day(day, base, telegram, force_telegram):
-    """單日（--date）：行為同舊版一樣，一日最多發一次。"""
-    result = _run_locked(day, base)
-    if telegram:
-        path, state = _load_state(base)
-        if force_telegram or day not in state['sent_dates'] and day not in state['sent_domains']:
-            before = _sent_before(state, day)
-            new = [d for d in _available(result) if d not in before]
-            if not _send(render(result, 5, new_domains=new)):
-                return result  # 冇真發出：唔記已發，下次照推
-            state['sent_domains'][day] = sorted(set(_available(result)) | _sent_before(state, day))
-            atomic_json(path, state)
-    return result
 
 def _run_lookback(today, base, telegram):
-    """冇 --date：處理今日前 LOOKBACK_DAYS 日＋今日（舊到新）；多日合併成一條 Telegram。"""
+    """冇 --date：處理今日前 LOOKBACK_DAYS 日＋今日（舊到新）；逐日保存問題板。"""
     today_date = date.fromisoformat(today)
     days = [(today_date - timedelta(days=n)).isoformat() for n in range(LOOKBACK_DAYS, -1, -1)]
     results = LookbackResults()
@@ -312,13 +291,7 @@ def _run_lookback(today, base, telegram):
         except Exception as exc:  # 一日壞檔唔好拖死其他日
             results.errors[day] = f'{type(exc).__name__}: {exc}'
     if telegram:
-        path, state = _load_state(base)
-        due = [(r, [d for d in _available(r) if d not in _sent_before(state, r['date'])]) for r in results]
-        due = [(r, new) for r, new in due if new]
-        if due and _send('\n\n'.join(render(r, 5, new_domains=new) for r, new in due)):
-            for r, _new in due:
-                state['sent_domains'][r['date']] = sorted(set(_available(r)) | _sent_before(state, r['date']))
-            atomic_json(path, state)
+        _record_domains(base, results)
     return results
 
 def run(day, base, telegram=False, force_telegram=False):
@@ -332,7 +305,9 @@ def run(day, base, telegram=False, force_telegram=False):
             if day is None:
                 out = _run_lookback(today, base, telegram)
             else:
-                out = _run_day(day, base, telegram, force_telegram)
+                out = _run_locked(day, base)
+                if telegram:
+                    _record_domains(base, [out])
         except Exception:
             if day is None or day == today:
                 _write_heartbeat(base, today, started, 'failed')
@@ -398,7 +373,7 @@ def _run_locked(day, base):
         age = max(0, (day_date - date.fromisoformat(first_seen)).days)
         matched.append(dict(id=bug['id'], title=bug['title'], status=status,
                             count=hit_count, open_days=age,
-                            fixed_reappeared=reappeared, domain=bug['domain']))
+                            fixed_reappeared=reappeared, domain=bug['domain'], fixed_on=bug.get('fixed_on')))
     candidates = sorted((dict(domain=d, normalized=n, example=v[0], count=len(v))
                          for (d, n), v in groups.items()), key=lambda x: (-x['count'], x['domain'], x['normalized']))  # 唔喺度截：截斷只喺 render，先保到新到 domain
     unmatched = sum(len(v) for v in groups.values())
@@ -407,7 +382,19 @@ def _run_locked(day, base):
                   fixed_suppressed_count=fixed_suppressed_count,
                   missing_domains=missing, matched=matched, candidates=candidates)
     atomic_json(base / 'bugs/registry.json', data)
-    atomic_json(base / 'bugs/daily' / (day + '.json'), result)
+    daily = base / 'bugs/daily' / (day + '.json')
+    # 未交收前保留暫缺 domain 嘅候選；有新觀察嘅 domain 用今次結果取代。
+    marker = base / 'bugs/intake' / daily.name
+    handoff = {'matched': [b for b in matched if b['fixed_reappeared']], 'candidates': list(candidates)}
+    if marker.exists():
+        previous = json.loads(marker.read_text())
+        if not isinstance(previous, dict):  # 第一版 marker 只記 mtime
+            previous = json.loads(daily.read_text())
+        for field in handoff:
+            handoff[field].extend(r for r in previous.get(field, []) if r['domain'] in missing)
+    atomic_json(daily, result)
+    if any(handoff.values()) or marker.exists():
+        atomic_json(marker, handoff)
     (base / 'bugs/daily' / (day + '.md')).write_text(render(result) + '\n', encoding='utf-8')
     return result
 
@@ -417,7 +404,7 @@ def main():
     p = sub.add_parser('run')
     p.add_argument('--date', default=None, help='只處理呢日；冇俾 = 回看今日前 3 日＋今日')
     p.add_argument('--telegram', action='store_true')
-    p.add_argument('--force-telegram', action='store_true', help='同一日期再次發送（需要 --telegram）')
+    p.add_argument('--force-telegram', action='store_true', help='兼容舊補跑指令；只更新處理紀錄')
     sub.add_parser('list')
     p = sub.add_parser('mark')
     p.add_argument('--id', required=True)

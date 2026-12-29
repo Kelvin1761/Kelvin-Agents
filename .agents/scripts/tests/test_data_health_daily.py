@@ -451,69 +451,50 @@ def _tg(monkeypatch, result):
     return sent
 
 
-OK_SENT = {"ok": True, "status": "sent", "sent_parts": 1}
+OK_SENT = {"ok": True, "status": "sent", "sent_parts": 1, "total_parts": 1, "sent_targets": 1}
 
 
-def test_telegram_only_new_and_healed_and_field_alerts_not_pushed(tmp_path, monkeypatch):
+def _open(root):
+    return json.loads((root / "data_health/alert_state.json").read_text())["open"]
+
+
+def test_system_alarm_opens_and_heals_silently(tmp_path, monkeypatch):
     monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
     sent = _tg(monkeypatch, OK_SENT)
-    D.write_and_notify(_rep([("A", "dead")]), telegram=True)
-    assert len(sent) == 1 and sent[0][1] == "primary"
-    D.write_and_notify(_rep([("A", "dead")]), telegram=True)          # 同一件事：唔再報
-    assert len(sent) == 1
-    D.write_and_notify(_rep([("A", "ok")]), telegram=True)            # 真係新鮮咗 → 恢復
-    assert len(sent) == 2 and "已恢復" in sent[1][0]
-    D.write_and_notify(_rep([("A", "ok")]), telegram=True)            # 淨係欄位警報 → 唔推
-    assert len(sent) == 2
-    assert json.loads((tmp_path / "data_health" / "latest.json").read_text())["date"] == "2026-11-30"
+    for status in ("dead", "dead", "dormant", "error", "ok", "ok"):
+        D.write_and_notify(_rep([("A", status)]), telegram=True)
+        assert ("src:tennis:A" in _open(tmp_path)) == (status != "ok")
+        assert "field:tennis:f" in _open(tmp_path)
+    assert not sent
+    assert json.loads((tmp_path / "data_health/latest.json").read_text())["date"] == "2026-11-30"
 
 
-@pytest.mark.parametrize("res", [{"ok": True, "status": "disabled", "sent_parts": 0},
+@pytest.mark.parametrize("res", [dict(OK_SENT, total_parts=2), {"ok": True, "status": "disabled", "sent_parts": 0},
                                  {"ok": True, "status": "dry_run", "sent_parts": 2},
                                  {"ok": False, "status": "request_failed", "sent_parts": 0}])
-def test_undelivered_send_does_not_mark_state(tmp_path, monkeypatch, res):
+def test_delivery_failure_keeps_open_and_retries(tmp_path, monkeypatch, res):
     monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
     sent = _tg(monkeypatch, res)
-    D.write_and_notify(_rep([("A", "dead")]), telegram=True)
-    D.write_and_notify(_rep([("A", "dead")]), telegram=True)
-    assert len(sent) == 2                                              # 冇送到 → 下次照試
-    assert not (tmp_path / "data_health" / "alert_state.json").exists()
+    report = _rep([("A", "error")])
+    report["sources"][0]["error"] = "invalid_grant"
+    D.write_and_notify(report, telegram=False)
+    D.write_and_notify(report, telegram=True)
+    assert "src:tennis:A" in _open(tmp_path) and len(sent) == 1
+    delivered = _tg(monkeypatch, OK_SENT)
+    for _ in range(2):
+        D.write_and_notify(report, telegram=True)
+    assert len(delivered) == 1 and delivered[0] == sent[0]
 
 
-def test_dead_to_dormant_is_not_recovery(tmp_path, monkeypatch):
+@pytest.mark.parametrize("level", ["ok", "removed"])
+def test_stale_job_clears_on_positive_observation_and_can_reopen(tmp_path, monkeypatch, level):
     monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
     sent = _tg(monkeypatch, OK_SENT)
-    D.write_and_notify(_rep([("A", "dead")]), telegram=True)
-    D.write_and_notify(_rep([("A", "dormant")]), telegram=True)
-    D.write_and_notify(_rep([("A", "error")]), telegram=True)
-    assert len(sent) == 1
-    D.write_and_notify(_rep([("A", "ok")]), telegram=True)
-    assert len(sent) == 2 and "已恢復" in sent[1][0]
-
-
-def test_stale_job_alert_clears_when_job_observed_healthy_and_realerts(tmp_path, monkeypatch):
-    # Sol 6：已告警嘅 job 一定要有「觀察到健康」先清得走；恢復後再過期要再報
-    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
-    sent = _tg(monkeypatch, OK_SENT)
-    D.write_and_notify(_rep([], jobs=["j1"], levels={"j1": "bad"}), telegram=True)
-    assert len(sent) == 1
-    D.write_and_notify(_rep([], jobs=["j1"], levels={"j1": "bad"}), telegram=True)
-    assert len(sent) == 1
-    D.write_and_notify(_rep([], levels={"j1": "ok"}), telegram=True)                  # 恢復
-    assert len(sent) == 2 and "已恢復" in sent[1][0] and "j1" in sent[1][0]
-    D.write_and_notify(_rep([], jobs=["j1"], levels={"j1": "bad"}), telegram=True)    # 再過期 → 再報
-    assert len(sent) == 3
-
-
-def test_paused_job_clears_open_alert_silently(tmp_path, monkeypatch):
-    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
-    sent = _tg(monkeypatch, OK_SENT)
-    D.write_and_notify(_rep([], jobs=["j1"], levels={"j1": "bad"}), telegram=True)
-    D.write_and_notify(_rep([], levels={"j1": "removed"}), telegram=True)
-    assert len(sent) == 1
-    assert json.loads((tmp_path / "data_health" / "alert_state.json").read_text())["open"] == {}
-    D.write_and_notify(_rep([], jobs=["j1"], levels={"j1": "bad"}), telegram=True)
-    assert len(sent) == 2
+    for jobs, state, expected in [(["j1"], "bad", True), ([], "unknown", True),
+                                  ([], level, False), (["j1"], "bad", True)]:
+        D.write_and_notify(_rep([], jobs=jobs, levels={"j1": state}), telegram=True)
+        assert ("job:j1" in _open(tmp_path)) == expected
+    assert not sent
 
 
 def test_schedule_freshness_records_levels(tmp_path, monkeypatch):
@@ -1050,18 +1031,17 @@ def test_runtime_alert_deduplicates_changes_and_recovery(tmp_path, monkeypatch):
     report["runtime_checks"] = [entry]
     D.write_and_notify(report, telegram=True)
     D.write_and_notify(report, telegram=True)
-    assert len(sent) == 1 and "欠價" in sent[0][0]
+    state = tmp_path / 'data_health/alert_state.json'
+    fingerprint = json.loads(state.read_text())['runtime']
     entry["runtime"].update(samples=2, matched=1)
     D.write_and_notify(report, telegram=True)
-    assert len(sent) == 1
-    entry["runtime"]["races"] = [2]
-    entry["runtime"]["ordinary_missing"] = ["R2/10"]
+    assert json.loads(state.read_text())['runtime'] == fingerprint
+    entry["runtime"].update(races=[2], ordinary_missing=["R2/10"])
     D.write_and_notify(report, telegram=True)
-    assert len(sent) == 2
+    assert json.loads(state.read_text())['runtime'] != fingerprint
     entry["status"] = "ok"
     D.write_and_notify(report, telegram=True)
-    D.write_and_notify(report, telegram=True)
-    assert len(sent) == 3 and "已恢復" in sent[-1][0]
+    assert not sent and "runtime:hkjc:live" not in _open(tmp_path)
 
 
 @pytest.mark.parametrize("value", [NOW + 1, NOW + 86400, float('nan'), float('inf'), 'tomorrow', True, 10**500])
@@ -1240,3 +1220,193 @@ def test_required_schedule_missing_paused_and_missing_again_alerts(tmp_path, mon
     assert len(sent) == 1
     D.write_and_notify(report(False), telegram=True)
     assert len(sent) == 2
+
+
+def test_only_actionable_lines_and_all_alarms_reach_intake(tmp_path, monkeypatch):
+    from shared_wong_choi import board_intake
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(tmp_path))
+    calls = _tg(monkeypatch, OK_SENT)
+    report = _rep([('silent', 'warn'), ('account', 'error')], jobs=['late'])
+    report['sources'][1]['error'] = 'invalid_grant'
+    labels = ['job' + str(i) + 'x' * 100 for i in range(10)]
+    report['required_schedules'] = {'labels': labels, 'missing': labels}
+    report['experiment_branches'] = {'missing': {str(i) + '.md': ['topic'] for i in range(9)}}
+    D.write_and_notify(report, True)
+    assert len(calls) == 1
+    assert all(len(line) <= 90 for line in calls[0][0].splitlines())
+    assert len(calls[0][0].splitlines()) <= 8 and 'silent' not in calls[0][0]
+    now = datetime.fromisoformat(report['date'] + 'T12:00:00+11:00')
+    items = board_intake.collect(tmp_path, now)['items']
+    assert any('silent' in item['title'] for item in items)
+    assert any('實驗' in item['title'] for item in items)
+    assert '8.md' not in D.render(report)
+    D.write_and_notify(report, True)
+    D.write_and_notify(report, True)
+    assert len(calls) == 2 and any('account' in text for text, _ in calls)
+
+
+def test_escalate_only_unresolved_after_three_days_and_retry(tmp_path, monkeypatch):
+    from shared_wong_choi import board_intake
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(tmp_path))
+    rep = _rep([('A', 'dead'), ('B', 'dead')])
+    rep['field_alerts'] = {}
+    calls = _tg(monkeypatch, OK_SENT)
+    for day in ('2026-12-01', '2026-12-04'):
+        D.write_and_notify(dict(rep, date=day), True)
+    assert not calls
+    # 已有 worker 結果嘅 B 同尚在排隊嘅 A，喺真實讀取入口區分。
+    ident = '2026-12-02-abcd'
+    path = tmp_path / 'self_repair/no_fix' / (ident + '.json')
+    path.parent.mkdir(parents=True)
+    bundle = path.parent.parent / 'B.json'
+    bundle.write_text(json.dumps({'board_item': {'board': 'data_health', 'key': board_intake.health_key('src:tennis:B')}}))
+    path.write_text(json.dumps({'incident_id': ident, 'label': 'notice.board.data_health.B', 'status': 'no_fix',
+                                'bundle': str(bundle)}))
+    failed = _tg(monkeypatch, {'ok': False})
+    D.write_and_notify(dict(rep, date='2026-12-05'), True)
+    assert len(failed) == 1 and 'src:tennis:A' in failed[0][0] and 'src:tennis:B' not in failed[0][0]
+    sent = _tg(monkeypatch, OK_SENT)
+    for day in ('2026-12-05', '2026-12-06', '2026-12-04'):
+        D.write_and_notify(dict(rep, date=day), True)
+    assert sent == failed
+    assert json.loads((tmp_path / 'data_health/latest.json').read_text())['date'] == '2026-12-06'
+
+
+def test_watch_alarms_never_escalate_and_stay_out_of_repair_queue(tmp_path, monkeypatch):
+    # 覆核甲2：warn 來源、欄位警報同排程 warn 唔入維修隊，亦唔會因「維修冇結果」三日後升級；
+    # dead 來源開咗 ≥2 日先入維修隊，逾三日冇結果先合併一行升級一次。
+    from shared_wong_choi import board_intake
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(tmp_path))
+    calls = _tg(monkeypatch, OK_SENT)
+    rep = _rep([('W', 'warn'), ('D1', 'dead'), ('D2', 'dead'), ('D3', 'dead')], jobs=['late'])
+    for day in ('2026-12-01', '2026-12-02', '2026-12-05', '2026-12-06', '2026-12-09'):
+        D.write_and_notify(dict(rep, date=day), True)
+    assert len(calls) == 1
+    text = calls[0][0]
+    assert len(text.splitlines()) == 2 and '3 件' in text and 'src:tennis:W' not in text and 'job:late' not in text
+    found = board_intake.collect(tmp_path, datetime.fromisoformat('2026-12-09T12:00:00+11:00'))
+    routes = {i['title']: i['route'] for i in found['items']}
+    assert routes['W'] == 'watch' and routes['D1'] == routes['D2'] == 'repair'
+    assert {i['alarm']: i['route'] for i in found['items'] if i.get('alarm')} == {
+        'job:late': 'watch', 'field:tennis:f': 'watch'}
+    # 反例：dead 只開咗一日 → 觀察，唔開維修單
+    early = board_intake.collect(tmp_path, datetime.fromisoformat('2026-12-02T12:00:00+11:00'))
+    assert {i['title']: i['route'] for i in early['items']}['D1'] == 'watch'
+
+
+def test_corrupt_alert_state_does_not_kill_report(tmp_path, monkeypatch):
+    # 覆核甲6：同舊版一樣當冇 state，報告照寫。
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(tmp_path))
+    (tmp_path / 'data_health').mkdir()
+    (tmp_path / 'data_health/alert_state.json').write_text('{broken')
+    _tg(monkeypatch, OK_SENT)
+    D.write_and_notify(_rep([('A', 'dead')]), True)
+    assert 'src:tennis:A' in _open(tmp_path)
+    assert (tmp_path / 'data_health/latest.json').exists()
+
+
+def test_dormant_domain_empty_field_ledger_does_not_open(tmp_path, monkeypatch):
+    # 覆核甲5：休季欄位帳冇記錄唔開警報；舊欄位 key 收起，唔長留 open。非休季照開。
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(tmp_path))
+    _tg(monkeypatch, OK_SENT)
+    D.write_and_notify(_rep([]), True)
+    assert 'field:tennis:f' in _open(tmp_path)
+    rep = _rep([])
+    rep['field_alerts'] = {'tennis': [{'field': '（全部欄位）', 'kind': 'empty', 'detail': '欄位健康帳冇任何記錄'}]}
+    D.write_and_notify(dict(rep, summary=dict(rep['summary'], dormant_domains=['tennis'])), True)
+    assert not any(k.startswith('field:tennis') for k in _open(tmp_path))
+    D.write_and_notify(rep, True)
+    assert 'field:tennis:（全部欄位）' in _open(tmp_path)
+
+
+def test_legacy_open_has_a_delivery_receipt(tmp_path, monkeypatch):
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(tmp_path))
+    folder = tmp_path / 'data_health'
+    folder.mkdir()
+    (folder / 'alert_state.json').write_text(json.dumps({'open': {'sched:job': '2026-11-29'}}))
+    rep = _rep([])
+    rep['required_schedules'] = {'labels': ['job'], 'invalid': ['job']}
+    calls = _tg(monkeypatch, OK_SENT)
+    D.write_and_notify(rep, True)
+    assert not calls
+
+
+def test_failed_build_enters_intake_without_replacing_last_good_report(tmp_path, monkeypatch):
+    from shared_wong_choi import board_intake
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(tmp_path))
+    report = _rep([])
+    D.write_and_notify(report, False)
+    latest = tmp_path / 'data_health/latest.json'
+    previous = latest.read_bytes()
+    monkeypatch.setattr(D, 'build', lambda day: (_ for _ in ()).throw(RuntimeError('bad check')))
+    calls = _tg(monkeypatch, OK_SENT)
+    for _ in range(2):
+        assert D.main(['--write', '--telegram', '--date', report['date']]) == 2
+    assert len(calls) == 1 and latest.read_bytes() == previous
+    now = datetime.fromisoformat(report['date'] + 'T12:00:00+11:00')
+    assert any(i.get('alarm') == 'check:daily_run' for i in board_intake.collect(tmp_path, now)['items'])
+    D.write_and_notify(report, True)
+    assert 'check:daily_run' not in _open(tmp_path) and len(calls) == 1
+
+
+def test_older_success_cannot_resolve_newer_failed_check(tmp_path, monkeypatch):
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(tmp_path))
+    calls = _tg(monkeypatch, OK_SENT)
+    rep = _rep([])
+    D.write_and_notify(rep, False)
+    failed = dict(rep, date='2026-12-02', summary={'check_errors': ['daily_run: cannot read']})
+    D.write_and_notify(failed, True, check_failed=True)
+    D.write_and_notify(dict(rep, date='2026-12-01'), True)
+    assert 'check:daily_run' in _open(tmp_path)
+    D.write_and_notify(failed, True, check_failed=True)
+    assert len(calls) == 1
+    D.write_and_notify(dict(rep, date='2026-12-02'), True)
+    assert 'check:daily_run' not in _open(tmp_path)
+
+
+def test_crashed_job_classifier_requests_help_ordinary_warning_stays_open(tmp_path, monkeypatch):
+    import job_freshness as jobs
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(tmp_path))
+    calls = _tg(monkeypatch, OK_SENT)
+    monkeypatch.setattr(jobs, 'REGISTRY', {'broken': (), 'late': ()})
+    monkeypatch.setattr(jobs, 'STEP_LABELS', {'broken', 'late'})
+
+    def classify(label, _exit):
+        if label == 'broken':
+            raise ValueError('bad input')
+        return 'warn', 'job late'
+
+    monkeypatch.setattr(jobs, 'classify', classify)
+    rep = _rep([])
+    rep['stale_jobs'] = D.schedule_freshness(rep['job_levels'])
+    D.write_and_notify(rep, True)
+    assert len(calls) == 1 and 'broken' in calls[0][0] and 'late' not in calls[0][0]
+    assert 'job:late' in _open(tmp_path)
+
+
+def test_transport_exception_still_prints_report_and_retries(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
+    report = _rep([("A", "error")])
+    report["sources"][0]["error"] = "HTTP Error 401: Unauthorized"
+    monkeypatch.setattr(D, "build", lambda day: report)
+    def offline(*a, **kw):
+        raise OSError("offline")
+    monkeypatch.setitem(sys.modules, "racing_telegram", types.SimpleNamespace(send_message=offline))
+    assert D.main(["--write", "--telegram"]) == 2
+    assert "[tennis] A" in capsys.readouterr().out
+    assert "src:tennis:A" in _open(tmp_path)
+    calls = _tg(monkeypatch, OK_SENT)
+    D.main(["--write", "--telegram"])
+    assert len(calls) == 1
+
+
+def test_job_checker_import_recovery_clears_open_alarm(tmp_path, monkeypatch):
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
+    rep = _rep([])
+    with monkeypatch.context() as patch:
+        patch.setitem(sys.modules, "job_freshness", None)
+        rep["stale_jobs"] = D.schedule_freshness(rep["job_levels"])
+    D.write_and_notify(rep, False)
+    assert any('job_freshness' in k for k in _open(tmp_path))
+    D.write_and_notify(_rep([], levels={"job1": "ok"}), False)
+    assert not any('job_freshness' in k for k in _open(tmp_path))

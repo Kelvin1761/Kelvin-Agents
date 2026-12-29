@@ -79,23 +79,72 @@ def test_routing():
 def test_main_writes_outputs_without_telegram(tmp_path, monkeypatch):
     (tmp_path / "wt").mkdir()
     wt = _wt(tmp_path / "wt")
-    bundle = tmp_path / "job.json"
+    bundle = tmp_path / "self_repair/day/job.json"
+    bundle.parent.mkdir(parents=True)
     bundle.write_text("{}", encoding="utf-8")
     monkeypatch.setattr(T, "ask_ai", lambda *a, **k: ({"cause": "鎖撞", "evidence": ["a/x.py:2"], "confidence": "high",
                                                       "fix_size": "small", "fix_draft": "加等鎖", "escalate": False}, "", "Hydrogen"))
     assert T.main(["--bundle", str(bundle), "--label", "x.job", "--worktree", str(wt), "--no-telegram"]) == 0
-    tri = json.loads((tmp_path / "job.triage.json").read_text())
+    tri = json.loads(bundle.with_suffix(".triage.json").read_text())
     assert tri["decision"] == "opus_review" and tri["checked_by"] == "Hydrogen"
-    md = (tmp_path / "job.diagnosis.md").read_text()
+    md = bundle.with_suffix(".diagnosis.md").read_text()
     assert "鎖撞" in md and "未套用" in md
+    inbox = tmp_path / "self_repair/opus_inbox.jsonl"
+    row = json.loads(inbox.read_text())
+    assert row["status"] == "open" and row["cause"] == "鎖撞"
 
 
-def test_failure_message_escalates(tmp_path):
-    msg = T.message("x.job", None, "429", "", [], [], "opus_handle", tmp_path / "d.md")
-    assert "要 Opus 處理" in msg
-    msg = T.message("x.job", {"cause": "c", "confidence": "high", "fix_size": "small"}, "", "Hydrogen", ["e"], [],
-                    "opus_review", tmp_path / "d.md")
-    assert "Opus 收貨" in msg and "Sol" in msg
+def test_opus_inbox_boundary_retry_and_closed_items(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    monkeypatch.syspath_prepend(str(HERE.parents[2] / 'skills'))
+    from shared_wong_choi import opus_inbox
+
+    start = datetime(2026, 12, 28, tzinfo=timezone.utc)
+    path = tmp_path / 'self_repair/opus_inbox.jsonl'
+    for ident in ('job-a', 'job-a', 'job-b'):
+        opus_inbox.put(tmp_path, ident, ident, '故障', '/fixture/diagnosis.md', start)
+    calls = []
+    def send(line):
+        calls.append(line)
+        return len(calls) > 1
+    opus_inbox.follow_up(tmp_path, start + timedelta(hours=24, seconds=-1), send, resolved={'job-b'})
+    assert not calls
+    for hour in (24, 24, 25, 72):
+        opus_inbox.follow_up(tmp_path, start + timedelta(hours=hour), send)
+    assert len(calls) == 2 and calls[0] == calls[1] and 'job-a' in calls[0] and '\n' not in calls[0]
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    assert [(r['id'], r['status']) for r in rows] == [('job-a', 'open'), ('job-b', 'resolved')]
+    assert rows[0]['reminded_at'] and 'reminded_at' not in rows[1]
+
+
+def test_processed_opus_item_after_long_pause_is_not_reminded(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    monkeypatch.syspath_prepend(str(HERE.parents[2] / 'skills'))
+    from shared_wong_choi import opus_inbox
+    at = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    opus_inbox.put(tmp_path, 'work', 'job-a', '故障', '/fixture/diagnosis.md', at)
+    done = tmp_path / 'self_repair/no_fix/2026-12-01-job-a.json'
+    done.parent.mkdir()
+    done.write_text(json.dumps({'incident_id': done.stem, 'status': 'no_fix', 'opus_id': 'work'}))
+    calls = []
+    opus_inbox.follow_up(tmp_path, at + timedelta(days=12), lambda line: calls.append(line) or True)
+    assert not calls
+    assert json.loads((tmp_path / 'self_repair/opus_inbox.jsonl').read_text())['status'] == 'resolved'
+
+
+def test_corrupt_inbox_line_does_not_break_follow_up(tmp_path, monkeypatch):
+    # 覆核乙：壞行唔 raise、唔改寫檔案；下次 put 會將壞行抄去 .corrupt。
+    from datetime import datetime, timedelta, timezone
+    monkeypatch.syspath_prepend(str(HERE.parents[2] / 'skills'))
+    from shared_wong_choi import opus_inbox
+    at = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    opus_inbox.put(tmp_path, 'job-a', 'job-a', '故障', '/fixture/diagnosis.md', at)
+    path = tmp_path / 'self_repair/opus_inbox.jsonl'
+    path.write_text(path.read_text() + '{bad\n')
+    before = path.read_bytes()
+    calls = []
+    opus_inbox.follow_up(tmp_path, at + timedelta(days=2), lambda line: calls.append(line) or True)
+    assert not calls and path.read_bytes() == before
 
 
 def test_luna_fallback_uses_codex_provider(monkeypatch, tmp_path):

@@ -21,7 +21,7 @@
 
     python3 data_health_daily.py                 # 印表
     python3 data_health_daily.py --json
-    python3 data_health_daily.py --write --telegram   # 排程用：寫 <WongChoiControl>/data_health/<日>.json，新 ❌ 推 primary
+    python3 data_health_daily.py --write --telegram   # 寫全份日報；新嘅人手事項或逾三日未有結果先推 primary
 """
 from __future__ import annotations
 
@@ -43,9 +43,11 @@ from zoneinfo import ZoneInfo
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
-for _p in (str(HERE), str(REPO), str(REPO / ".agents/skills/shared_wong_choi"), str(REPO / ".agents/skills/shared_racing/scripts")):
+for _p in (str(HERE), str(REPO), str(REPO / ".agents/skills"), str(REPO / ".agents/skills/shared_wong_choi"), str(REPO / ".agents/skills/shared_racing/scripts")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
+
+from racing_telegram import confirmed_sent
 
 VERSION = 2
 HOME = Path.home()
@@ -912,6 +914,9 @@ def launchd_last_exit(label: str) -> int | None:
     return int(m.group(1)) if m else None
 
 
+JOB_CHECK_UNAVAILABLE = "（job_freshness 讀唔到）"
+
+
 def schedule_freshness(levels: dict | None = None) -> list[dict]:
     """沿用 job_freshness.classify（同 健康.sh 同一個判斷），而且帶埋 launchd 真實退出碼：
     只有舊輸出而今次崩潰，唔會報健康直到輸出過期。回「bad」清單；`levels` 傳入嘅話逐個 job 記低觀察結果
@@ -919,7 +924,7 @@ def schedule_freshness(levels: dict | None = None) -> list[dict]:
     try:
         import job_freshness as J
     except Exception as exc:  # noqa: BLE001
-        return [{"label": "（job_freshness 讀唔到）", "level": "bad", "message": str(exc)}]
+        return [{"label": JOB_CHECK_UNAVAILABLE, "check_failed": True, "level": "bad", "message": str(exc)}]
     out = []
     plist_dir = HOME / "Library" / "LaunchAgents"
     for label in J.REGISTRY:
@@ -927,14 +932,16 @@ def schedule_freshness(levels: dict | None = None) -> list[dict]:
             if levels is not None:
                 levels[label] = "removed"              # 刻意暫停／未安裝（例如 research-review 11-25 暫停）
             continue
+        check_failed = False
         try:
             level, msg = J.classify(label, None if label in J.STEP_LABELS else launchd_last_exit(label))
         except Exception as exc:  # noqa: BLE001
+            check_failed = True
             level, msg = "warn", f"{type(exc).__name__}: {exc}"
         if levels is not None:
             levels[label] = level
         if level in ("bad", "warn"):
-            out.append({"label": label, "level": level, "message": msg})
+            out.append({"label": label, "level": level, "message": msg, **({"check_failed": True} if check_failed else {})})
     return out
 
 
@@ -1173,7 +1180,7 @@ def build(day: str | None = None, now: float | None = None) -> dict:
     try:
         src.extend(tennis_output_checks(day, now=now))
     except Exception as exc:  # noqa: BLE001
-        src.append({"domain": "tennis", "source": "網球有效行及結算率檢查", "status": "error",
+        src.append({"domain": "tennis", "source": "網球有效行及結算率檢查", "status": "error", "check_failed": True,
                     "error": f"{type(exc).__name__}: {exc}", "model_input": False,
                     "max_age_h": None, "age_h": None, "fresh": False, "active": None,
                     "active_reason": "", "note": ""})
@@ -1224,8 +1231,10 @@ def render(rep: dict) -> str:
     experiments = rep.get("experiment_branches") or {}
     if experiments.get("error"):
         L.append(f"  ⚠️ 實驗記錄分支檢查失敗：{experiments['error']}")
-    for name, branches in sorted(experiments.get("missing", {}).items()):
-        L.append(f"  ⚠️ docs/experiments/{name} 未見於 origin/main（未 fetch）：{', '.join(sorted(branches))}")
+    missing = experiments.get("missing") or {}
+    if missing:
+        examples = [f"{name}（{branch}）" for name in sorted(missing) for branch in sorted(missing[name])]
+        L.append(f"  ⚠️ 實驗記錄未見於 origin/main：{len(missing)} 份；" + "、".join(examples[:3]))
     L.append(f"死來源 {s['dead_sources']}｜讀唔到／未能確認 {s.get('error_sources', 0)}｜欄位警報 {s['field_alerts']}｜過期排程 {s['stale_jobs']}"
              + f"｜必要排程缺漏 {s.get('missing_schedules', 0)}"
              + (f"｜休季／冇賽事：{'、'.join(s['dormant_domains'])}" if s["dormant_domains"] else ""))
@@ -1264,7 +1273,7 @@ def render(rep: dict) -> str:
 
 
 def _alarm_state(rep: dict) -> dict[str, str]:
-    """key → bad|ok|gone（Telegram 去重用）。欄位警報唔喺度：field_health_sports 自己推，呢度只報告。
+    """來源及排程 key → bad|ok|gone。欄位同其他檢查喺 _followup 補入 open。
     ok = 確實觀察到健康（來源新鮮、排程 job level ok）；dead→dormant／error 唔係恢復，所以唔記。
     gone = job 刻意暫停／未安裝：靜靜清走舊警報，唔當恢復。"""
     m: dict[str, str] = {}
@@ -1282,6 +1291,8 @@ def _alarm_state(rep: dict) -> dict[str, str]:
             m[k] = "bad"
         elif r.get("status") == "ok":
             m[k] = "ok"
+    if rep.get("job_levels"):
+        m[f"job:{JOB_CHECK_UNAVAILABLE}"] = "ok"
     for label, level in (rep.get("job_levels") or {}).items():
         k = f"job:{label}"
         if level == "ok":
@@ -1305,17 +1316,6 @@ def _alarm_state(rep: dict) -> dict[str, str]:
     return m
 
 
-def _delivered(res) -> bool:
-    return (isinstance(res, dict) and bool(res.get("ok")) and res.get("status") == "sent"
-            and int(res.get("sent_parts") or 0) > 0)
-
-
-def _write_state(state_p: Path, state: dict) -> None:
-    tmp = state_p.with_suffix(".tmp")
-    tmp.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, state_p)
-
-
 def _runtime_fingerprint(entry: dict) -> str:
     runtime = entry.get("runtime") or {}
     if runtime.get("code") in ("hk_live", "hk_live_unreadable"):
@@ -1328,48 +1328,152 @@ def _runtime_fingerprint(entry: dict) -> str:
     return json.dumps({"status": entry.get("status"), "runtime": problem}, sort_keys=True, ensure_ascii=False)
 
 
-def write_and_notify(rep: dict, telegram: bool) -> dict:
+def _followup(rep):
+    """每件警報嘅下游說明，同 code 可以確定嘅人手動作。"""
+    from self_repair_triage import known_cause
+
+    details, actions = {}, {}
+    for kind, rows in (("src", rep["sources"]), ("runtime", rep.get("runtime_checks", []))):
+        for row in rows:
+            if row.get("status") not in ("warn", "dead", "failed", "error") or not row.get("source"):
+                continue
+            key = f"{kind}:{row['domain']}:{row['source']}"
+            error = row.get("error") or ""
+            details[key] = error or row["status"]
+            cause = known_cause(None, error)
+            if cause and cause[0] == "kelvin":
+                actions[key] = f"{row['source']}：{cause[1]}"
+            elif re.search(r"\b(?:HTTP(?: status| error)?[ :=]+40[12]|401 Unauthorized|402 Payment Required|(?<!no )login required|not logged in)\b", error, re.I):
+                actions[key] = f"{row['source']}：請核實來源帳戶登入或付款要求"
+            elif row.get("check_failed") or (row.get("runtime") or {}).get("code") == "read_error":
+                actions[key] = f"請核對 {row['source']}，檢查本身讀取失敗"
+    dormant = set((rep.get("summary") or {}).get("dormant_domains") or ())
+    for domain, alerts in rep.get("field_alerts", {}).items():
+        if isinstance(alerts, list):
+            for alert in alerts:
+                if alert.get("kind") == "empty" and domain in dormant:
+                    continue            # 休季欄位帳冇記錄係預期，唔開警報（覆核甲5）；完整報告照列
+                if alert.get("kind") != "error":
+                    details[f"field:{domain}:{alert['field']}"] = f"{alert['field']}：{alert.get('detail') or alert.get('kind')}"
+    for job in rep["stale_jobs"]:
+        key = f"job:{job['label']}"
+        details[key] = job.get("message") or job["label"]
+        if job.get("check_failed"):
+            actions[key] = f"請核對排程檢查 {job['label']}：{details[key]}"
+    required = rep.get("required_schedules") or {}
+    for field, action in (("missing", "plist 唔見咗，請核實是否裝返"), ("invalid", "plist 讀唔到，請核實修復")):
+        for label in required.get(field, []):
+            key = f"sched:{label}"
+            details[key] = actions[key] = f"{action}：{label.removeprefix('com.antigravity.')}"
+    if required.get("error"):
+        key = f"sched:{REQUIRED_SCHEDULE_UNVERIFIED}"
+        details[key] = actions[key] = "必要排程檢查失敗，請核對：" + required["error"]
+    for err in rep.get("summary", {}).get("check_errors", []):
+        if not err.startswith("必要排程未能核對："):
+            key = "check:" + err.partition(":")[0]
+            details[key] = actions[key] = "請核對失敗嘅檢查：" + err
+    experiments = rep.get("experiment_branches") or {}
+    if experiments.get("error"):
+        details["check:experiment_branches"] = actions["check:experiment_branches"] = "實驗分支檢查失敗，請核對檢查器"
+    if experiments.get("missing"):
+        details["experiments:missing"] = f"實驗記錄未入 main：{len(experiments['missing'])} 份，見報告 experiment_branches.missing"
+    return details, actions
+
+
+def render_telegram(lines):
+    from itertools import islice
+    return "\n".join(["📊 資料健康｜要你跟進", *[" ".join(line.split())[:90] for line in islice(lines, 7)]])
+
+
+def write_and_notify(rep: dict, telegram: bool, *, check_failed=False) -> dict:
+    from shared_wong_choi import board_intake
+    from ledger_io import atomic_write_text
+
     out_dir = control_root() / "data_health"
     out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / f"{rep['date']}.json").write_text(json.dumps(rep, ensure_ascii=False, indent=1), encoding="utf-8")
-    (out_dir / "latest.json").write_text(json.dumps(rep, ensure_ascii=False, indent=1), encoding="utf-8")
-    sent = 0
-    if telegram:
+    day = rep["date"]
+    output = out_dir / (f"{day}.failed.json" if check_failed else f"{day}.json")
+    result = {"written": str(output), "telegram_sent": 0}
+    with (out_dir / ".lock").open("a") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        payload = json.dumps(rep, ensure_ascii=False, indent=1)
+        atomic_write_text(output, payload)
         state_p = out_dir / "alert_state.json"
-        with open(out_dir / ".lock", "w") as lk:
-            fcntl.flock(lk, fcntl.LOCK_EX)
-            try:
-                state = json.loads(state_p.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                state = {}
-            cur = _alarm_state(rep)
-            opened = state.get("open", {})
-            runtime = {f"runtime:{r.get('domain')}:{r['source']}":
-                       _runtime_fingerprint(r)
-                       for r in rep.get("runtime_checks") or []
-                       if isinstance(r, dict) and r.get("source") and r.get("status") in ("warn", "error", "dead", "failed")}
-            old_runtime = state.get("runtime", {})
-            new = [k for k, v in cur.items() if v == "bad" and
-                   (k not in opened or (k in runtime and old_runtime.get(k) != runtime[k]))]
-            healed = [k for k in opened if cur.get(k) == "ok"]       # 只有確實觀察到健康先算恢復（dead→dormant／error 唔算）
-            gone = [k for k in opened if cur.get(k) == "gone"]       # 刻意暫停嘅 job：靜靜清走
-            if gone and not (new or healed):
-                state["open"] = {k: v for k, v in opened.items() if k not in gone}
-                _write_state(state_p, state)
-            if new or healed:
-                import racing_telegram as T
-                msg = render(rep)
-                if healed:
-                    msg += "\n✅ 已恢復：" + "、".join(k.split(":", 2)[-1] for k in healed)
-                res = T.send_message(msg, audience="primary")
-                if _delivered(res):                                   # disabled／dry_run／失敗 → 唔更新 state，下次再試
-                    sent = 1
-                    keep = {k: v for k, v in opened.items() if cur.get(k) not in ("ok", "gone")}
-                    keep.update({k: rep["date"] for k in new})
-                    state["open"] = keep
-                    state["runtime"] = runtime
-                    _write_state(state_p, state)
-    return {"written": str(out_dir / f"{rep['date']}.json"), "telegram_sent": sent}
+        try:   # 同舊版一樣：讀唔到就當冇 state，日報照出（覆核甲6）
+            state = json.loads(state_p.read_text()) if state_p.exists() else {}
+        except (OSError, ValueError) as exc:
+            print(f"alert_state.json 讀唔到，當冇去重紀錄重建：{type(exc).__name__}: {exc}", file=sys.stderr)
+            state = {}
+        if not isinstance(state, dict):
+            state = {}
+        if max(state.get("date", ""), state.get("last_attempt", "")) > day:      # 歷史補跑只重建當日報告
+            return result
+        state["last_attempt"] = day
+        if not check_failed:
+            atomic_write_text(out_dir / "latest.json", payload)
+        cur = _alarm_state(rep)
+        details, actions = _followup(rep)
+        opened = state.setdefault("open", {})
+        receipts = state.setdefault("notified", {key: day for key in opened if key in actions})
+        escalated = state.setdefault("escalated", {})
+        dormant = set((rep.get("summary") or {}).get("dormant_domains") or ())
+        for key in (() if check_failed else opened):
+            if key.startswith("field:") and key not in details:
+                domain = key.split(":", 2)[1]
+                rows = rep.get("field_alerts", {}).get(domain)
+                if isinstance(rows, list) and not any(r.get("kind") in ("empty", "error") for r in rows):
+                    cur[key] = "ok"
+                elif isinstance(rows, list) and domain in dormant and not any(r.get("kind") == "error" for r in rows):
+                    cur[key] = "gone"       # 休季：舊欄位警報收起（唔當恢復），唔會長留 open
+            if key.startswith("check:") and key not in details:
+                cur[key] = "ok"
+        if "missing" in (rep.get("experiment_branches") or {}) and not rep["experiment_branches"].get("error"):
+            cur["experiments:missing"] = "ok"
+        cur.update(dict.fromkeys(details, "bad"))
+        due = {}
+        overdue = []
+        # 同 board_intake 維修門檻一致：只有 dead／error 來源會開維修單，所以只有佢哋可以「維修冇結果」。
+        repairable = {f"src:{r['domain']}:{r['source']}" for r in rep["sources"] if r.get("status") in ("dead", "error")}
+        for key, status in cur.items():
+            if status in ("ok", "gone"):
+                for mapping in (opened, receipts, escalated):
+                    mapping.pop(key, None)
+                continue
+            first = opened.setdefault(key, day)
+            if key in actions and key not in receipts:
+                due[key] = actions[key]
+            elif (key not in actions and key not in escalated and key in repairable
+                  and (Date.fromisoformat(day) - Date.fromisoformat(first)).days > 3):
+                overdue.append(key)
+            if key not in actions:
+                receipts.pop(key, None)
+        if overdue:
+            # 只升級真係交咗維修隊（board_intake 門檻）嘅警報；觀察項目留喺板上。合併做一行（覆核甲2）。
+            results = board_intake.health_results(control_root())
+            overdue = [key for key in overdue if results.get(board_intake.health_key(key), "") < opened[key]]
+            if overdue:
+                names = "、".join(overdue[:2]) + ("…" if len(overdue) > 2 else "")
+                due["escalation"] = f"維修隊逾三日未有結果 {len(overdue)} 件：{names}（詳見 self_repair/boards.json）"
+        if check_failed:
+            state.setdefault("details", {}).update(details)
+            state.setdefault("observed", {}).update(cur)
+        else:
+            state.update(date=day, observed=cur, details=details, runtime={
+                f"runtime:{r.get('domain')}:{r['source']}": _runtime_fingerprint(r)
+                for r in rep.get("runtime_checks", []) if r.get("source") and r.get("status") in ("warn", "error", "dead", "failed")})
+        atomic_write_text(state_p, json.dumps(state, ensure_ascii=False))
+        batch = list(due)[:7]
+        if telegram and batch:
+            import racing_telegram
+            if confirmed_sent(racing_telegram.send_message(render_telegram(due[k] for k in batch), audience="primary")):
+                for key in batch:
+                    if key == "escalation":
+                        escalated.update(dict.fromkeys(overdue, day))     # 每件只升級一次
+                    else:
+                        receipts[key] = day
+                atomic_write_text(state_p, json.dumps(state, ensure_ascii=False))
+                result["telegram_sent"] = 1
+    return result
 
 
 def main(argv=None) -> int:
@@ -1380,13 +1484,23 @@ def main(argv=None) -> int:
     ap.add_argument("--write", action="store_true")
     ap.add_argument("--telegram", action="store_true")
     a = ap.parse_args(argv)
+    rep = None
     try:
-        rep = build(a.date)
+        try:
+            rep = build(a.date)
+        except Exception as exc:
+            if a.write:
+                incident = {"date": a.date or Date.today().isoformat(), "sources": [], "stale_jobs": [],
+                            "summary": {"check_errors": [f"daily_run: {type(exc).__name__}: {exc}"]}}
+                write_and_notify(incident, a.telegram, check_failed=True)
+            raise
         if a.write:
             rep["output"] = write_and_notify(rep, a.telegram)
     except Exception as exc:  # noqa: BLE001
         import traceback
         traceback.print_exc()
+        if rep is not None:
+            print(json.dumps(rep, ensure_ascii=False, indent=1) if a.json else render(rep))
         print(f"data_health_daily 崩潰：{type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
     print(json.dumps(rep, ensure_ascii=False, indent=1) if a.json else render(rep))

@@ -229,7 +229,27 @@ class SelfRepairTests(unittest.TestCase):
         report = self.make(fake, now=NOW + 1800).run()
         self.assertEqual(self.kinds(fake, "kickstart"), [("kickstart", "au-wong-choi.bot")])
         self.assertEqual([u["label"] for u in report.unknown], ["au-wong-choi.bot"])
-        self.assertEqual(len(fake.telegrams), 1)
+        self.assertFalse(fake.telegrams)
+        self.assertEqual(len((self.control / "self_repair/opus_inbox.jsonl").read_text().splitlines()), 1)
+
+    def test_upgrade_hands_off_ongoing_pre_inbox_incident(self):
+        label = "au-wong-choi.bot"
+        fake = FakeSystem(self.tmp, {label: loaded()})
+        self.stale(label)
+        self.make(fake).run()
+        self.make(fake, now=NOW + 1800).run()
+        folder = self.control / "self_repair"
+        inbox = folder / "opus_inbox.jsonl"
+        first = json.loads(inbox.read_text())
+        inbox.unlink()
+        state_path = folder / "alert_state.json"
+        state = json.loads(state_path.read_text())
+        del state[label]["quiet"]
+        state_path.write_text(json.dumps(state))
+        for delay in (1900, 2000):
+            self.make(fake, now=NOW + delay).run()
+        self.assertEqual(json.loads(inbox.read_text())["id"], first["id"])
+        self.assertFalse(fake.telegrams)
 
     def test_ledger_action_escalation_and_recovery(self):
         label = "au-wong-choi.bot"
@@ -358,7 +378,8 @@ class SelfRepairTests(unittest.TestCase):
         self.assertFalse(self.kinds(fake, "kickstart"))
         bundle = Path(report.unknown[0]["bundle"])
         self.assertEqual(json.loads(bundle.read_text())["label"], SLOT)
-        self.assertIn("診斷包", fake.telegrams[0])   # 2026-11-26：手動指引改做「叫 Claude Code 讀診斷包」
+        self.assertFalse(fake.telegrams)
+        self.assertEqual(json.loads((self.control / "self_repair/opus_inbox.jsonl").read_text())["diagnosis_path"], str(bundle))
 
     def test_running_job_or_busy_production_lock_waits(self):
         fake = FakeSystem(self.tmp, {"au-wong-choi.bot": loaded(running=True), TICK: loaded()},
@@ -416,7 +437,8 @@ class SelfRepairTests(unittest.TestCase):
         report = self.make(fake).run()
         self.assertEqual(report.unknown[0]["label"], "au-wong-choi.evening")
         self.make(fake, now=NOW + 1800).run()
-        self.assertEqual(len(fake.telegrams), 1)
+        self.assertFalse(fake.telegrams)
+        self.assertEqual(len((self.control / "self_repair/opus_inbox.jsonl").read_text().splitlines()), 1)
 
     # ── 3. 鎖、上限、state ──
     def test_quota_is_on_disk_before_the_action_runs(self):
@@ -566,8 +588,8 @@ class SelfRepairTests(unittest.TestCase):
         self.fresh[SLOT] = {"fresh": True, "state": "failed"}
         report = self.make(fake).run()
         self.assertEqual([u["label"] for u in report.unknown], [SLOT])
-        self.assertEqual(len(fake.telegrams), 1)
-        self.assertIn("今日：benign 1｜等驗證 0｜已驗證 0｜要 Opus 1｜自動動作 0", fake.telegrams[0])
+        self.assertFalse(fake.telegrams)
+        self.assertIn("今日：benign 1｜等驗證 0｜已驗證 0｜要 Opus 1｜自動動作 0", report.summary_line)
 
     def test_pending_verification_enters_on_fix_commit_and_verifies_success(self):
         class GitFake(FakeSystem):
@@ -583,22 +605,22 @@ class SelfRepairTests(unittest.TestCase):
         # 1. 首報事故
         r1 = self.make(fake, now=NOW).run()
         self.assertEqual(len(r1.unknown), 1)
-        self.assertEqual(len(fake.telegrams), 1)
+        self.assertFalse(fake.telegrams)
         # 2. 第二輪 git log 有 commit → 入 pending，唔再報
         r2 = self.make(fake, now=NOW + 1800).run()
         self.assertEqual(r2.unknown, [])
-        self.assertEqual(len(fake.telegrams), 1)
+        self.assertFalse(fake.telegrams)
         state = json.loads((self.control / "self_repair_state.json").read_text())
         self.assertEqual(state["pending_verification"][SLOT]["commit"], "abc1234deadbeef")
         # 3. 仲未有新 run（run_at <= since）→ 留喺 pending
         self.make(fake, now=NOW + 3600).run()
-        self.assertEqual(len(fake.telegrams), 1)
+        self.assertFalse(fake.telegrams)
         # 4. 新 run 成功 → 發「✅ <label> 修正已驗證」並移除 pending
         self.fresh[SLOT] = {"fresh": True, "state": "succeeded", **span(NOW + 4000)}
         self.make(fake, now=NOW + 5400).run()
-        self.assertEqual(len(fake.telegrams), 2)
-        self.assertIn(f"✅ {SLOT} 修正已驗證", fake.telegrams[1])
-        self.assertIn("今日：benign 0｜等驗證 0｜已驗證 1｜要 Opus 1｜自動動作 0", fake.telegrams[1])
+        self.assertEqual(len(fake.telegrams), 1)
+        self.assertIn(f"✅ {SLOT} 修正已驗證", fake.telegrams[0])
+        self.assertIn("今日：benign 0｜等驗證 0｜已驗證 1｜要 Opus 1｜自動動作 0", fake.telegrams[0])
         state_after = json.loads((self.control / "self_repair_state.json").read_text())
         self.assertNotIn(SLOT, state_after["pending_verification"])
         events = [json.loads(line) for line in (self.control / "self_repair_incidents.jsonl").read_text().splitlines()]
@@ -641,9 +663,9 @@ class SelfRepairTests(unittest.TestCase):
         self.stale("au-wong-choi.bot")
         self.fresh[TICK] = {"fresh": True, "state": "failed", "run_at": sr._iso(NOW - 1200)}
         self.fresh[SLOT] = {"fresh": True, "state": "failed"}
-        self.make(fake, now=NOW).run()
-        self.assertEqual(len(fake.telegrams), 1)
-        self.assertIn("今日：benign 0｜等驗證 1｜已驗證 0｜要 Opus 1｜自動動作 1", fake.telegrams[0])
+        report = self.make(fake, now=NOW).run()
+        self.assertFalse(fake.telegrams)
+        self.assertIn("今日：benign 0｜等驗證 1｜已驗證 0｜要 Opus 1｜自動動作 1", report.summary_line)
 
 
 class RepairNewBehaviorTests(unittest.TestCase):
@@ -905,7 +927,7 @@ class Round3Tests(unittest.TestCase):
         self.assertTrue(any("驗證逾時" in t for t in fake.telegrams))
         # 同一輪之後（下一輪）失敗事故重新告警
         self.make(fake, now=NOW + 57 * 3600 + 1800).run()
-        self.assertTrue(any("排程自動維修" in t and SLOT in t for t in fake.telegrams))
+        self.assertIn(SLOT, (self.control / "self_repair/opus_inbox.jsonl").read_text())
 
     def test_d_unloaded_or_unregistered_job_drops_pending_and_alerts(self):
         fake = FakeSystem(self.tmp, {TICK: MISSING})
@@ -1005,6 +1027,9 @@ class Round3Tests(unittest.TestCase):
             self.assertEqual([e["kind"] for e in self.state()["verification_outbox"]], ["ok"], result)
 
     def test_e_failed_alert_send_is_not_recorded_and_retries(self):
+        route = mock.patch.object(sr.self_repair_triage, "known_cause", return_value=("kelvin", "帳戶要登入"))
+        route.start()
+        self.addCleanup(route.stop)
         fake = FakeSystem(self.tmp, {SLOT: loaded()})
         fake.telegram_result = {"ok": False, "status": "request_failed", "sent_parts": 0}
         self.fresh[SLOT] = {"fresh": True, "state": "failed"}
@@ -1021,6 +1046,9 @@ class Round3Tests(unittest.TestCase):
         self.assertIn("今日：", fake.telegrams[-1])
 
     def test_alert_dedup_weekly_change_recovery_and_corruption(self):
+        route = mock.patch.object(sr.self_repair_triage, "known_cause", return_value=("kelvin", "帳戶要登入"))
+        route.start()
+        self.addCleanup(route.stop)
         fake = FakeSystem(self.tmp, {SLOT: loaded()})
         self.fresh[SLOT] = {"fresh": True, "state": "failed"}
         self.make(fake).run()
@@ -1057,10 +1085,12 @@ class Round3Tests(unittest.TestCase):
             self.fresh[SLOT] = {"fresh": True, "state": "blocked", "skipped_locked": True,
                                 "lock_streak": i, **span(NOW + (i - 5) * 60)}
             self.make(fake, now=NOW + (i - 5) * 60 + 60).run()
-        self.assertEqual(len(fake.telegrams), 1)
+        inbox = self.control / "self_repair/opus_inbox.jsonl"
+        self.assertEqual(json.loads(inbox.read_text())["status"], "open")
         self.fresh[SLOT] = {"fresh": True, "state": "succeeded", **span(NOW + 180)}
         self.make(fake, now=NOW + 300).run()
-        self.assertIn("已恢復", fake.telegrams[-1])
+        self.assertFalse(fake.telegrams)
+        self.assertEqual(json.loads(inbox.read_text())["status"], "resolved")
         self.assertFalse(json.loads((self.control / "self_repair/alert_state.json").read_text()))
 
     def test_r2_benign_running_and_old_success_do_not_resolve(self):
@@ -1444,7 +1474,8 @@ class Round5Tests(Round3Tests):
                             "skipped_locked": False, "lock_streak": 5, **span(NOW + 1800)}
         report = self.make(fake, now=NOW + 3600).run()
         self.assertTrue(any(u["label"] == SLOT and "連續 5" in u["reason"] for u in report.unknown))
-        self.assertTrue(fake.telegrams)
+        self.assertFalse(fake.telegrams)
+        self.assertIn(SLOT, (self.control / "self_repair/opus_inbox.jsonl").read_text())
         self.assertIn(SLOT, self.state()["pending_verification"])
         self.assertNotIn("fix1234567", self.state()["rejected_commits"].get(SLOT, []))
 
@@ -1473,7 +1504,8 @@ class Round5Tests(Round3Tests):
         self.fresh[SLOT] = {'fresh': True, 'state': 'blocked', 'lock_blocked': True,
                             'lock_streak': 5, **span(NOW + 1800)}
         self.make(fake, now=NOW + 3600).run()
-        self.assertTrue(any('連續 5' in msg for msg in fake.telegrams))
+        self.assertIn('連續 5', (self.control / 'self_repair/opus_inbox.jsonl').read_text())
+        self.assertFalse(fake.telegrams)
         self.assertIn(SLOT, self.state()['pending_verification'])
 
     def test_round7_historical_manifest_keeps_current_error_in_bundle(self):
@@ -1572,7 +1604,8 @@ class Round5Tests(Round3Tests):
                 self.assertEqual(item['cause']['state'], 'interrupted')
         self.assertIn('4.1 個鐘', reasons[0])
         self.assertEqual(len(set(reasons)), 4)
-        self.assertEqual(len(fake.telegrams), 1, fake.telegrams)
+        self.assertFalse(fake.telegrams)
+        self.assertEqual(len((self.control / "self_repair/opus_inbox.jsonl").read_text().splitlines()), 1)
 
     def test_tennis_stuck_then_dead_is_one_alert(self):
         label = "tennis-wong-choi.night"
@@ -1694,7 +1727,8 @@ class Round5Tests(Round3Tests):
         self.make(fake, now=NOW).run()
         self.assertEqual(self.state()["incident_first_seen"][SLOT], sr._iso(NOW))
         self.assertNotIn(SLOT, self.state()["pending_verification"])
-        self.assertTrue(fake.telegrams)
+        self.assertFalse(fake.telegrams)
+        self.assertIn(SLOT, (self.control / "self_repair/opus_inbox.jsonl").read_text())
 
     def test_diagnostic_manifest_preserves_early_errors(self):
         data = {"errors": ["auth failed"], "cloudflare_deployment": {"status": "failed"},
@@ -1768,7 +1802,13 @@ class StaleWorktreeTests(unittest.TestCase):
 
 class E1FollowupTests(unittest.TestCase):
     """Sol 覆核 4b5b388b 三個跟進細項：引號後綴、含空格暫存路徑、舊成功重試不重覆告警。"""
-    setUp = SelfRepairTests.setUp
+    def setUp(self):
+        SelfRepairTests.setUp(self)
+        # 呢組測真係要送嘅告警同恢復收據；用要登入嘅事故行 Kelvin 路徑。
+        route = mock.patch.object(sr.self_repair_triage, "known_cause", return_value=("kelvin", "帳戶要登入"))
+        route.start()
+        self.addCleanup(route.stop)
+
     tearDown = SelfRepairTests.tearDown
     freshness = SelfRepairTests.freshness
     make = SelfRepairTests.make
