@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import date
 
-from tennis_wc.store.db import get_connection
+from tennis_wc.store.db import connection_scope
 from tennis_wc.model.history import active_clause
 from tennis_wc.model.history import clean_history_row
 from tennis_wc.model.history import as_of_clause, as_of_params
@@ -21,7 +21,7 @@ def calculate_round_stats(
     as_of_date: date,
     time_window: str,
     *, persist: bool = True, start_time: str | None = None,
-    rank_at=None,
+    rank_at=None, connection=None,
 ) -> dict:
     """
     Calculate round-specific player performance.
@@ -41,7 +41,7 @@ def calculate_round_stats(
     params: list = [player_id, start, as_of_date.isoformat()]
     query += as_of_clause()
     params.extend(as_of_params(as_of_date.isoformat(), start_time))
-    with get_connection() as conn:
+    with connection_scope(connection) as conn:
         rows = [clean_history_row(row) for row in conn.execute(query + f" AND {active_clause()}", params).fetchall()]
     rows = [row for row in rows if normalise_round(row["round"]) == round_code]
     if tournament_level:
@@ -79,7 +79,7 @@ def calculate_round_stats(
         return result
 
     now = utc_now()
-    with get_connection() as conn:
+    with connection_scope(connection) as conn:
         conn.execute(
             """
             INSERT INTO player_round_stats (

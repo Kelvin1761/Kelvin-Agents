@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import nullcontext
 import sqlite3
 from pathlib import Path
 
@@ -35,3 +36,8 @@ def get_connection() -> sqlite3.Connection:
     conn.execute(f"PRAGMA busy_timeout = {SQLITE_BUSY_TIMEOUT_MS}")
     conn.execute("PRAGMA foreign_keys = ON")
     return conn
+
+
+def connection_scope(connection=None):
+    """Borrow a transaction without committing it on context exit."""
+    return nullcontext(connection) if connection is not None else get_connection()

@@ -42,6 +42,22 @@ def _observe(conn, row, kind, now, raw_id=None):
          json.dumps(dict(row),sort_keys=True,allow_nan=False)))
 
 
+def history_event_key(data, reference, stage=None, strong=None):
+    stage = stage or normalise_round(data.get('round'))
+    if strong is None:
+        strong = data['source_provider'] in PUBLIC and stage in KNOCKOUT and bool(data.get('tournament_external_id'))
+    base_ref=reference.removesuffix('-winner').removesuffix('-loser')
+    pair=sorted((int(data['player_id']),int(data['opponent_id'])))
+    tournament = str(data.get('tournament_external_id') or '')
+    tournament_year = re.match(r'^(\d{4})-', tournament) if strong else None
+    event_year = tournament_year[1] if tournament_year else str(data['match_date'])[:4]
+    identity=[data['source_provider'],data['tour'],data.get('tournament_external_id'),
+              event_year,stage,pair]
+    if not strong:
+        identity += [data['match_date'],base_ref]
+    return 'hc1-'+hashlib.sha256(json.dumps(identity,sort_keys=True).encode()).hexdigest()[:32]
+
+
 def upsert_history_observation(conn, data, *, observed_at=None):
     """The caller's transaction owns both perspectives of a source match."""
     ensure_history_schema(conn)
@@ -52,16 +68,7 @@ def upsert_history_observation(conn, data, *, observed_at=None):
     stage=normalise_round(data.get('round'))
     strong=data['source_provider'] in PUBLIC and stage in KNOCKOUT and bool(data.get('tournament_external_id'))
     reference=str(data['provider_match_id'])
-    base_ref=reference.removesuffix('-winner').removesuffix('-loser')
-    pair=sorted((int(data['player_id']),int(data['opponent_id'])))
-    tournament = str(data.get('tournament_external_id') or '')
-    tournament_year = re.match(r'^(\d{4})-', tournament) if strong else None
-    event_year = tournament_year[1] if tournament_year else str(data['match_date'])[:4]
-    identity=[data['source_provider'],data['tour'],data.get('tournament_external_id'),
-              event_year,stage,pair]
-    if not strong:
-        identity += [data['match_date'],base_ref]
-    event='hc1-'+hashlib.sha256(json.dumps(identity,sort_keys=True).encode()).hexdigest()[:32]
+    event=history_event_key(data, reference, stage, strong)
     key=event+('-winner' if data['won'] else '-loser')
     data['round']=stage if stage!='UNKNOWN' else data.get('round','UNKNOWN')
     columns={r['name'] for r in conn.execute('PRAGMA table_info(player_match_history)')}

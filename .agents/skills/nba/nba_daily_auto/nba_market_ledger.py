@@ -964,9 +964,10 @@ def settle(
 
     root = root or (read_root() if dry_run else ledger_root())
     now = now or datetime.now(timezone.utc)
-    raw = Path(results_path).read_bytes()
-    brief = json.loads(raw)
-    if brief.get("_version") != "RESULTS_BRIEF_V1":
+    from nba_results_brief import current_brief_bytes
+    raw = current_brief_bytes(results_path)
+    brief = json.loads(raw) if raw is not None else {}
+    if raw is not None and brief.get("_version") != "RESULTS_BRIEF_V1":
         raise ValueError("unsupported NBA results brief")
     # Tolerant read on purpose: incremental settles run while late games still
     # append snapshots, so a half-written tail line is skipped, not fatal.
@@ -977,9 +978,11 @@ def settle(
     settled = {_row_key(row)[1:] for row in rows if row.get("row_type") == "settlement"}
     wanted = settlement_candidates(rows, exclusions, settled)
     games = brief.get("games") or []
-    from nba_results_brief import partial_index_marker
-    if brief.get("index_partial") is True or partial_index_marker(results_path).exists():
-        games = []  # An incomplete scoreboard cannot authorize new settlements.
+    if raw is None or brief.get("index_partial"):
+        result = {"candidates": len(wanted), "appended": 0}
+        if dry_run:
+            result["pending"] = len(wanted)
+        return result
     sha = hashlib.sha256(raw).hexdigest()
     out = []
     for key, _leg in sorted(wanted.items(), key=lambda item: tuple(str(v) for v in item[0])):

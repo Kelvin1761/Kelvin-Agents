@@ -1194,3 +1194,29 @@ def test_proxy_credentials_and_following_fields_redacted(message):
     for _ in range(2):
         message = job.redact(message)
         assert all(secret not in message for secret in ('syntheticpass', 'tailsecret', 'synthetictoken', 'syntheticcookie', 'host:80'))
+
+
+@pytest.mark.parametrize('error', [
+    '--runtime-proxy-url https://proxy.invalid/path/fixture_private',
+    'https://abc.colab.googleusercontent.com/runtime/fixture_private/api',
+    'GET https://example.invalid/upload?auth=fixture_private&retry=1',
+    'upload --authorization fixture_private',
+    'partner proxy=https%3A%2F%2Ffixture_private.example%2Fupload',
+    'redirect failed: oauth_code=fixture_private',
+    'runtime https://proxy.invalid/path,auth="fixture_private"',
+    'runtime https://proxy.invalid/path;oauth_code= fixture_private',
+    'auth=https://proxy.invalid/path?mode=test&next=fixture_private',
+    'access_token=https://proxy.invalid/path?mode=test&next=fixture_private',
+])
+def test_upload_diagnostics_hide_proxy_and_auth_before_clipping(tmp_path, monkeypatch, capsys, error):
+    script = tmp_path / 'study.py'
+    script.write_text('print(1)')
+    monkeypatch.setattr(job.delegate, 'control_root', lambda: tmp_path)
+    monkeypatch.setattr(job.delegate, 'read_colab_usage', lambda runner=None: {'balance': 50})
+    def runner(cmd, **kwargs):
+        return SimpleNamespace(returncode=int(cmd[1] == 'upload'), stderr='upload failed ' + error, stdout='')
+    request = args(script)
+    assert job.run_job(request, runner) == 1
+    assert 'fixture_private' not in (tmp_path / 'colab_jobs.jsonl').read_text()
+    assert 'fixture_private' not in capsys.readouterr().out
+    assert 'upload failed' in request.result_record['error']

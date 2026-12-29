@@ -6,6 +6,7 @@ import sys
 import types
 from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -18,7 +19,7 @@ def upgrade(monkeypatch):
     module = types.ModuleType('services.model_prob_display')
     module.race_probabilities = lambda *a, **k: {}
     monkeypatch.setitem(sys.modules, 'services.model_prob_display', module)
-    ns = {'datetime': datetime, 'math': math, 'copy': copy, 'Path': Path,
+    ns = {'datetime': datetime, 'ZoneInfo': ZoneInfo, 'math': math, 'copy': copy, 'Path': Path,
           'discover_meetings': lambda: []}
     exec(compile(ast.Module(body=[func], type_ignores=[]), str(path), 'exec'), ns)
     return ns
@@ -73,7 +74,8 @@ def test_valid_match_can_repopulate_after_clearing(upgrade):
     candidate = types.SimpleNamespace(date='2099-01-01', venue='Example',
                                       region=types.SimpleNamespace(value='hkjc'))
     upgrade['discover_meetings'] = lambda: [candidate]
-    def attach(_meeting, _meta, payload):
+    def attach(_meeting, _meta, payload, *, snapshot_retry):
+        assert snapshot_retry
         current = payload['races_by_analyst']['a'][0]
         assert 'exotic_shadow' not in current
         current['ticket_preview'] = {'pools': {'Q': {'rows': [{}]}, 'QP': {'rows': [{}]}}, 'fixed': False,
@@ -91,7 +93,8 @@ def test_blended_race_keeps_independent_sealed_shadow_on_publication(upgrade, no
     data['meetings'][0]['region'] = data['races']['2099-01-01|Example']['meeting']['region'] = 'au'
     upgrade['discover_meetings'] = lambda: [types.SimpleNamespace(
         date='2099-01-01', venue='Example', region=types.SimpleNamespace(value='au'), folder_paths={})]
-    def attach(_meeting, _meta, payload):
+    def attach(_meeting, _meta, payload, *, snapshot_retry):
+        assert snapshot_retry
         current = payload['races_by_analyst']['a'][0]
         current['ticket_preview'] = {'unavailable': True, 'notice': notice}
         current['au_exotic_shadow'] = {'status': 'ok', 'sealed': True}

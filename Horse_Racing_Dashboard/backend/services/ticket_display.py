@@ -10,7 +10,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from .model_prob_display import REPO, SHARED, _mp, calibrated, load_params
+from .model_prob_display import REPO, SHARED, _mp, _pure_ok, _valid_fit, calibrated, load_params
 from .race_snapshot import card_version, score_key, score_source
 
 _ERRORS = (OSError, ValueError, TypeError, AttributeError, KeyError, RuntimeError,
@@ -87,14 +87,25 @@ def _gap(field, region):
 FIT_MAX_AGE_DAYS = 4
 
 
-def _not_converged(path, key):
+def _check_failed_fit(path, key):
+    """The engine rejected this file. Only absence or a different model can borrow."""
+    from au_exotic_probability import _valid_fit as valid_au_fit
+    from au_timetable_evidence import _unique_keys
     try:
-        saved = json.loads(path.read_text(encoding="utf-8"))
-        return saved["status"] == "not_converged" and saved["key"] == list(key)
+        record = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_keys)
+        identity = record["key"]
+        if (isinstance(identity, list) and len(identity) == len(key) and identity[0] == key[0]
+                and all(isinstance(part, str) and part for part in identity)
+                and identity != list(key)
+                and (record.get("status") == "not_converged" or valid_au_fit(record, key[0]))):
+            return
     except FileNotFoundError:
-        return False
-    except (TypeError, KeyError, RecursionError):
-        raise ValueError("invalid calibration")
+        return
+    except (TypeError, KeyError, RecursionError, ValueError) as exc:
+        raise ValueError("incompatible fit: invalid calibration") from exc
+    if identity == list(key) and record.get("status") == "not_converged":
+        raise ValueError("fit did not converge")
+    raise ValueError("incompatible fit: invalid calibration")
 
 
 def au_fit(folder, day):
@@ -106,11 +117,11 @@ def au_fit(folder, day):
     _au_scripts()
     from au_exotic_probability import _cache_key, _stored_fit
     home, key = root / "au_exotic_lambda", _cache_key(day, Path(folder).parent)
-    fit = _stored_fit(home / (day + ".json"), key)
+    path = home / (day + ".json")
+    fit = _stored_fit(path, key)
     if fit is not None:
         return fit
-    if _not_converged(home / (day + ".json"), key):
-        raise ValueError("fit did not converge")      # 計過但唔收斂：唔好靜靜借舊日嗰份扮冇事
+    _check_failed_fit(path, key)
     for back in range(1, FIT_MAX_AGE_DAYS + 1):
         old = (date.fromisoformat(day) - timedelta(days=back)).isoformat()
         # 只係日子可以唔同；資料根同 code 指紋一定要同今日一樣
@@ -387,23 +398,32 @@ def attach_tickets(meeting, meta, race_data, *, hk_doc=None, hk_snapshots=None, 
             daily = str(REPO / ".agents/skills/hkjc_racing/hkjc_daily_auto")
             if daily not in sys.path:
                 sys.path.insert(0, daily)
-            if hk_doc and hk_doc["meeting"][:10] != day:
-                hk_doc = None
-            stored = (hk_doc or {}).get("params") or {}
+            stored = (hk_doc or {}).get("params")
+            if hk_doc is not None:
+                from ticket_preview import fit_coefficients
+                no_fit = "seal_unreadable" if not hk_doc else "fit_unreadable"
+                fit = hk_doc.get("fit") or {}
+                if (not str(hk_doc.get("meeting", "")).startswith(day)
+                        or not _valid_fit(stored, _mp(), win=True)
+                        or stored.get("model_id") != mid or not _pure_ok(stored, day)
+                        or fit.get("model_id") != mid
+                        or fit.get("calibration_fit_until", stored["fit_until"]) != stored["fit_until"]):
+                    raise ValueError("invalid calibration in meeting seal")
+                fit_coefficients(fit, day)
+                no_fit = "awaiting_fit"
             live = load_params(region) or {}
             params = stored or live
-            if (params.get("status") != "ok" or params.get("model_id") != mid
-                    or date.fromisoformat(params["fit_until"]) >= date.fromisoformat(day)):
+            if (params.get("status") != "ok" or params.get("model_id") != mid or not _pure_ok(params, day)):
                 params = None
             elif live.get("fit_until") == params["fit_until"] and live.get("top2"):
                 params = {**params, "top2": live["top2"]}
-            fit = (hk_doc or {}).get("fit")
         else:
             fit = au_fit(next(iter(folders.values())), day)
     except _ERRORS as exc:
         fit = None
-        if isinstance(exc, OSError) and not isinstance(exc, FileNotFoundError):
-            no_fit = "fit_unreadable"
+        if (isinstance(exc, OSError) and not isinstance(exc, FileNotFoundError)) or "invalid calibration" in str(exc):
+            if no_fit != "seal_unreadable":
+                no_fit = "fit_unreadable"
         elif "did not converge" in str(exc):
             no_fit = "not_converged"
     for analyst, races in analysts.items():
@@ -427,6 +447,10 @@ def attach_tickets(meeting, meta, race_data, *, hk_doc=None, hk_snapshots=None, 
                     pass  # A missing rank need not invalidate calibrated probabilities.
                 model_time, hk_ranked = None, ()
                 if region == "hkjc":
+                    if no_fit in ("seal_unreadable", "fit_unreadable"):
+                        race["ticket_preview"] = {"unavailable": True, "notice": no_fit}
+                        race.pop("exotic_shadow", None)
+                        continue
                     snap = (hk_snapshots or {})[analyst]
                     if Path(folders[analyst]).name[:10] != day:
                         raise ValueError("wrong meeting")
@@ -480,13 +504,15 @@ def attach_tickets(meeting, meta, race_data, *, hk_doc=None, hk_snapshots=None, 
                 race.pop("exotic_shadow", None)
                 race.pop("au_exotic_shadow", None)
                 race["ticket_preview"] = {"unavailable": True}
+                if race.get("start_time") is None:
+                    race["ticket_preview"]["notice"] = "missing_start"
         # Three legs from one complete card; a partial card would silently swap picks.
         # 小馬場照計入「核對咗」，只係冇位置 Q 可以買，唔會入選。
         runnable = [r for r in races if not r.get("abandoned")]
         numbers = {str(r.get("race_number")) for r in races}
         if (region == "hkjc" and "parlay_preview" not in meta and leaders and checked == len(runnable)
                 and numbers == {str(n) for n in range(1, len(races) + 1)}
-                and numbers >= {str(n) for n in card_races or ()}):
+                and numbers == {str(n) for n in card_races or ()}):
             from ticket_preview import qp_parlay
             ticket = qp_parlay(leaders)
             if ticket:

@@ -31,7 +31,7 @@ import nba_no_prediction  # noqa: E402
 from nba_reflector_orchestrator import verified_no_combo_reports  # noqa: E402
 from verify_props_hits import match_report_to_game  # noqa: E402
 from nba_game_void import game_void_reason  # noqa: E402
-from nba_results_brief import partial_index_marker  # noqa: E402
+from nba_results_brief import current_brief_bytes  # noqa: E402
 
 DASHBOARD_BACKEND = WORKSPACE_ROOT / "Horse_Racing_Dashboard" / "backend"
 sys.path.insert(0, str(DASHBOARD_BACKEND))
@@ -61,11 +61,14 @@ def verification_is_complete(path: Path, *, allow_empty: bool = False) -> tuple[
 def results_are_final(path: Path, *, report_names=()) -> tuple[bool, str]:
     """A no_prediction day archives on results alone, so they must be final."""
     try:
-        brief = json.loads(path.read_text(encoding="utf-8"))
+        raw = current_brief_bytes(path)
+        if raw is None:
+            return False, "results_index_partial"
+        brief = json.loads(raw)
         games = brief["games"]
     except (OSError, KeyError, TypeError, json.JSONDecodeError) as exc:
         return False, f"results_brief_unreadable:{exc}"
-    if brief.get("index_partial") or partial_index_marker(path).exists():
+    if brief.get("index_partial"):
         return False, "results_index_partial"
     if brief.get("_version") != "RESULTS_BRIEF_V1" or not games:
         return False, "results_brief_empty_or_unsupported"

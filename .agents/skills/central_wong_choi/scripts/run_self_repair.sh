@@ -30,5 +30,9 @@ if (( catchup_live && ! catchup_help )); then
   catchup_args=()
 fi
 # catchup-mode-end
+# 每週輪值成績單：Colab 隊列長跑幾個鐘時佢嗰班開唔到，呢度補出（一日一次，自己有鎖同去重；2026-12-29）
+if (( catchup_live && ! catchup_help )); then
+  "$PY" "$PROJECT_ROOT/.agents/scripts/weekly_scorecard.py" || true
+fi
 "$PY" "$PROJECT_ROOT/.agents/scripts/missed_slot_catchup.py" "${catchup_args[@]}" || true
 exec /usr/bin/caffeinate -ims "$PY" "$PROJECT_ROOT/.agents/scripts/self_repair.py" "$@"

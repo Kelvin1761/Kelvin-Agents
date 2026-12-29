@@ -261,6 +261,7 @@ class HkjcOffloadTest(unittest.TestCase):
 # an empty folder once a meeting is offloaded and silently skip it.
 ALLOWED = {
     "wongchoi_paths.py": "the resolver",
+    "Horse_Racing_Dashboard/backend/services/hkjc_exotic_display.py": "name passed to the resolver (prediction_snapshot_dir); offline archive = no ticket",
     ".agents/skills/shared_wong_choi/dev_pack_pit.py": "name passed to the resolver (prediction_snapshot_dir / hkjc_prediction_snapshot_dir); offline archive = blocked",
     ".agents/skills/shared_wong_choi/learning_snapshot_observer.py": "local observer resolves racing snapshots and skips offloaded markers",
     ".agents/scripts/offload_prediction_snapshots.py": "the mover",

@@ -313,7 +313,7 @@ def test_disabled_by_env(monkeypatch, capsys):
     (('--live',), True), (('-h', '--live'), False),
 ])
 def test_wrapper_live_without_help_enables_catchup(tmp_path, args, live):
-    """真係成個 wrapper 行一次：複製去假 repo，wc_python.sh 指去 stub python，記低兩次調用參數。"""
+    """真係成個 wrapper 行一次：複製去假 repo，wc_python.sh 指去 stub python，記低每次調用參數。"""
     root = tmp_path / 'repo'
     scripts = root / '.agents/skills/central_wong_choi/scripts'
     scripts.mkdir(parents=True)
@@ -331,8 +331,9 @@ def test_wrapper_live_without_help_enables_catchup(tmp_path, args, live):
     subprocess.run(['/bin/zsh', str(scripts / 'run_self_repair.sh'), *args], check=True, capture_output=True,
                    text=True, env={'HOME': str(home), 'PATH': '/usr/bin:/bin',
                                    'WONGCHOI_CONTROL_STATE_ROOT': str(tmp_path / 'control')})
-    catchup, repair = log.read_text().splitlines()
+    *scorecard, catchup, repair = log.read_text().splitlines()
     py = root.resolve() / '.agents/scripts'        # wrapper 用 ${0:A}，macOS /var → /private/var
+    assert scorecard == ([f'{py}/weekly_scorecard.py'] if live else [])     # dry-run 唔准出成績單
     assert catchup == f'{py}/missed_slot_catchup.py' + ('' if live else ' --dry-run')
     assert repair == ' '.join([f'{py}/self_repair.py', *args])     # 維修班參數照傳
 

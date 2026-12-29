@@ -13,6 +13,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / 'skills'))
 from colab_followup import write
+from colab_diagnostics import redact, redact_errors
 
 BATCH = 6                # 一條訊息最多幾多項；其餘下一轉
 SETTLE = 1500            # 等夠 25 分鐘先寫，同一批一齊講，唔好逐張洗版
@@ -72,7 +73,7 @@ def collect(root, learning):
     """全部已有結果：id、旺財、題目、原文、下一步類別、完成時間。"""
     items = []
     for path in sorted((root / 'judges').glob('*/state.json')):
-        d = read(path)
+        d = redact_errors(read(path))
         if isinstance(d, dict) and isinstance(d.get('id'), str) and d.get('status') in ('judged', 'error'):
             items.append(dict(id=d['id'], key=f"{d['id']}:{d['status']}", domain=DOMAIN.get(d['id'].split('-')[0], 'hkjc'), title=str(d.get('title') or d['id']), text=str(d.get('text', ''))[-2500:],
                               next='fix' if d['status'] == 'error' else verdict(str(d.get('text', ''))), step='', at=path.stat().st_mtime))
@@ -160,7 +161,7 @@ def run(root, learning, send, now=None):
             try:
                 words = ask(batch, learning)
             except Exception as exc:  # noqa: BLE001 - AI 壞咗照用模板
-                print(f'next steps AI: {type(exc).__name__}: {exc}')
+                print(f'next steps AI: {type(exc).__name__}: {redact(str(exc))}')
             rows = [{k: i[k] for k in ('id', 'domain', 'title', 'next', 'step')} | {'next_text': NEXT[i['next']], 'at': time.strftime('%Y-%m-%dT%H:%M:%S%z', time.localtime(now))}
                     | (words.get(i['id']) or template(i)) for i in batch]
             book.update(seen=sorted({*book['seen'], *(i['key'] for i in batch)}), items=(rows + book['items'])[:KEEP],

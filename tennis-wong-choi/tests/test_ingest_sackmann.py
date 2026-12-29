@@ -72,7 +72,8 @@ def test_one_identity_conflict_holds_that_match_and_keeps_the_rest(monkeypatch):
              "tourney_id": "2026-9999", "tourney_date": "20261116", "tourney_name": "X"} for w in (1, 2, 3)]
     inserted = []
 
-    def fake_player(provider, pid, name, tour, raw_id, current_rank=None):
+    def fake_player(provider, pid, name, tour, raw_id, current_rank=None, *, history_date=None):
+        assert history_date == "2026-11-16"
         if pid == "2":
             raise PlayerIdentityConflict("provider player identity changed: tennismylife_history/2: 'A' -> 'B'")
         return int(pid)

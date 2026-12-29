@@ -538,9 +538,9 @@ def _read_race_watch(meeting):
     return {}
 
 
-def _attach_meeting_context(meeting, meeting_data, races_data):
+def _attach_meeting_context(meeting, meeting_data, races_data, *, snapshot_retry=False):
     """`start_time` (epoch) on each race, both regions; state / tier for AU."""
-    hk_doc, hk_snapshots = None, {}
+    hk_doc, hk_snapshots, sealed_starts = None, {}, {}
     if str(meeting_data.get("region") or "").lower() in {"au", "australia"}:
         meeting_data.update(au_venue_profile(meeting_data.get("venue")))
         from services.au_exotic_display import AU_EXOTIC_SHADOW_FILE, attach_au_exotic, read_au_board
@@ -555,17 +555,21 @@ def _attach_meeting_context(meeting, meeting_data, races_data):
             for race in races:
                 attach_au_exotic(race, meeting_dir, race.get("race_number"), board=board)
     if str(meeting_data.get("region") or "").lower() == "hkjc":
-        from services.hkjc_exotic_display import attach_exotic
+        from services.hkjc_exotic_display import attach_exotic, sealed_ticket_starts, ticket_snapshot
         hk_doc = attach_exotic(meeting, races_data)
         # Bind the display to the same verified pre-race snapshot as the monitor.
         scripts = Path(__file__).resolve().parent.parent / ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts"
         if str(scripts) not in sys.path:
             sys.path.insert(0, str(scripts))
-        from hkjc_shadow_monitor import _prerace_snapshot
         for analyst, folder in (getattr(meeting, "folder_paths", None) or {}).items():
+            if snapshot_retry:
+                sealed_starts[analyst] = {}
             try:
-                snapshot, manifest = _prerace_snapshot(Path(folder))
+                snapshot, manifest = ticket_snapshot(Path(folder), hk_doc if snapshot_retry else None)
                 hk_snapshots[analyst] = (snapshot, manifest)
+                if snapshot_retry:
+                    races = races_data.get("races_by_analyst", {}).get(analyst, [])
+                    sealed_starts[analyst] = sealed_ticket_starts(races, snapshot, manifest, meeting_data["date"])
                 shadow = json.loads((Path(folder) / "L200C_Shadow" / snapshot.name / "L200C_Shadow.json").read_text(encoding="utf-8"))
                 if shadow.get("snapshot") != snapshot.name:
                     continue
@@ -594,15 +598,20 @@ def _attach_meeting_context(meeting, meeting_data, races_data):
                 continue
     starts, abandoned = _read_race_start_times(meeting)
     watch = _read_race_watch(meeting)
-    for races in (races_data.get("races_by_analyst") or {}).values():
+    for analyst, races in (races_data.get("races_by_analyst") or {}).items():
         for race in races:
             number = str(race.get("race_number"))
-            race.pop("start_time", None)
+            if not snapshot_retry or number in abandoned:
+                race.pop("start_time", None)
             race.pop("abandoned", None)
             race.pop("watch", None)
             if number in watch and number not in abandoned:
                 race["watch"] = watch[number]
-            if number in starts:
+            if analyst in sealed_starts and race.get("start_time") is None and number not in abandoned:
+                sealed = sealed_starts[analyst].get(number)
+                if sealed is not None and starts.get(number, sealed) == sealed:
+                    race["start_time"] = sealed
+            elif number in starts:
                 race["start_time"] = starts[number]
             elif number in abandoned:
                 race["abandoned"] = True
@@ -622,12 +631,13 @@ def _attach_meeting_context(meeting, meeting_data, races_data):
 def _upgrade_open_projections(data, *, now=None):
     """Fill display-only additions on legacy live snapshots without re-parsing a card.
 
-    Bind by public region/date/venue, require identical start times and horse
-    identities, and never copy ranks, prices on horses, race times or results.
+    Bind by region/date/venue, start time and runner identities. A HK race whose
+    clock was lost can recover it from the selected immutable pre-race snapshot.
     Already started races and complete fresh projections are immutable here.
     """
     from services.model_prob_display import race_probabilities
     instant = datetime.now().timestamp() if now is None else now
+    hk_day = datetime.fromtimestamp(instant, ZoneInfo("Asia/Hong_Kong")).date().isoformat()
 
     def upcoming(race):
         start = race.get("start_time")
@@ -688,6 +698,10 @@ def _upgrade_open_projections(data, *, now=None):
         # source folder cannot be matched. Historical started races stay intact.
         for races in (published.get("races_by_analyst") or {}).values():
             for race in races:
+                ticket = race.get("ticket_preview")
+                if (race.get("start_time") is None and not race.get("abandoned") and race.get("horses")
+                        and (region == "hkjc" or not isinstance(ticket, dict) or not ticket.get("pools"))):
+                    race["ticket_preview"] = {"unavailable": True, "notice": "missing_start"}
                 if upcoming(race) and (meta_bad or race.get("abandoned")
                                        or not race.get("horses") or needs(race, region)):
                     race.pop("exotic_shadow", None)
@@ -695,7 +709,9 @@ def _upgrade_open_projections(data, *, now=None):
                     race.pop("ticket_preview", None)
         if meta_bad:
             continue
-        unfinished = {a: [r for r in races if needs(r, region)]
+        unfinished = {a: [r for r in races if needs(r, region) or (
+                          region == "hkjc" and isinstance(day, str) and day >= hk_day and r.get("start_time") is None
+                          and r.get("horses") and not r.get("abandoned"))]
                       for a, races in (published.get("races_by_analyst") or {}).items()}
         if any(unfinished.values()):
             jobs[key] = (item, unfinished)
@@ -738,12 +754,15 @@ def _upgrade_open_projections(data, *, now=None):
                                 for n, horse in field.items()):
                             for n, horse in field.items():
                                 horse["model_probability"] = probs[n]
-            _attach_meeting_context(meeting, dict(item), {"races_by_analyst": fresh})
+            _attach_meeting_context(meeting, dict(item), {"races_by_analyst": fresh}, snapshot_retry=True)
             for analyst, races in old.items():
                 for original, new in zip(races, fresh[analyst]):
                     if (new.get("race_number") != original.get("race_number") or new.get("abandoned")
-                            or new.get("start_time") != original.get("start_time") or not needs(original, region)
                             or not unchanged_field(original, new)):
+                        continue
+                    if region == "hkjc" and original.get("start_time") is None and upcoming(new):
+                        original["start_time"] = new["start_time"]
+                    if new.get("start_time") != original.get("start_time") or not needs(original, region):
                         continue
                     # A missing daily fit blocks tickets, not the independently
                     # validated rank gap. Retry unavailable tickets before the off.

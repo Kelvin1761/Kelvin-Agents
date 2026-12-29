@@ -718,10 +718,10 @@ def publish_forward_board(log_dir: Path) -> int:
                 count = final["settled"] if final else featured_shadow.live_max20_comparison(conn)["live"]["settled"]
                 note = (frozen.get("comparison") or {}).get("verdict_note", "")
                 if interim and not final:
-                    note = f"{first} 注中期判決。{note}"
+                    note = f"{first} 注中期判決：{interim.get('verdict') or '未有紀錄'}。{note}"
                 rows.append(fb.row("shadow_pre_max20", arm.label, arm.experiment, count=count, minimum=target,
                                    unit="注", status=status(count, target, featured.max20_state_key(target)),
-                                   verdict=frozen.get("verdict"), note=note))
+                                   verdict=frozen.get("verdict"), note=note, interim=bool(interim and not final)))
                 continue
             if arm.name == "no_data_gate":
                 continue  # 判決已併入 featured_gated（同日整個 arm 比較）

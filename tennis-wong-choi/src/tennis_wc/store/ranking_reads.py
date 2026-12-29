@@ -9,7 +9,7 @@ import json
 
 from tennis_wc.store.payload_archive import PayloadArchiveError, PayloadArchiveLimit, read_payload
 from tennis_wc.config import get_settings
-from tennis_wc.sources.ranking_dates import normalise_ranking_date, uts_source_date_issue
+from tennis_wc.sources.ranking_dates import OFFICIAL_SOURCES, normalise_ranking_date, uts_source_date_issue
 
 
 # These old normalized feeds are the confirmed requested-date fabrication path.
@@ -23,6 +23,13 @@ ATP_PDF_URL = "https://www.protennislive.com/posting/ramr/singles_entry_numerica
 DATE_SQL = """CASE WHEN length(ranking_date)=8 AND ranking_date NOT GLOB '*[^0-9]*'
     THEN substr(ranking_date,1,4)||'-'||substr(ranking_date,5,2)||'-'||substr(ranking_date,7,2)
     ELSE ranking_date END"""
+
+
+def has_newer_official_rank(conn, pid, tour, day, *, include_day=False):
+    op = ">=" if include_day else ">"
+    return conn.execute(f"""SELECT 1 FROM rankings_history WHERE player_id=? AND (tour=? OR ?='UNKNOWN')
+            AND source_provider IN (?,?,?,?) AND ({DATE_SQL}) {op} ? LIMIT 1""",
+            (pid, tour, tour, *OFFICIAL_SOURCES, day or "")).fetchone() is not None
 
 
 @lru_cache(maxsize=8)

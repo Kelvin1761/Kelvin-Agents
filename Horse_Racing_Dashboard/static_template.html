@@ -5163,10 +5163,14 @@ function renderTicketPreview(analysis, now = Date.now()) {
     return '<div class="wc-empty">有馬退出，等重新計好先再列組合。</div>';
   if (ticket.unavailable && ticket.notice === 'scratch_unknown')
     return '<div class="wc-empty">暫時讀唔到退出名單，核實之後先列組合。</div>';
+  if (ticket.unavailable && ticket.notice === 'missing_start')
+    return '<div class="wc-empty">未能核實開跑時間，暫時未能計算組合。</div>';
   if (ticket.unavailable && ticket.notice === 'awaiting_fit')
     return '<div class="wc-empty">今日嘅連贏、位置 Q 同三重彩仲未校準好，暫時唔列組合。</div>';
   if (ticket.unavailable && ticket.notice === 'fit_unreadable')
     return '<div class="wc-empty">今日嘅校準檔讀唔到，暫時唔列組合。</div>';
+  if (ticket.unavailable && ticket.notice === 'seal_unreadable')
+    return '<div class="wc-empty">未能核實今日嘅組合封存檔，暫時唔列組合。</div>';
   if (ticket.unavailable && ticket.notice === 'not_converged')
     return '<div class="wc-empty">今日嘅校準計唔到穩定結果，今日唔列連贏、位置 Q 同三重彩組合。</div>';
   if (!ticket.pools || ticket.unavailable) return '<div class="wc-empty">組合所需嘅名單或機率未齊，暫時唔列組合。</div>';

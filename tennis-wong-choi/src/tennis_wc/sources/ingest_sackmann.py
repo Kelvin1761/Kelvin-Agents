@@ -186,7 +186,7 @@ def _ingest_row(tour, row, raw_id, provider, dedup_against_provider, now, stats)
         name = row.get(f"{side}_name") or f"Player {provider_id}"
         try:
             return get_or_create_player(provider, provider_id, name, tour, raw_id,
-                                        current_rank=_int_or_none(row.get(f"{side}_rank")))
+                                        current_rank=_int_or_none(row.get(f"{side}_rank")), history_date=match_date)
         except PlayerIdentityConflict as exc:
             exc.provider_id, exc.new_name = provider_id, name
             raise

@@ -26,13 +26,7 @@ from pathlib import Path
 import codex_delegate as delegate
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import wongchoi_paths
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'skills' / 'shared_wong_choi'))
-from run_log import redact as _redact
-
-
-def redact(text):
-    text = _redact(text)
-    return re.sub(r"(?i)(\b(?:https?_)?proxy[\"']?\s*[=:]\s*[\"']?)(?:https?|socks[45]?)://[^\s\",;<>]+", r"\1[redacted]", text)
+from colab_diagnostics import redact, redact_errors
 
 BLOCKED = ('holdout', '_prediction_snapshots', 'prediction_snapshots', '.wongchoi_', '.env', '.key', 'credentials', 'token', 'secret', 'betfair', '.ssh', 'wongchoidata', 'wongchoicontrol')
 DEFAULT_HOLDOUT_AFTER = date(2024, 7, 31)
@@ -748,7 +742,7 @@ def check_tar(path, limit, cutoff=None, allow_unscanned=False, allow_post_holdou
 def git(repo, *args):
     proc = subprocess.run(['git', '--literal-pathspecs', '-C', str(repo), *args], capture_output=True, timeout=120)
     if proc.returncode:
-        raise ValueError(f"git {' '.join(args)} 失敗：{proc.stderr.decode(errors='replace')[-500:]}")
+        raise ValueError(f"git {' '.join(args)} 失敗：{redact(proc.stderr.decode(errors='replace'))[-500:]}")
     return proc.stdout
 
 
@@ -865,7 +859,7 @@ def build_bundle(repo, paths, dest, allow_dirty, repo_commit=None, *, hkjc_stati
     else:
         proc = subprocess.run(['git', '--literal-pathspecs', '-C', str(repo), 'archive', '--format=tar.gz', f'--output={dest}', sha, '--', *paths], capture_output=True, timeout=120)
         if proc.returncode:
-            raise ValueError(f'git archive 失敗：{proc.stderr.decode(errors="replace")[-500:]}')
+            raise ValueError(f'git archive 失敗：{redact(proc.stderr.decode(errors="replace"))[-500:]}')
     if hkjc_static_metadata:
         changes = sanitize_bundle(dest)
         if sanitized is not None:
@@ -1242,9 +1236,9 @@ def _run_job(args, temp, runner):
         ledger.parent.mkdir(parents=True, exist_ok=True)
         record = {**record, **store_inputs(ledger.parent, session, inputs)}
         with ledger.open('a', encoding='utf-8') as f:
-            f.write(json.dumps(record, ensure_ascii=False) + '\n')
+            f.write(json.dumps(redact_errors(record), ensure_ascii=False) + '\n')
     except OSError as exc:
-        print(f'⛔ 記帳失敗：{exc}', file=sys.stderr)
+        print(f'⛔ 記帳失敗：{redact(str(exc))}', file=sys.stderr)
         return 1
     print('完成' if error is None else f'⛔ {error}')
     return 0 if error is None else 1

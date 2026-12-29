@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import date
 
-from tennis_wc.store.db import get_connection
+from tennis_wc.store.db import connection_scope
 from tennis_wc.model.history import active_clause
 from tennis_wc.model.history import clean_history_row
 from tennis_wc.model.history import as_of_clause, as_of_params
@@ -37,7 +37,7 @@ def calculate_big_match_stats(
     as_of_date: date,
     time_window: str,
     *, persist: bool = True, start_time: str | None = None,
-    rank_at=None,
+    rank_at=None, connection=None,
 ) -> dict:
     start = "0001-01-01"
     if time_window == "LAST_52_WEEKS":
@@ -51,7 +51,7 @@ def calculate_big_match_stats(
     if surface:
         query += " AND lower(surface) = lower(?)"
         params.append(surface)
-    with get_connection() as conn:
+    with connection_scope(connection) as conn:
         rows = [clean_history_row(row) for row in conn.execute(query + f" AND {active_clause()}", params).fetchall()]
     big_rows = []
     ranks = []
@@ -79,7 +79,7 @@ def calculate_big_match_stats(
         return result
 
     now = utc_now()
-    with get_connection() as conn:
+    with connection_scope(connection) as conn:
         conn.execute(
             """
             INSERT INTO player_big_match_stats (

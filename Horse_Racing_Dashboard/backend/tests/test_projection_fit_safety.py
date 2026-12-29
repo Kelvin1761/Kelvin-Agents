@@ -206,6 +206,8 @@ def test_parlay_needs_the_complete_card(monkeypatch):
     card = {'1', '2', '3', '4'}
     assert run([1, 2, 3, 4], card)['analyst'] == 'K'
     assert run([1, 2, 3], card) is None and run([1, 3, 4], None) is None
+    for missing in (None, set(), {'1', '2'}, {'1', '3'}):
+        assert run([1, 2, 3], missing) is None
     assert run([1, 2, 3, 4], card, horses=[]) is None
     assert [leg['race'] for leg in run([1, 2, 3, 4], card, abandoned=True)['legs']] == [1, 3, 4]
     # 位置 Q 要七匹或以上：小馬場唔入選，但核對過就唔會令成張唔見
@@ -286,3 +288,35 @@ def test_hk_dist_rejects_missing_card_version_before_attaching(tmp_path, monkeyp
     with pytest.raises(ValueError):
         d._hk_dist({"race_number": 1}, field, (tmp_path, manifest), "2026-01-01", datetime(2026, 1, 1, 1, tzinfo=timezone.utc), {"model_id": "m", "beta_win": 1}, {"model_id": "m"})
     assert all("model_probability" not in h for h in field.values())
+
+
+@pytest.mark.parametrize('bad', [{}, None, {'beta_win': None}])
+def test_hk_invalid_meeting_params_block_fallback_then_recover(monkeypatch, bad):
+    day = '2026-12-23'
+    valid = {'model_id': 'm', 'status': 'ok', 'fit_until': '2026-12-20',
+             'beta_win': .5, 'alpha': 1., 'a': 0., 'gamma': 1., 'n_days': 21}
+    monkeypatch.setattr(d, '_mp', lambda: SimpleNamespace(model_id=lambda _: 'm', WARMUP_DAYS=20))
+    monkeypatch.setattr(d, 'load_params', lambda _: valid)
+    monkeypatch.setattr(d, '_field', lambda race: {})
+    monkeypatch.setattr(d, '_hk_dist', lambda r, f, s, day, at, params, fit: ({}, []))
+    monkeypatch.setattr(d, '_attach_prices', lambda *a, **kw: {'pools': {'Q': {}}})
+    race = {'race_number': 1, 'start_time': datetime(2026, 12, 23, 11, tzinfo=timezone.utc).timestamp(), 'horses': [{}]}
+    joint = {'model_id': 'm', 'fit_until': '2026-12-20', 'lambda2': .8, 'lambda3': .7}
+    doc = {'meeting': day + '_HappyValley', 'params': bad, 'fit': joint}
+    def show():
+        d.attach_tickets(SimpleNamespace(folder_paths={'K': '/synthetic/' + doc['meeting']}),
+                         {'region': 'hkjc', 'date': day}, {'races_by_analyst': {'K': [race]}}, hk_doc=doc,
+                         hk_snapshots={'K': (None, {'created_at': '2026-12-23T01:00:00Z'})})
+        return race['ticket_preview']
+    for _ in range(2):
+        assert show() == {'unavailable': True, 'notice': 'fit_unreadable'}
+    for changed in ({'model_id': 'other'}, {'fit_until': day}, {'fit_until': 'bad'}):
+        doc['params'] = {**valid, **changed}
+        assert show() == {'unavailable': True, 'notice': 'fit_unreadable'}
+    doc['params'] = valid
+    for change in ({'model_id': 'other'}, {'fit_until': day}, {'lambda2': None}, {'lambda3': float('nan')},
+                   {'lambda3': True}, {'calibration_fit_until': '2026-12-19'}):
+        doc['fit'] = {**joint, **change}
+        assert show() == {'unavailable': True, 'notice': 'fit_unreadable'}
+    doc['fit'] = joint
+    assert show()['pools']

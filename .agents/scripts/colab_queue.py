@@ -29,6 +29,7 @@ if str(Path(__file__).resolve().parent) != sys.path[0]:
 import colab_job
 import codex_delegate
 import weekly_scorecard
+from colab_diagnostics import redact_errors
 
 # L4 and CPU measured 2026-12-22; remaining rates are conservative estimates.
 RATES = {'none': .08, 'T4': 1.5, 'L4': 2.8, 'G4': 5., 'A100': 8.}
@@ -79,14 +80,6 @@ def process_start(pid):
         raise RuntimeError('cannot inspect process start time')
     except (OSError, subprocess.SubprocessError) as exc:
         raise RuntimeError('cannot inspect process start time') from exc
-
-
-def redact_errors(value):
-    if isinstance(value, dict):
-        return {k: colab_job.redact(v) if isinstance(v, str) and (k == 'error' or k.endswith('_error')) else redact_errors(v) for k, v in value.items()}
-    if isinstance(value, list):
-        return [redact_errors(v) for v in value]
-    return value
 
 
 def atomic(path, obj):
@@ -1041,7 +1034,7 @@ class Queue:
                         try:
                             self.after_job()
                         except Exception as exc:  # noqa: BLE001 - 判結果壞咗唔可以停隊列
-                            print(f'after_job failed: {type(exc).__name__}: {exc}')
+                            print(f'after_job failed: {type(exc).__name__}: {colab_job.redact(str(exc))}')
             return result
 
     def outputs_ok(self, job, record):
@@ -1165,7 +1158,7 @@ def notify(text):
         result = racing_telegram.send_message(text, audience='primary')
         return bool(result.get('ok')) and result.get('status') == 'sent'      # 停用通知都會回 ok=True
     except Exception as exc:  # noqa: BLE001 - 通知失敗唔可以整停隊列
-        print(f'notify failed: {type(exc).__name__}: {exc}')
+        print(f'notify failed: {type(exc).__name__}: {colab_job.redact(str(exc))}')
         return False
 
 
@@ -1204,7 +1197,7 @@ def tick(q, send=notify):
     def snapshot():
         with q.lock():
             broken.extend(q.quarantine())
-            return {**{s: {j['id']: j for _, j in q.items(s)} for s in STATES}, 'cu': q.total()}
+            return {**{s: {j['id']: redact_errors(j) for _, j in q.items(s)} for s in STATES}, 'cu': q.total()}
 
     stop = threading.Event()
 
@@ -1259,7 +1252,7 @@ def tick(q, send=notify):
     except BlockingIOError:                        # 有人手 run 揸住鎖
         return finish('dormant', 0)
     except Exception as exc:  # noqa: BLE001 - 要寫低同通知，唔可以靜靜死
-        return finish('failed', 1, ('exception', f'隊列出錯：{type(exc).__name__}: {str(exc)[:200]}'))
+        return finish('failed', 1, ('exception', f'隊列出錯：{type(exc).__name__}: {colab_job.redact(str(exc))[:200]}'))
 
 
 def main(argv=None):
@@ -1290,35 +1283,35 @@ def main(argv=None):
                 colab_followup.baseline(q.root)
                 q.after_job = lambda: colab_followup.run(q.root, notify)      # 每完一張即刻判，唔等成轉完
             except Exception as exc:  # noqa: BLE001
-                print(f'followup baseline failed: {type(exc).__name__}: {exc}')
+                print(f'followup baseline failed: {type(exc).__name__}: {colab_job.redact(str(exc))}')
             try:
                 import colab_next_steps
                 colab_next_steps.baseline(q.root, codex_delegate.control_root() / 'learning')
             except Exception as exc:  # noqa: BLE001
-                print(f'next steps baseline failed: {type(exc).__name__}: {exc}')
+                print(f'next steps baseline failed: {type(exc).__name__}: {colab_job.redact(str(exc))}')
             rc = tick(q)
             try:                                       # 跑完自動判結果；判決壞咗唔影響隊列
                 import colab_followup
                 colab_followup.run(q.root, notify)
             except Exception as exc:  # noqa: BLE001
-                print(f'followup failed: {type(exc).__name__}: {exc}')
+                print(f'followup failed: {type(exc).__name__}: {colab_job.redact(str(exc))}')
             try:                                       # 人話解讀＋建議下一步；壞咗唔影響隊列
                 import colab_next_steps
                 colab_next_steps.run(q.root, codex_delegate.control_root() / 'learning', notify)
             except Exception as exc:  # noqa: BLE001
-                print(f'next steps failed: {type(exc).__name__}: {exc}')
+                print(f'next steps failed: {type(exc).__name__}: {colab_job.redact(str(exc))}')
             try:
                 import colab_db
                 colab_db.update(codex_delegate.control_root())
             except Exception as exc:  # noqa: BLE001
-                print(f'colab database update failed: {type(exc).__name__}: {exc}')
+                print(f'colab database update failed: {type(exc).__name__}: {colab_job.redact(str(exc))}')
                 try:
                     latest = q.root / 'latest.json'
                     doc = json.loads(latest.read_text())
                     doc['colab_db_error'] = f'{type(exc).__name__}: {exc}'
                     atomic(latest, doc)
                 except (OSError, ValueError, TypeError) as latest_exc:
-                    print(f'colab database error reporting failed: {latest_exc}')
+                    print(f'colab database error reporting failed: {colab_job.redact(str(latest_exc))}')
             return rc
         elif a.command == 'run-once':
             return q.run_once(a.limit)

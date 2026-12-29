@@ -320,6 +320,9 @@ def test_observation_must_share_folder_with_archived_bytes(tmp_path, monkeypatch
     partial_index_marker(second / 'Results_Brief_2026-12-14.json').touch()
     evidence, errors = reconcile._raw_evidence('2026-12-15')
     assert errors == ['invalid or partial results brief'] and evidence['results_bytes'] is None
+    (second / 'Results_Brief_2026-12-14.json').unlink()
+    evidence, errors = reconcile._raw_evidence('2026-12-15')
+    assert errors == ['invalid or partial results brief'] and evidence['results_bytes'] is None
 
 
 def test_raw_evidence_reads_availability_like_tracking(tmp_path, monkeypatch):

@@ -257,3 +257,16 @@ def test_dashboard_timeout_kills_process_group(tmp_path, monkeypatch):
     monkeypatch.setattr(recovery.os, 'killpg', lambda pid, sig: calls.append(('kill', pid, sig)))
     assert recovery.recover_dashboard('2026-12-18')[0] is False
     assert calls == [('communicate', 1800), ('kill', 12345, recovery.signal.SIGKILL), ('communicate', None)]
+
+
+def test_dashboard_deploy_starts_a_real_process(tmp_path, monkeypatch):
+    """唔 mock Popen：參數錯會令補班一開波就 TypeError（2026-12-29）。"""
+    from scripts import tennis_card_recovery as recovery
+
+    deploy = tmp_path / 'deploy.sh'
+    deploy.write_text('#!/bin/sh\necho out-text\necho err-text >&2\nexit 3\n')
+    deploy.chmod(0o755)
+    monkeypatch.setattr(recovery, 'DASHBOARD_DEPLOY', deploy)
+    ok, detail = recovery.recover_dashboard('2026-12-29')
+    assert not ok
+    assert 'exit 3' in detail and 'out-text' in detail and 'err-text' in detail

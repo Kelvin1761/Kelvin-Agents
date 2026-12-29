@@ -422,6 +422,19 @@ def _odds_source():
     return hkjc_odds_capture
 
 
+def read_seal(path):
+    import json
+    import stat
+    if not stat.S_ISREG(path.lstat().st_mode):
+        raise ValueError('invalid meeting seal file')
+    source = _odds_source()
+    doc = json.loads(path.read_bytes(), object_pairs_hook=source._unique_object,
+                     parse_constant=source._bad_number)
+    if not isinstance(doc, dict):
+        raise ValueError('invalid meeting seal')
+    return doc
+
+
 def _live_window(forecasts, number, origin, now, day):
     from datetime import timedelta
     from hkjc_benter_stage2 import HK, timestamp
@@ -645,9 +658,9 @@ def run_for_meeting(meeting_dir):
 
     with (meeting / '.hkjc_exotic_shadow.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if output.exists():
-            doc = json.loads(output.read_text(encoding='utf-8'))
-        else:
+        try:
+            doc = read_seal(output)
+        except FileNotFoundError:
             try:
                 root = prediction_snapshot_dir(meeting, 'Prediction_Snapshots')
                 candidates = []
@@ -733,6 +746,8 @@ def run_for_meeting(meeting_dir):
                 doc['prediction_sha256'] = _digest(doc['prediction'])
             except SnapshotArchiveOffline:
                 return {'status': 'snapshot_offline'}
+        except (OSError, ValueError, RecursionError):
+            return {'status': 'seal_error', 'path': str(output)}
         try:
             source = _odds_source()
             odds_path = meeting / source.EXOTIC_HISTORY

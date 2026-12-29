@@ -4,7 +4,8 @@ import sys
 from pathlib import Path
 from unittest import mock
 import pytest
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import nba_orchestrator as o
@@ -240,3 +241,159 @@ def test_optional_extractor_field_preserves_exact_original_bytes(tmp_path, inden
     assert digest({**block, **legacy}) == digest({**legacy, **block}) == expected
     assert digest({"meta": legacy["meta"], **block, "players": legacy["players"]}) == expected
     assert digest({"meta": {"new_base": "changed"}, "players": legacy["players"], **block}) != expected
+
+
+def cache_fallback(inputs, block):
+    odds, extractor, report, cache = inputs
+    data = json.loads(extractor.read_text())
+    data['meta'].update(season_phase='REGULAR', date=(datetime.now(timezone.utc) + timedelta(hours=1)).isoformat())
+    data['new_base'] = block
+    extractor.write_text(json.dumps(data))
+    cache.write_text(json.dumps({'inputs': o.report_inputs(str(odds), str(extractor)),
+                                 'report': o._file_digest(report)}))
+    from nba_engine import new_base
+    _, missing, reason, _ = new_base.game_probabilities(data)
+    side = Path(str(report) + '.market_legs.json')
+    payload = json.loads(side.read_text())
+    payload.update(featured_official={'featured': []}, legs=[{'official_source': 'legacy',
+                   'official_reason': next(iter(missing.values()), reason)}])
+    side.write_text(json.dumps(payload))
+    return side
+
+
+@pytest.fixture
+def local_model(monkeypatch):
+    from nba_engine import new_base
+    model = mock.Mock(model_id='test-model')
+    monkeypatch.setattr(new_base, 'load_model', lambda: model)
+
+
+def retry_game(inputs):
+    odds = inputs[0]
+    return o.process_single_game('MEM_CHI', str(odds), str(odds.parent), '2026-12-29')
+
+
+def test_retry_regenerates_fallback_report_then_reuses_recovered_game(inputs, local_model):
+    _, extractor, _, _ = inputs
+    side = cache_fallback(inputs, {'status': 'history_incomplete', 'source': {'games_missing_box': 1}})
+    def run(script, *args, **kwargs):
+        if script == o.NBA_EXTRACTOR:
+            data = json.loads(extractor.read_text())
+            data['new_base'] = {'status': 'available'}
+            extractor.write_text(json.dumps(data))
+        if script == o.GENERATE_REPORTS:
+            assert json.loads(extractor.read_text())['new_base']['status'] == 'available'
+            payload = json.loads(side.read_text())
+            payload['legs'] = [{'official_source': 'new_base'}]
+            side.write_text(json.dumps(payload))
+        return True
+    with mock.patch.object(o, 'run_script', side_effect=run) as calls:
+        for _ in range(2):
+            assert retry_game(inputs)
+        scripts = [call.args[0] for call in calls.call_args_list]
+        assert scripts.count(o.NBA_EXTRACTOR) == scripts.count(o.GENERATE_REPORTS) == 1
+
+
+def test_intentional_non_m3_legacy_leg_is_cacheable(inputs, monkeypatch):
+    odds, extractor, report, _ = inputs
+    monkeypatch.setenv('WC_NBA_NEW_BASE', '1')
+    side = Path(str(report) + '.market_legs.json')
+    payload = json.loads(side.read_text())
+    payload.update(featured_official={'featured': []}, legs=[
+        {'official_source': 'new_base'}, {'official_source': 'legacy', 'official_reason': 'not_m3:m2'}])
+    side.write_text(json.dumps(payload))
+    assert o.report_cache_current(str(report), str(odds), str(extractor))
+
+
+@pytest.mark.parametrize('trees_restored', [False, True])
+def test_empty_model_directory_uses_verified_fallback_without_espn(inputs, tmp_path, monkeypatch, trees_restored):
+    from nba_new_base_features import game_context
+    monkeypatch.setenv('WC_NBA_NEW_BASE_DIR', str(tmp_path / 'absent'))
+    block = game_context('2026-27', '12/28/2026', date(2026, 12, 29),
+                         {'season': {'type': 2}, 'away': {'abbreviation': 'MEM', 'id': '29'},
+                          'home': {'abbreviation': 'CHI', 'id': '4'}}, {})
+    assert block['status'] == 'prior_unavailable:prior_file_missing'
+    side = cache_fallback(inputs, block)
+    assert json.loads(side.read_bytes())['legs'][0]['official_reason'] == 'package:' + block['status']
+    if trees_restored:
+        from nba_engine import new_base
+        monkeypatch.setattr(new_base, 'load_model', lambda: SimpleNamespace(model_id='restored'))
+    with mock.patch.object(o, 'run_script', side_effect=lambda script, *a, **kw: script == o.VALIDATE_OUTPUT) as run:
+        for _ in range(2):
+            assert retry_game(inputs)
+        assert [call.args[0] for call in run.call_args_list] == [o.VALIDATE_OUTPUT] * 2
+
+
+@pytest.mark.parametrize('status', ['history_incomplete', 'team_id_unknown', 'prior_season_mismatch', 'error'])
+def test_failed_optional_refresh_keeps_verified_fallback(inputs, local_model, status):
+    cache_fallback(inputs, {'status': status})
+    with mock.patch.object(o, 'run_script', side_effect=lambda script, *a, **kw: script == o.VALIDATE_OUTPUT) as run:
+        assert retry_game(inputs)
+        assert [c.args[0] for c in run.call_args_list] == [o.NBA_EXTRACTOR, o.VALIDATE_OUTPUT]
+
+
+@pytest.mark.parametrize('change', ['odds', 'report', 'quote', 'availability', 'tip', 'validator', 'partial_write'])
+def test_failed_optional_refresh_still_enforces_publication_checks(inputs, local_model, monkeypatch, change):
+    odds, extractor, report, _ = inputs
+    cache_fallback(inputs, {'status': 'history_incomplete'})
+    def run(script, *args, **kw):
+        if script == o.NBA_EXTRACTOR:
+            if change == 'odds':
+                odds.write_text(odds.read_text() + ' ')
+            if change == 'report':
+                report.write_text(report.read_text() + ' ')
+            if change == 'partial_write':
+                extractor.write_text('{')
+            if change == 'quote':
+                monkeypatch.setattr(o, 'report_quotes_current', lambda *_: False)
+            if change == 'availability':
+                monkeypatch.setattr(o, 'availability_current', lambda *_: False)
+            if change == 'tip':
+                data = json.loads(extractor.read_text())
+                tip = datetime.fromisoformat(data['meta']['date'])
+                monkeypatch.setattr(o, 'datetime', SimpleNamespace(
+                    datetime=mock.Mock(now=lambda tz: tip), timezone=timezone))
+        return script == o.VALIDATE_OUTPUT and change != 'validator'
+    with mock.patch.object(o, 'run_script', side_effect=run):
+        assert not retry_game(inputs)
+
+
+def test_persistent_player_gap_regenerates_once_and_recovers_from_changed_features(inputs, local_model):
+    block = {'status': 'available', 'missing': {'CHI': {'1': 'history_lt5'}}}
+    side = cache_fallback(inputs, block)
+    _, extractor, _, _ = inputs
+    def run(script, *args, **kw):
+        assert script != o.NBA_EXTRACTOR
+        if script == o.GENERATE_REPORTS and not json.loads(extractor.read_bytes())['new_base']['missing']:
+            payload = json.loads(side.read_bytes())
+            payload['legs'] = [{'official_source': 'new_base'}]
+            side.write_text(json.dumps(payload))
+        return True
+    with mock.patch.object(o, 'run_script', side_effect=run) as calls:
+        assert retry_game(inputs) and retry_game(inputs)
+        assert [c.args[0] for c in calls.call_args_list].count(o.GENERATE_REPORTS) == 1
+        data = json.loads(extractor.read_text())
+        data['new_base'].update(missing={}, features={'CHI': {'1': {'minutes': 32}}})
+        extractor.write_text(json.dumps(data))
+        assert retry_game(inputs) and retry_game(inputs)
+        assert [c.args[0] for c in calls.call_args_list].count(o.GENERATE_REPORTS) == 2
+
+
+def test_cached_model_failure_recovers_locally_when_trees_return(inputs, monkeypatch, tmp_path):
+    from nba_engine import new_base
+    monkeypatch.setenv('WC_NBA_NEW_BASE_DIR', str(tmp_path / 'absent'))
+    side = cache_fallback(inputs, {'status': 'available'})
+    payload = json.loads(side.read_text())
+    assert payload['legs'][0]['official_reason'] == 'model_unavailable:file_missing'
+    def run(script, *args, **kwargs):
+        assert script != o.NBA_EXTRACTOR
+        if script == o.GENERATE_REPORTS:
+            payload['legs'] = [{'official_source': 'new_base'}]
+            side.write_text(json.dumps(payload))
+        return True
+    with mock.patch.object(o, 'run_script', side_effect=run) as calls:
+        assert retry_game(inputs)
+        assert [c.args[0] for c in calls.call_args_list] == [o.VALIDATE_OUTPUT]
+        monkeypatch.setattr(new_base, 'load_model', lambda: SimpleNamespace(model_id='restored'))
+        assert retry_game(inputs) and retry_game(inputs)
+        assert [c.args[0] for c in calls.call_args_list].count(o.GENERATE_REPORTS) == 1

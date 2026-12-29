@@ -180,3 +180,20 @@ def test_judge_registered_under_unknown_id_is_reported(root, tmp_path):
     assert cf.run(root, lambda t: sent.append(t) or True) == 1
     assert state(root, 'typo')['status'] == 'error' and 'typo' in sent[-1]
     assert cf.run(root, lambda t: sent.append(t) or True) == 0
+
+
+def test_failed_judge_error_safe_in_retry_and_old_notification(root, tmp_path):
+    cf.register(root, 'a', judge(tmp_path, 'raise ValueError("token=fixture_private")'))
+    finish(root, 'a')
+    folder = root / 'judges/a'
+    sent = []
+    notify = lambda message: sent.append(message) or False
+    for _ in range(cf.MAX_TRIES):
+        cf.run(root, notify)
+        assert 'fixture_private' not in (folder / 'output.txt').read_text()
+        assert 'fixture_private' not in (folder / 'state.json').read_text()
+    old = {**state(root, 'a'), 'text': 'old token=fixture_private'}
+    (folder / 'state.json').write_text(json.dumps(old))
+    cf.run(root, notify)
+    assert sent and all('fixture_private' not in text for text in sent)
+    assert state(root, 'a') == old

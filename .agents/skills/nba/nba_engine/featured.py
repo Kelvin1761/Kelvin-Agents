@@ -46,6 +46,12 @@ NEW_BASE_LABEL = "試上線・forward 監察中"
 NEW_BASE_TOOLTIP = "比舊底準：−0.00063 [−0.00124,+0.00001]，未證明贏到莊家"
 
 
+def probability_label(trial):
+    if trial:
+        return "大細盤精選：市場＋新模型（缺資料時用原有機率）"
+    return "大細盤精選：原有里程碑模型（按分鐘資料用 MS4／MS3／MS2，缺資料時用 MS 或 C）"
+
+
 def official_card_fields(payload):
     """正式卡嘅選擇。冇正式新欄嘅舊封存照用原有資料。"""
     return payload.get("featured_official", payload)

@@ -509,3 +509,22 @@ def test_unverified_manual_link_is_labelled(tmp_path, monkeypatch):
     db.update(tmp_path, tmp_path / 'db.sqlite')
     row = db.export(tmp_path / 'db.sqlite')['rows'][0]
     assert row['followup'] == db.MANUAL_UNVERIFIED and '未核實' in row['result']
+
+
+def test_legacy_error_safe_in_index_and_read_only_show(tmp_path):
+    import sqlite3
+    source = tmp_path / 'colab_queue/failed/fixture.json'
+    source.parent.mkdir(parents=True)
+    raw = json.dumps({'id': 'fixture', 'title': 'ordinary', 'error': 'upload token=fixture_private'})
+    source.write_text(raw)
+    target = tmp_path / 'db.sqlite'
+    db.update(tmp_path, target)
+    with sqlite3.connect(target) as con:
+        assert 'fixture_private' not in con.execute('SELECT data FROM jobs').fetchone()[0]
+        con.execute('UPDATE jobs SET data=?', (raw,))
+    for _ in range(2):
+        entry, = db.rows(target)
+        assert 'fixture_private' not in entry['error'] and entry['title'] == 'ordinary'
+    with sqlite3.connect(target) as con:
+        assert con.execute('SELECT data FROM jobs').fetchone()[0] == raw
+    assert source.read_text() == raw

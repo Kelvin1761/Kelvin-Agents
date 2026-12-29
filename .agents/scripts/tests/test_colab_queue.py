@@ -2475,3 +2475,60 @@ def test_tennis_phase2_columns_registered_exactly(env, tmp_path):
 def test_tennis_phase2_rejects_unlisted_columns(env, tmp_path, header):
     with pytest.raises(ValueError):
         _add(env, _domain_csv(tmp_path, 'tennis', header=header, cell='1'), 'tennis')
+
+def test_old_failed_queue_entry_is_safe_on_every_read(env, monkeypatch, capsys):
+    queue, _, _, _ = env
+    path = queue.root / 'failed' / 'old.json'
+    raw = json.dumps({'id': 'old', 'title': 'normal', 'error': 'upload token=fixture_private'})
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(raw)
+    for _ in range(2):
+        monkeypatch.setattr(cq, 'Queue', lambda: queue)
+        assert cq.main(['list']) == 0
+        item, = json.loads(capsys.readouterr().out)['failed']
+        assert item['title'] == 'normal' and 'upload' in item['error']
+        assert 'fixture_private' not in item['error']
+        assert path.read_text() == raw
+
+
+def test_exception_redacted_before_latest_and_summary(env, monkeypatch):
+    queue, _, _, _ = env
+    def fail():
+        raise ValueError('fixture failure --authorization fixture_private')
+    monkeypatch.setattr(queue, 'quarantine', fail)
+    messages = []
+    assert cq.tick(queue, send=lambda message: messages.append(message) or True) == 1
+    for text in [*messages, (queue.root / 'latest.json').read_text()]:
+        assert 'fixture failure' in text and 'fixture_private' not in text
+
+
+def test_nested_command_errors_are_safe_without_changing_normal_arguments(tmp_path):
+    file = tmp_path / 'job.json'
+    cq.atomic(file, {'errors': ['upload access_token=https://proxy.invalid/path?mode=test&next=fixture_private', {'error': 'exit code 17', 'access_token': 'fixture_private2',
+                                                     'auth': 'fixture_private', 'code': 'fixture_private'}],
+                     'args': {'url': 'https://public.invalid/job'}})
+    contents = file.read_text()
+    assert cq.capacity_failure({'error_stage': 'new', 'error': cq.colab_job.redact('HTTP status code=503')})
+    assert 'fixture_private' not in contents and 'exit code 17' in contents
+    assert json.loads(contents)['args'] == {'url': 'https://public.invalid/job'}
+
+
+def test_redacted_capacity_code_survives_queue_recovery(tmp_path):
+    path = tmp_path / 'run.json'
+    record = {'error_stage': 'new', 'error': 'error code: 503 --authorization fixture_private'}
+    for _ in range(2):
+        cq.atomic(path, record)
+        record = json.loads(path.read_text())
+        assert 'fixture_private' not in record['error']
+        assert cq.capacity_failure(record)
+    for auth in ('code=503', 'error code: 503-private', 'oauth_code=503'):
+        assert '503' not in cq.colab_job.redact(auth)
+
+
+def test_structured_authorization_arguments_in_error_only(tmp_path):
+    path = tmp_path / 'run.json'
+    args = ['--auth', 'fixture_private', '--code', 'fixture_code']
+    cq.atomic(path, {'error': {'argv': args, 'oauth_code': ['fixture_code']}, 'args': {'retries': 2}})
+    data = json.loads(path.read_text())
+    assert 'fixture_' not in json.dumps(data)
+    assert data['args'] == {'retries': 2}

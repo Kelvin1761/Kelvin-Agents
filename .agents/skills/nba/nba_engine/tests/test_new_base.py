@@ -638,3 +638,14 @@ def test_player_estimates_from_the_single_scored_distribution(monkeypatch, case)
     assert load.call_count == int(case != "off")
     assert "new_base_estimates" not in payload["selection_diagnostics"]
     assert not any("new_base_estimates" in row for row in payload["legs"])
+
+
+def test_report_header_identifies_featured_probability_without_relabelling_sgm(monkeypatch):
+    from nba_engine import featured
+    odds, package = _game_m3(monkeypatch)
+    diagnostics = {'featured_official': {'featured': [], 'featured_backfill': [],
+                   'label': featured.NEW_BASE_LABEL, 'tooltip': featured.NEW_BASE_TOOLTIP}}
+    text = report.render(odds, package, [], [], None, diagnostics)
+    assert '市場＋新模型' in text and '市場＋S2' not in text
+    legacy = report.render(odds, package, [], [], None, {})
+    assert '市場＋新模型' not in legacy and all(name in legacy for name in ('MS4', 'MS3', 'MS2'))

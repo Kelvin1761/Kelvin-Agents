@@ -139,8 +139,18 @@ def test_unarchived_history_and_atomic_read(tmp_path, monkeypatch):
          'settlement_contract': {'player': 'A', 'stat': 'PTS', 'line': 20}}]})
     marker = helper.partial_index_marker(path)
     marker.touch()
+    with monkeypatch.context() as patch:
+        original = Path.read_bytes
+        def guarded(file):
+            assert file != path, 'marked primary must not be read'
+            return original(file)
+        patch.setattr(Path, 'read_bytes', guarded)
+        blocked = exporter.export_nba_settlements(folder)
+    assert not blocked['settlements'] and 'nba_results_index_partial' in blocked['warnings']
+    path.rename(folder / 'Results_Brief_2026-11-30.json')
     blocked = exporter.export_nba_settlements(folder)
     assert not blocked['settlements'] and 'nba_results_index_partial' in blocked['warnings']
+    (folder / 'Results_Brief_2026-11-30.json').rename(path)
     marker.unlink()
     baseline = exporter.export_nba_settlements(folder)
     ledger.append_rows(root, day, [{'row_type': 'settlement', 'game_tag': 'BOS_NYK', 'player': 'A',

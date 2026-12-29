@@ -876,3 +876,30 @@ def test_cap3_final_keeps_legacy_comparison_and_reports_observed_state_failures(
     else:
         assert "輪狀態讀唔到" not in message
     assert state["cap3:250"]["message"] == message
+
+
+def test_max20_board_shows_interim_until_final(tmp_path, monkeypatch, conn):
+    from contextlib import nullcontext
+    from tennis_wc.publish import telegram
+    from tennis_wc.store import db
+    monkeypatch.setattr(db, 'get_connection', lambda: nullcontext(conn))
+    monkeypatch.setenv('WC_FORWARD_BOARD_ROOT', str(tmp_path / 'board'))
+    state = {}
+    for count, checkpoint in ((599, None), (600, S.LIVE_MAX20_INTERIM),
+                              (S.LIVE_MAX20_FINAL - 1, S.LIVE_MAX20_INTERIM),
+                              (S.LIVE_MAX20_FINAL, S.LIVE_MAX20_FINAL)):
+        monkeypatch.setattr(S, 'live_max20_comparison', lambda conn: {'live': {'settled': count}})
+        if checkpoint:
+            state[F.max20_state_key(checkpoint)] = {'settled': checkpoint, 'verdict': '保留'}
+        (tmp_path / telegram.FORWARD_STATE).write_text(json.dumps(state))
+        telegram.publish_forward_board(tmp_path)
+        rows = json.loads((tmp_path / 'board/tennis.json').read_text())['tests']
+        row = next(row for row in rows if row['key'] == 'shadow_pre_max20')
+        assert row['count'] == count
+        assert bool(row.get('interim')) == (checkpoint == S.LIVE_MAX20_INTERIM)
+        if checkpoint:
+            assert row['verdict'] == '保留'
+        if checkpoint == S.LIVE_MAX20_INTERIM:
+            assert '600 注中期判決' in row['note'] and row['verdict'] in row['note']
+        if checkpoint == S.LIVE_MAX20_FINAL:
+            assert row['status'] == 'decided'

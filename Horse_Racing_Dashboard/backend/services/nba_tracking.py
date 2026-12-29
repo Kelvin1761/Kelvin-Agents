@@ -1018,6 +1018,8 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
                 odds = json.loads(odds_path.read_text())
                 if nba_report_sidecar(report):
                     featured_seen.add(tag)
+                    if featured_trial and day > featured_trial['day']:
+                        featured_trial = None
                     if 'featured_official' in sidecar:
                         if official_featured:
                             sidecar = sidecar['featured_official']
@@ -1158,13 +1160,14 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
         featured_clv = nba_featured_clv.summary(featured_records)
     except Exception:
         pass
+    from nba_engine.featured import probability_label
     result = {'schema_version':2, 'inception_date':TRACKING_START_DATE, 'basis':'first_verified_formal_or_steady_research', 'stake_dollars':1,
             'status':'valid' if folders else 'unavailable', 'generated_at':datetime.now(timezone.utc).isoformat(),
             'covered_dates':sorted(folders), 'records':records, 'no_prediction': no_prediction,
             # EXP-20261110-01 大細盤精選 paper bets: kept apart so the ROI board, the steady
             # stop-loss and the SGM views (which all read `records`) never see them.
-            'model_label':'模型：MS2（市場＋S2，2026-11-29 起；舊 MS 做對照）',
-            'model_tooltip':'EXP-20261127-41：發佈機率改用 MS2；盈利 forward 比較 MS2 同舊 MS，28 日＋600 注判一次',
+            'model_label':probability_label(bool(featured_trial)),
+            'model_tooltip':featured_trial['tooltip'] if featured_trial else '取自已發佈嘅里程碑模型機率',
             **({'featured_trial': featured_trial} if featured_trial else {}),
             'featured_records':featured_records, 'featured_clv':featured_clv, 'featured_inception_date':FEATURED_START_DATE,
             'ladbrokes_records': ladbrokes_records, 'ladbrokes_activity': list(ladbrokes_activity.values()),

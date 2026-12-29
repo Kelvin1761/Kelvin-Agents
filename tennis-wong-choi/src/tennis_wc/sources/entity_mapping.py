@@ -7,8 +7,10 @@ from contextlib import nullcontext
 from datetime import datetime
 
 from tennis_wc.store.db import get_connection
+from tennis_wc.store.ranking_reads import has_newer_official_rank
 from tennis_wc.model.history import active_clause
 from tennis_wc.sources.raw_response_store import utc_now
+from tennis_wc.sources.name_matching import normalise_player_name as identity_name
 
 
 _PLACEHOLDER_PLAYER_NAMES = {
@@ -31,8 +33,6 @@ class PlayerIdentityConflict(ValueError):
 
 
 def _identity_agrees(row, name: str, tour: str, *, allow_middle_omission: bool = False) -> bool:
-    from tennis_wc.sources.name_matching import normalise_player_name as identity_name
-
     old_tokens = identity_name(row["name"]).split()
     new_tokens = identity_name(name).split()
     same_name = (set(old_tokens) == set(new_tokens) or (
@@ -169,17 +169,61 @@ def _proven_merged_source_target(conn, row, name: str, tour: str) -> int | None:
     return None
 
 
-def _existing_player_choice(conn, provider_name: str, provider_player_id: str, name: str, tour: str):
-    """The existing selection policy, without changing a player or alias."""
-    row = conn.execute(
+def _provider_player(conn, provider_name, provider_player_id):
+    return conn.execute(
         """SELECT pe.internal_entity_id, pe.entity_name, p.name, p.tour FROM provider_entities pe
         JOIN players p ON p.id = pe.internal_entity_id
         WHERE pe.provider_name=? AND pe.entity_type='player' AND pe.provider_entity_id=?""",
         (provider_name, provider_player_id),
     ).fetchone()
+
+
+def _player_choice(conn, provider, key, name, tour):
+    from tennis_wc.sources.identity import terminal_canonical_id
+
+    alias = None
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE name='player_aliases' AND type='table'").fetchone():
+        alias = conn.execute("SELECT canonical_player_id FROM player_aliases WHERE alias_norm=? AND source='official_ranking'",
+                             (identity_name(name),)).fetchone()
+    if not alias:
+        row, pid = _existing_player_choice(conn, provider, key, name, tour)
+        return row, pid, name
+
+    pid = terminal_canonical_id(conn, alias[0])
+    player = conn.execute("SELECT name,tour FROM players WHERE id=?", (pid,)).fetchone()
+    if not player or tour not in ("UNKNOWN", player["tour"]):
+        raise PlayerIdentityConflict("official alias conflicts with player tour")
+    row = _provider_player(conn, provider, key)
+    if row:
+        allowed = {identity_name(name), identity_name(player["name"])}
+        if (terminal_canonical_id(conn, row["internal_entity_id"]) != pid or
+                any(identity_name(row[k]) not in allowed for k in ("name", "entity_name"))):
+            raise PlayerIdentityConflict("official alias conflicts with provider mapping")
+        # Keep the original source binding. Terminal validation uses its certified new name.
+        return row, row["internal_entity_id"], player["name"]
+    return None, pid, player["name"]
+
+
+def _anchored_name(conn, pid):
+    official = conn.execute("""SELECT 1 FROM provider_entities WHERE entity_type='player' AND internal_entity_id=?
+        AND (provider_entity_id LIKE 'atp_pdf:%' OR (provider_entity_id GLOB 'wta:[0-9]*'
+             AND substr(provider_entity_id,5) NOT GLOB '*[^0-9]*')) LIMIT 1""", (pid,)).fetchone()
+    if official:
+        return True
+    has_log = conn.execute("SELECT 1 FROM sqlite_master WHERE name='player_merge_log'").fetchone()
+    return has_log and conn.execute("SELECT 1 FROM player_merge_log WHERE canonical_player_id=? LIMIT 1", (pid,)).fetchone()
+
+
+def _existing_player_choice(conn, provider_name: str, provider_player_id: str, name: str, tour: str):
+    """The existing selection policy, without changing a player or alias."""
+    row = _provider_player(conn, provider_name, provider_player_id)
     if row is None:
         matched = _canonical_player_row(conn, name, tour)
         return None, int(matched["id"]) if matched else None
+    if row["entity_name"] and not _identity_agrees(
+            {"name": row["entity_name"], "tour": tour}, name, tour, allow_middle_omission=True):
+        raise PlayerIdentityConflict(f"provider player identity changed: {provider_name}/{provider_player_id}: "
+                                     f"{row['entity_name']!r} -> {name!r}", old_name=row["entity_name"])
     if not _identity_agrees(row, name, tour, allow_middle_omission=True):
         target = _proven_merged_source_target(conn, row, name, tour)
         if target is not None:
@@ -187,14 +231,32 @@ def _existing_player_choice(conn, provider_name: str, provider_player_id: str, n
         raise PlayerIdentityConflict(f"provider player identity changed: {provider_name}/{provider_player_id}: "
                                      f"{row['name']!r} -> {name!r}", old_name=row["name"])
     player_id = int(row["internal_entity_id"])
+    if not _identity_agrees(row, name, tour) and _anchored_name(conn, player_id):
+        from tennis_wc.sources.identity import terminal_canonical_id
+        target = terminal_canonical_id(conn, player_id)
+        canonical_name = conn.execute("SELECT name FROM players WHERE id=?", (target,)).fetchone()
+        if target == player_id or not canonical_name or identity_name(canonical_name[0]) != identity_name(name):
+            raise PlayerIdentityConflict("new provider spelling conflicts with an established identity", old_name=row["name"])
+    # A publication key is already bound. Name popularity must not reassign it.
+    if provider_name in ("composite", "official_rankings") and (
+            provider_player_id.startswith("atp_pdf:") or
+            provider_player_id.startswith("wta:") and provider_player_id[4:].isdigit()):
+        return row, player_id
     canonical = _canonical_player_row(conn, name, tour, exclude_id=player_id)
     if canonical is not None:
+        from tennis_wc.sources.identity import terminal_canonical_id
+        if (identity_name(row["name"]) != identity_name(name)
+                and terminal_canonical_id(conn, canonical["id"]) != terminal_canonical_id(conn, player_id)):
+            raise PlayerIdentityConflict("incoming full name already identifies another player", old_name=row["name"])
         current_history = conn.execute(
             f"SELECT COUNT(*) FROM player_match_history WHERE player_id=? AND {active_clause()}",
             (player_id,),
         ).fetchone()[0]
         if (str(row["tour"] or "UNKNOWN").upper() == "UNKNOWN"
                 or int(canonical["history_rows"] or 0) > int(current_history or 0)):
+            from tennis_wc.sources.identity import merge_holds
+            if {player_id, canonical["id"]} & merge_holds(conn):
+                raise PlayerIdentityConflict("cannot rebind a player with unresolved source history")
             player_id = int(canonical["id"])
     return row, player_id
 
@@ -203,8 +265,7 @@ def existing_player_id(conn, provider_name: str, provider_player_id: str, name: 
     """Read-only preflight using the same choice/terminal checks as ingestion."""
     name = str(name).strip()
     tour = str(tour or "UNKNOWN").strip().upper()
-    _, player_id = _existing_player_choice(conn, provider_name, str(provider_player_id).strip(),
-                                          name, tour)
+    _, player_id, name = _player_choice(conn, provider_name, str(provider_player_id).strip(), name, tour)
     return _terminal_player_id(conn, player_id, name, tour) if player_id is not None else None
 
 
@@ -218,7 +279,7 @@ def get_or_create_player(
     overall_elo: float | None = None,
     surface_elo: dict | None = None,
     *,
-    connection=None,
+    connection=None, history_date=None,
 ) -> int:
     if not valid_player_identity(provider_player_id, name):
         raise ValueError(
@@ -230,11 +291,19 @@ def get_or_create_player(
     tour = str(tour or "UNKNOWN").strip().upper()
     now = utc_now()
     with nullcontext(connection) if connection is not None else get_connection() as conn:
-        row, player_id = _existing_player_choice(conn, provider_name, provider_player_id, name, tour)
+        row, player_id, name = _player_choice(conn, provider_name, provider_player_id, name, tour)
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
+        live = conn.execute("SELECT internal_entity_id,entity_name FROM provider_entities WHERE provider_name=? "
+                            "AND entity_type='player' AND provider_entity_id=?", (provider_name, provider_player_id)).fetchone()
+        if (tuple(live) if live else None) != ((row["internal_entity_id"], row["entity_name"]) if row else None):
+            raise PlayerIdentityConflict("provider player alias changed during resolution")
+        if history_date and current_rank is not None and player_id is not None:
+            target = _terminal_player_id(conn, player_id, name, tour)
+            if has_newer_official_rank(conn, target, tour, history_date, include_day=True):
+                current_rank = None
         if row:
             if player_id != int(row["internal_entity_id"]):
-                if not conn.in_transaction:
-                    conn.execute("BEGIN")
                 conn.execute("SAVEPOINT tennis_player_alias_rebind")
                 try:
                     changed = conn.execute(
@@ -249,23 +318,26 @@ def get_or_create_player(
                     if (not _identity_agrees(row, name, tour, allow_middle_omission=True)
                             and _proven_merged_source_target(conn, row, name, tour) != player_id):
                         raise PlayerIdentityConflict("merge receipt changed during resolution")
+                    _terminal_player_id(conn, player_id, name, tour)
                 except BaseException:
                     conn.execute("ROLLBACK TO SAVEPOINT tennis_player_alias_rebind")
                     conn.execute("RELEASE SAVEPOINT tennis_player_alias_rebind")
                     raise
                 else:
                     conn.execute("RELEASE SAVEPOINT tennis_player_alias_rebind")
+            player_id = _terminal_player_id(conn, player_id, name, tour)
             target = conn.execute("SELECT name, tour FROM players WHERE id = ?", (player_id,)).fetchone()
             richer_name = None
             if target and _identity_agrees(target, name, tour, allow_middle_omission=True):
                 old_name = target["name"]
                 accents = lambda value: sum(unicodedata.combining(c) != 0 for c in unicodedata.normalize("NFD", value))
                 if len(name) > len(old_name) or (len(name) == len(old_name) and accents(name) > accents(old_name)):
-                    richer_name = name
+                    if identity_name(name) == identity_name(old_name) or not _anchored_name(conn, player_id):
+                        richer_name = name
             conn.execute(
                 """
                 UPDATE players
-                SET name = COALESCE(?, name), tour = ?, current_rank = COALESCE(?, current_rank),
+                SET name = COALESCE(?, name), tour = COALESCE(NULLIF(?, 'UNKNOWN'), tour), current_rank = COALESCE(?, current_rank),
                     overall_elo = COALESCE(?, overall_elo),
                     surface_elo_json = COALESCE(?, surface_elo_json),
                     raw_response_id = ?, updated_at = ?
@@ -285,6 +357,7 @@ def get_or_create_player(
             return _terminal_player_id(conn, player_id, name, tour)
 
         if player_id is not None:
+            player_id = _terminal_player_id(conn, player_id, name, tour)
             conn.execute(
                 """
                 UPDATE players

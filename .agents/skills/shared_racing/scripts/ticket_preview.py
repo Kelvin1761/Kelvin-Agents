@@ -14,6 +14,15 @@ import numpy as np
 from exotic_probability import ipf, joint, project_top3
 
 
+def fit_coefficients(fit, day):
+    if date.fromisoformat(fit['fit_until']) >= date.fromisoformat(day):
+        raise ValueError('fit must predate the meeting')
+    coeffs = [fit[key] for key in ('lambda2', 'lambda3')]
+    if not all(type(c) in (int, float) and 0 <= c <= 2 for c in coeffs):
+        raise ValueError('invalid coefficients')
+    return coeffs
+
+
 def distribution(numbers, win, top3, fit, day):
     """Return the three pools from one ordered top-three distribution.
 
@@ -24,11 +33,7 @@ def distribution(numbers, win, top3, fit, day):
     n = len(ids)
     if not 4 <= n <= 32 or len(set(ids)) != n or any(type(i) is not int or i < 1 for i in ids):
         raise ValueError('invalid field')
-    if date.fromisoformat(fit['fit_until']) >= date.fromisoformat(day):
-        raise ValueError('fit must predate the meeting')
-    coeffs = [float(fit[key]) for key in ('lambda2', 'lambda3')]
-    if not all(0 <= c <= 2 for c in coeffs):
-        raise ValueError('invalid coefficients')
+    coeffs = fit_coefficients(fit, day)
     f, top = np.asarray(win, dtype=float), np.asarray(top3, dtype=float)
     if (f.shape != (n,) or top.shape != (n,) or not np.isfinite(f).all()
             or not np.isfinite(top).all() or np.any(f <= 0) or np.any(top <= 0)

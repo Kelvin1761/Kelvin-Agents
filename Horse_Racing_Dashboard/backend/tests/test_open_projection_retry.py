@@ -161,7 +161,7 @@ def test_only_legacy_hk_three_order_open_card_rebuilt(board, monkeypatch):
     meeting = SimpleNamespace(date=meta['date'], venue='ShaTin', region=SimpleNamespace(value='hkjc'))
     monkeypatch.setattr(generator, 'discover_meetings', lambda: [meeting])
     hits = []
-    def simulate(m, info, payload):
+    def simulate(m, info, payload, **kwargs):
         r = payload["races_by_analyst"]["Kelvin"][0]
         hits.append(r["race_number"])
         assert "ticket_preview" not in r
@@ -189,7 +189,7 @@ def test_open_hk_swap_without_race_binding_retries(board, monkeypatch, old_bindi
     meeting = SimpleNamespace(date=meta['date'], venue='ShaTin', region=SimpleNamespace(value='hkjc'))
     monkeypatch.setattr(generator, 'discover_meetings', lambda: [meeting])
     calls = []
-    def refresh(_meeting, _meta, payload):
+    def refresh(_meeting, _meta, payload, **kwargs):
         r = payload['races_by_analyst']['Kelvin'][0]
         calls.append(True)
         assert 'ticket_preview' not in r
@@ -209,7 +209,7 @@ def test_australia_alias_gets_same_legacy_retry(board, monkeypatch):
     data, race, start = board
     data['meetings'][0]['region'] = 'australia'
     calls = []
-    def refresh(_meeting, _meta, payload):
+    def refresh(_meeting, _meta, payload, **kwargs):
         calls.append(True)
         payload['races_by_analyst']['Kelvin'][0]['ticket_preview'] = {'pools': {'Q': {}}}
     monkeypatch.setattr(generator, '_attach_meeting_context', refresh)
@@ -222,7 +222,7 @@ def test_changed_field_cannot_carry_any_open_card_data(board, monkeypatch, chang
     data, race, start = board
     before = deepcopy(race["horses"])
 
-    def refresh(_meeting, _meta, payload):
+    def refresh(_meeting, _meta, payload, **kwargs):
         r = payload["races_by_analyst"]["Kelvin"][0]
         horses = r["horses"]
         if change == "removed":
@@ -401,3 +401,136 @@ def test_full_rebuild_preserves_verified_ticket_through_missing_start(board):
     race = fresh['races_by_analyst']['Kelvin'][0]
     assert race['ticket_preview'] == ticket
     assert race['verified_scratchings'] == ['3']
+
+
+@pytest.mark.parametrize('damage', [{'lambda2': None}, {'fit_until': '2026-12-20'}, {'status': 'unknown'},
+                                    {'key': None}, {'code': 'old-code', 'lambda2': None}])
+def test_invalid_today_never_displays_an_older_fit(tmp_path, monkeypatch, board, damage):
+    _saved(tmp_path, monkeypatch, '2026-12-19')
+    _saved(tmp_path, monkeypatch, '2026-12-20', **damage)
+    data, race, start = board
+    monkeypatch.setattr(ticket_display, 'au_fit', lambda folder, day: REAL_AU_FIT(tmp_path / 'meeting', day))
+    for _ in range(2):
+        generator._upgrade_open_projections(data, now=start - 60)
+        assert race['ticket_preview'] == {'unavailable': True, 'notice': 'fit_unreadable'}
+    _saved(tmp_path, monkeypatch, '2026-12-20')
+    generator._upgrade_open_projections(data, now=start - 1)
+    assert race['ticket_preview']['pools'] and 'borrowed_fit_day' not in race['ticket_preview']
+
+
+def test_snapshot_retry_uses_published_start_when_timetable_disappears(board, monkeypatch):
+    data, race, start = board
+    fit = {'lambda2': .8, 'lambda3': .7, 'fit_until': '2026-12-18'}
+    monkeypatch.setattr(ticket_display, 'au_fit', lambda *args: {**fit, 'borrowed_day': '2026-12-19'})
+    generator._upgrade_open_projections(data, now=start - 60)
+    monkeypatch.setattr(generator, '_read_race_start_times', lambda _: ({}, set()))
+    monkeypatch.setattr(ticket_display, 'au_fit', lambda *args: fit)
+    for now in (start - 1, start):
+        generator._upgrade_open_projections(data, now=now)
+        assert race['ticket_preview']['pools'] and 'borrowed_fit_day' not in race['ticket_preview']
+        assert race['start_time'] == start
+
+
+@pytest.mark.parametrize('preview', [None, {'unavailable': True}, 'missing'])
+def test_missing_start_without_a_published_time_explains_unavailability(board, monkeypatch, preview):
+    data, race, _ = board
+    race.pop('start_time')
+    race['ticket_preview'] = preview
+    monkeypatch.setattr(generator, '_read_race_start_times', lambda _: ({}, set()))
+    generator._upgrade_open_projections(data)
+    assert race['ticket_preview'] == {'unavailable': True, 'notice': 'missing_start'}
+
+
+def test_hk_retry_distinguishes_missing_seal_from_corrupt_same_day_seal(tmp_path, monkeypatch):
+    day = '2026-12-20'
+    folder = tmp_path / (day + '_ShaTin')
+    folder.mkdir()
+    meeting = SimpleNamespace(folder_paths={'K': folder})
+    race = {'race_number': 1, 'horses': [{'horse_number': 1, 'horse_name': 'A'}],
+            'start_time': datetime(2026, 12, 20, 6, tzinfo=timezone.utc).timestamp()}
+    races = {'races_by_analyst': {'K': [race]}}
+    meta = {'region': 'hkjc', 'venue': 'ShaTin', 'date': day}
+    monkeypatch.setattr(generator, '_read_race_start_times', lambda _: ({}, set()))
+    monkeypatch.setattr(generator, '_read_race_watch', lambda _: {})
+    monkeypatch.setattr(ticket_display, '_mp', lambda: SimpleNamespace(model_id=lambda _: 'm', WARMUP_DAYS=20))
+    reads = []
+    monkeypatch.setattr(ticket_display, 'load_params', lambda region: reads.append(region) or {})
+    original = race['start_time']
+    generator._attach_meeting_context(meeting, meta, races, snapshot_retry=True)
+    assert reads == ['hkjc'] and race['start_time'] == original
+    seal = folder / 'HKJC_Exotic_Shadow.json'
+    for raw in ('{', json.dumps({'schema_version': 1, 'meeting': folder.name,
+                                 'prediction': {'races': {}}, 'prediction_sha256': 'broken'})):
+        seal.write_text(raw)
+        generator._attach_meeting_context(meeting, meta, races, snapshot_retry=True)
+        assert reads == ['hkjc'] and race['start_time'] == original
+        assert race['ticket_preview'] == {'unavailable': True, 'notice': 'seal_unreadable'}
+    seal.unlink()
+    seal.mkdir()
+    generator._attach_meeting_context(meeting, meta, races, snapshot_retry=True)
+    assert reads == ['hkjc']
+    assert race['ticket_preview']['notice'] == 'seal_unreadable'
+
+
+def test_hk_ticket_without_a_sealed_start_cannot_keep_old_pools(board):
+    data, race, _ = board
+    data['meetings'][0]['region'] = 'hkjc'
+    race.pop('start_time')
+    race['ticket_preview'] = {'pools': {'Q': {'rows': [{}]}}}
+    for _ in range(2):
+        generator._upgrade_open_projections(data)
+        assert race['ticket_preview'] == {'unavailable': True, 'notice': 'missing_start'}
+
+
+def test_hk_retry_uses_only_snapshot_named_and_bound_by_meeting_seal(tmp_path, monkeypatch):
+    import hashlib
+    from services import hkjc_exotic_display
+    day = '2026-12-20'
+    folder = tmp_path / (day + '_ShaTin')
+    snapshot = folder / 'Prediction_Snapshots' / 'first'
+    snapshot.mkdir(parents=True)
+    created = day + 'T02:00:00Z'
+    start = day + 'T06:00:00Z'
+    stamp = datetime.fromisoformat(start.replace('Z', '+00:00')).timestamp()
+    meta = {'region': 'hkjc', 'date': day, 'venue': 'ShaTin'}
+    meeting = SimpleNamespace(folder_paths={'K': folder}, region=generator.Region.HKJC)
+    race = {'race_number': 1, 'start_time': stamp, 'horses': [{'horse_number': 1, 'horse_name': 'A'}]}
+    data = {'races_by_analyst': {'K': [race]}}
+    entries = []
+    for name, doc in [('Race_1_Logic.json', {'horses': {}}),
+                      ('Race_Start_Times.sealed.json', {'decision_at': created, 'missing': [], 'races': {'1': start}})]:
+        raw = json.dumps(doc).encode()
+        (snapshot / name).write_bytes(raw)
+        entries.append({'name': name, 'sha256': hashlib.sha256(raw).hexdigest()})
+    raw = json.dumps({'immutable_prediction_snapshot': True, 'created_at': created, 'files': entries}).encode()
+    (snapshot / 'manifest.json').write_bytes(raw)
+    params = {'model_id': 'm', 'status': 'ok', 'fit_until': '2026-12-19',
+              'beta_win': .5, 'alpha': 1., 'a': 0., 'gamma': 1., 'n_days': 21}
+    seal = {'meeting': folder.name, 'prediction_snapshot': str(snapshot),
+            'prediction_manifest_sha256': hashlib.sha256(raw).hexdigest(),
+            'params': params, 'fit': {'model_id': 'm', 'fit_until': '2026-12-19', 'lambda2': .8, 'lambda3': .7}}
+    monkeypatch.setattr(hkjc_exotic_display, 'attach_exotic', lambda *_: seal)
+    monkeypatch.setattr(ticket_display, '_mp', lambda: SimpleNamespace(model_id=lambda _: 'm', WARMUP_DAYS=20))
+    monkeypatch.setattr(ticket_display, 'load_params', lambda _: params)
+    def project(race, field, snap, day, at, params, fit):
+        assert snap[0] == snapshot and at.timestamp() == stamp
+        return {}, []
+    monkeypatch.setattr(ticket_display, '_hk_dist', project)
+    monkeypatch.setattr(ticket_display, '_attach_prices', lambda *a, **kw: {'pools': {'Q': {}}})
+    for _ in range(2):
+        generator._attach_meeting_context(meeting, meta, data, snapshot_retry=True)
+        assert race['ticket_preview'].get('pools')
+    # A snapshot from the failed retry can itself have lost the clock.
+    # Recover it only before post, using the bound timetable for this race.
+    meeting.date, meeting.venue = day, 'ShaTin'
+    monkeypatch.setattr(generator, 'discover_meetings', lambda: [meeting])
+    board = {'meetings': [meta], 'races': {day + '|ShaTin': {'meeting': meta, **data}}}
+    race.pop('start_time')
+    generator._upgrade_open_projections(board, now=stamp)
+    assert race['ticket_preview'] == {'unavailable': True, 'notice': 'missing_start'}
+    for _ in range(2):
+        generator._upgrade_open_projections(board, now=stamp - 1)
+        assert race.get('start_time') == stamp and race['ticket_preview'].get('pools')
+    (snapshot / 'Race_Start_Times.sealed.json').write_text('{}')
+    generator._attach_meeting_context(meeting, meta, data, snapshot_retry=True)
+    assert race['ticket_preview']['unavailable']

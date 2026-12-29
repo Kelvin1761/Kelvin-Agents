@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import date
 
-from tennis_wc.store.db import get_connection
+from tennis_wc.store.db import connection_scope
 from tennis_wc.model.history import active_clause
 from tennis_wc.model.history import clean_history_row
 from tennis_wc.model.history import as_of_clause, as_of_params
@@ -18,7 +18,7 @@ def _time_filter(as_of_date: date, time_window: str) -> tuple[str, str]:
     return date.fromordinal(as_of_date.toordinal() - days).isoformat(), as_of_date.isoformat()
 
 
-def _rows(player_id: int, tournament_level: str, surface: str | None, as_of_date: date, time_window: str, start_time: str | None = None) -> list[dict]:
+def _rows(player_id: int, tournament_level: str, surface: str | None, as_of_date: date, time_window: str, start_time: str | None = None, connection=None) -> list[dict]:
     start, end = _time_filter(as_of_date, time_window)
     query = """
         SELECT *
@@ -31,7 +31,7 @@ def _rows(player_id: int, tournament_level: str, surface: str | None, as_of_date
     if surface:
         query += " AND lower(surface) = lower(?)"
         params.append(surface)
-    with get_connection() as conn:
+    with connection_scope(connection) as conn:
         return [clean_history_row(row) for row in conn.execute(query + f" AND {active_clause()}", params).fetchall()]
 
 
@@ -69,7 +69,7 @@ def calculate_tournament_level_stats(
     as_of_date: date,
     time_window: str,
     *, persist: bool = True, start_time: str | None = None,
-    rank_at=None,
+    rank_at=None, connection=None,
 ) -> dict:
     """
     Calculate player performance in tournament level before the match date.
@@ -85,8 +85,8 @@ def calculate_tournament_level_stats(
             "warnings": ["unknown_tournament_level"],
         }
 
-    surface_rows = _rows(player_id, tournament_level, surface, as_of_date, time_window, start_time)
-    all_surface_rows = _rows(player_id, tournament_level, None, as_of_date, time_window, start_time)
+    surface_rows = _rows(player_id, tournament_level, surface, as_of_date, time_window, start_time, connection)
+    all_surface_rows = _rows(player_id, tournament_level, None, as_of_date, time_window, start_time, connection)
     selected_rows = surface_rows if len(surface_rows) >= 10 else all_surface_rows
     summary = _summarise(selected_rows, rank_at)
     prior = rate(sum(bool(row["won"]) for row in all_surface_rows), len(all_surface_rows)) or 0.5
@@ -105,7 +105,7 @@ def calculate_tournament_level_stats(
         return summary
 
     now = utc_now()
-    with get_connection() as conn:
+    with connection_scope(connection) as conn:
         conn.execute(
             """
             INSERT INTO player_tournament_level_stats (

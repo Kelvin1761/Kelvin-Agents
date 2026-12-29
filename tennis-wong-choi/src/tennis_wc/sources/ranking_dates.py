@@ -5,6 +5,11 @@ from datetime import date, datetime, timezone
 import re
 
 
+ATP_PDF = "atp_official_numeric_pdf"
+WTA_API = "wta_ranked_players_api"
+OFFICIAL_SOURCES = (ATP_PDF, WTA_API, "wta_numeric_pdf", "wta_rankings_html")
+
+
 class RankingDateError(ValueError):
     pass
 

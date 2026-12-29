@@ -6,8 +6,9 @@ from datetime import datetime, timezone
 
 from tennis_wc.config import get_settings
 from tennis_wc.store.db import get_connection
-from tennis_wc.store.ranking_reads import RankingReader, cached_rankings
+from tennis_wc.store.ranking_reads import RankingReader, cached_rankings, has_newer_official_rank
 from tennis_wc.sources.entity_mapping import PlayerIdentityConflict, existing_player_id, get_or_create_player
+from tennis_wc.sources import official_identity
 from tennis_wc.sources.name_matching import normalise_player_name
 from tennis_wc.sources.raw_response_store import store_raw_response, utc_now
 from tennis_wc.sources.providers import get_tennis_provider
@@ -38,23 +39,61 @@ def rankings_cache_fallback(tour: str) -> dict | None:
     return LAST_CACHE_FALLBACK.get(tour)
 
 
-def _ranking_identity_holds(provider_name: str, rows: list[dict]) -> dict[int, str]:
+def ranking_target(conn, provider_name, row, reader, raw_id):
+    """Return the selected id and any evidence-backed repair required to use it."""
+    name = row.get("player_name") or "Unknown Player"
+    official = official_identity.authority(row)
+    raw = row.get("raw")
+    if isinstance(raw, dict) and raw.get("source") in (official_identity.ATP, official_identity.WTA) and not official:
+        raise PlayerIdentityConflict("official source player key or tour disagrees with ranking row")
+    try:
+        pid = existing_player_id(conn, provider_name, row["player_id"], name, row["tour"])
+    except PlayerIdentityConflict:
+        if not official:
+            raise
+        change = official_identity.correction(conn, provider_name, row, reader, raw_id)
+        if not change:
+            raise
+        return change.player_id, change
+    if official:
+        player = conn.execute("SELECT * FROM players WHERE id=?", (pid,)).fetchone()
+        if player and (player["tour"] == "UNKNOWN" or not conn.execute("""SELECT 1 FROM provider_entities WHERE entity_type='player'
+                AND provider_name=? AND provider_entity_id=?""", (provider_name, row["player_id"])).fetchone()):
+            official_identity.check_family(conn, player, row["tour"], row["player_id"])
+        # Compatible middle-name / scoreboard spellings already pass the normal
+        # resolver. Only the exceptional path needs authority to change identity.
+        old_alias = (player and normalise_player_name(player["name"]) != normalise_player_name(name)
+                     and conn.execute("SELECT 1 FROM sqlite_master WHERE name='player_aliases'").fetchone()
+                     and conn.execute("SELECT 1 FROM player_aliases WHERE alias_norm=? AND source='official_ranking'",
+                                      (normalise_player_name(name),)).fetchone())
+        if not player or old_alias:
+            change = official_identity.correction(conn, provider_name, row, reader, raw_id)
+            if change:
+                return change.player_id, change
+    return pid, None
+
+
+def _ranking_identity_holds(provider_name: str, rows: list[dict], raw_id) -> dict[int, str]:
     """Hold all competing claims before either can overwrite a rank."""
+    with get_connection() as conn:
+        return ranking_holds(conn, provider_name, rows, RankingReader(conn), raw_id)
+
+
+def ranking_holds(conn, provider_name, rows, reader, raw_id):
     held: dict[int, str] = {}
     groups = defaultdict(list)
-    with get_connection() as conn:
-        for index, row in enumerate(rows):
-            name = row.get("player_name") or "Unknown Player"
-            try:
-                player_id = existing_player_id(conn, provider_name, row["player_id"], name, row["tour"])
-            except PlayerIdentityConflict as exc:
-                held[index] = str(exc)
-                continue
-            scope = (str(row["tour"]).upper(), row["ranking_date"])
-            groups[("provider_key", *scope, str(row["player_id"]))].append(index)
-            groups[("name", *scope, normalise_player_name(name))].append(index)
-            if player_id is not None:
-                groups[("canonical", *scope, player_id)].append(index)
+    for index, row in enumerate(rows):
+        name = row.get("player_name") or "Unknown Player"
+        scope = (str(row["tour"]).upper(), row["ranking_date"])
+        groups[("provider_key", *scope, str(row["player_id"]))].append(index)
+        groups[("name", *scope, normalise_player_name(name))].append(index)
+        try:
+            player_id, _ = ranking_target(conn, provider_name, row, reader, raw_id)
+        except PlayerIdentityConflict as exc:
+            held[index] = str(exc)
+            continue
+        if player_id is not None:
+            groups[("canonical", *scope, player_id)].append(index)
     for key, indices in groups.items():
         if len(indices) > 1:
             for index in indices:
@@ -161,7 +200,7 @@ def ingest_rankings(tour: str, date: str | None = None) -> int:
     now = utc_now()
     held = []
     imported = 0
-    preflight = _ranking_identity_holds(provider.provider_name, rows)
+    preflight = _ranking_identity_holds(provider.provider_name, rows, raw_id)
     seed_conn = get_connection()
     seed_reader = RankingReader(seed_conn)
     try:
@@ -175,43 +214,11 @@ def _write_ranking_rows(provider, rows, raw_id, now, preflight, imported, held, 
         try:
             if index in preflight:
                 raise PlayerIdentityConflict(preflight[index])
-            seed = _safe_rank_seed(provider.provider_name, row, seed_reader)
             # One player update and its history row are one transaction. If
             # the insert fails, do not leave a new mutable rank behind.
             with get_connection() as conn:
-                player_id = get_or_create_player(
-                    provider.provider_name,
-                    row["player_id"],
-                    row.get("player_name") or "Unknown Player",
-                    row["tour"],
-                    raw_id,
-                    current_rank=row["rank"],
-                    overall_elo=seed,
-                    connection=conn,
-                )
-                conn.execute(
-                    """
-                    INSERT INTO rankings_history (
-                        player_id, ranking_date, tour, rank, ranking_points,
-                        source_provider, raw_response_id, created_at
-                    )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(player_id, ranking_date, tour, source_provider) DO UPDATE SET
-                        rank = excluded.rank,
-                        ranking_points = excluded.ranking_points,
-                        raw_response_id = excluded.raw_response_id
-                    """,
-                    (
-                        player_id,
-                        row["ranking_date"],
-                        row["tour"],
-                        row["rank"],
-                        row.get("ranking_points"),
-                        _ranking_origin(provider.provider_name, row),
-                        raw_id,
-                        now,
-                    ),
-                )
+                conn.execute("BEGIN IMMEDIATE")
+                write_ranking_row(conn, provider.provider_name, row, raw_id, now, seed_reader)
         except PlayerIdentityConflict as exc:
             held.append({"provider_player_id": row["player_id"], "player_name": row.get("player_name"),
                          "tour": row["tour"], "error": str(exc)})
@@ -228,6 +235,47 @@ def _write_ranking_rows(provider, rows, raw_id, now, preflight, imported, held, 
     return len(rows)
 
 
+def write_ranking_row(conn, provider_name, row, raw_id, now, reader):
+    """Caller owns a transaction and the collision preflight for the full publication."""
+    if not conn.in_transaction:
+        raise RuntimeError("ranking writes require a transaction")
+    pid, change = ranking_target(conn, provider_name, row, reader, raw_id)
+    if change:
+        official_identity.apply_correction(conn, change, provider_name, row["player_id"], now)
+    if pid is not None and has_newer_official_rank(conn, pid, row["tour"], row["ranking_date"]):
+        player_id = pid
+    else:
+        player_id = get_or_create_player(
+            provider_name, row["player_id"], row.get("player_name") or "Unknown Player",
+            row["tour"], raw_id, current_rank=row["rank"], overall_elo=_seed_for_id(pid, row, reader),
+            connection=conn,
+        )
+    conn.execute(
+        """
+        INSERT INTO rankings_history (
+            player_id, ranking_date, tour, rank, ranking_points,
+            source_provider, raw_response_id, created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(player_id, ranking_date, tour, source_provider) DO UPDATE SET
+            rank = excluded.rank,
+            ranking_points = excluded.ranking_points,
+            raw_response_id = excluded.raw_response_id
+        """,
+        (
+            player_id,
+            row["ranking_date"],
+            row["tour"],
+            row["rank"],
+            row.get("ranking_points"),
+            _ranking_origin(provider_name, row),
+            raw_id,
+            now,
+        ),
+    )
+    return player_id
+
+
 def _ranking_origin(provider_name, row):
     raw = row.get("raw") or {}
     source = raw.get("source") if isinstance(raw, dict) else None
@@ -239,8 +287,12 @@ def _ranking_origin(provider_name, row):
 
 def _safe_rank_seed(provider_name, row, reader):
     """Initialize a prior; a routine rank refresh must preserve genuine Elo."""
-    seed = _rank_seed_elo(row["rank"])
     pid = existing_player_id(reader.conn, provider_name, row["player_id"], row.get("player_name") or "Unknown Player", row["tour"])
+    return _seed_for_id(pid, row, reader)
+
+
+def _seed_for_id(pid, row, reader):
+    seed = _rank_seed_elo(row["rank"])
     if pid is None:
         return seed
     player = reader.conn.execute("SELECT * FROM players WHERE id=?", (pid,)).fetchone()
@@ -307,7 +359,7 @@ def _latest_cached_rankings(tour: str, date: str | None = None) -> list[dict]:
     with get_connection() as conn:
         rows = cached_rankings(conn, tour, date, max_age_hours=max_age,
                                today=datetime.now(timezone.utc).date())
-        names = {r["id"]: dict(r) for r in conn.execute("SELECT id,name,tour FROM players")}
+        names = {r["id"]: dict(r) for r in conn.execute("SELECT id,name,tour FROM players WHERE tour IN (?,'UNKNOWN')", (tour,))}
     if len(rows) > CACHED_RANKING_ROW_LIMIT:
         raise ValueError("ranking cache exceeds row safety limit; refusing partial cache")
     return [{"internal_player_id": int(row["player_id"]), "player_name": names[row["player_id"]]["name"],
@@ -321,14 +373,17 @@ def _refresh_current_ranks_from_cached_rows(rows: list[dict]) -> None:
         return
     now = utc_now()
     with get_connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         for row in rows:
+            if has_newer_official_rank(conn, row["internal_player_id"], row["tour"], row.get("ranking_date")):
+                continue
             conn.execute(
                 """
                 UPDATE players
                 SET current_rank = ?, updated_at = ?
-                WHERE id = ?
+                WHERE id = ? AND name = ? AND tour IN (?, 'UNKNOWN')
                 """,
-                (row["rank"], now, row["internal_player_id"]),
+                (row["rank"], now, row["internal_player_id"], row["player_name"], row["tour"]),
             )
 
 

@@ -37,6 +37,11 @@ def test_attach_sealed_and_settled_shadow(tmp_path):
     assert race['exotic_shadow']['Q'][0]['dividend'] == 30
     assert race['exotic_shadow']['Q'][0]['hit'] is True
     assert race['horses'] == horses
+    source = folder / 'HKJC_Exotic_Shadow.json'
+    source.write_text('{"params": null, "params": {},' + json.dumps(doc)[1:])
+    for _ in range(2):
+        assert attach_exotic(meeting, data) == {}
+        assert 'exotic_shadow' not in race
     doc['meeting'] = 'wrong'
     (folder / 'HKJC_Exotic_Shadow.json').write_text(json.dumps(doc))
     attach_exotic(meeting, data)

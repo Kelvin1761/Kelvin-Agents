@@ -717,3 +717,18 @@ def test_unreadable_results_preserve_existing_settlement(tmp_path):
     (meeting / '全日賽果.json').write_text('{broken')
     assert shadow.run_for_meeting(meeting)['status'] == 'settle_error'
     assert path.read_bytes() == before
+
+
+def test_retry_leaves_conflicting_calibration_in_seal_untouched(tmp_path):
+    import json
+    meeting = tmp_path / '2026-12-20_ShaTin'
+    meeting.mkdir()
+    prediction = {'races': {}}
+    doc = {'meeting': meeting.name, 'schema_version': 1, 'prediction': prediction,
+           'prediction_sha256': shadow._digest(prediction)}
+    raw = '{"params": null, "params": {},' + json.dumps(doc)[1:]
+    seal = meeting / 'HKJC_Exotic_Shadow.json'
+    seal.write_text(raw)
+    for _ in range(2):
+        assert shadow.run_for_meeting(meeting)['status'] == 'seal_error'
+        assert seal.read_text() == raw

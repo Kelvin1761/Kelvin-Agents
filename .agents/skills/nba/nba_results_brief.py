@@ -136,6 +136,15 @@ def partial_index_marker(path):
     return Path(path).with_suffix('.index-partial')
 
 
+def current_brief_bytes(path):
+    """None while the current scoreboard is marked partial, even if its file is missing."""
+    marker = partial_index_marker(path)
+    if marker.exists():
+        return None
+    raw = Path(path).read_bytes()
+    return None if marker.exists() else raw
+
+
 def write_results_brief(path, brief):
     path = Path(path)
     raw = json.dumps(brief, ensure_ascii=False, indent=2).encode('utf-8')

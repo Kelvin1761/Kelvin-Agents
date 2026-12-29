@@ -96,3 +96,28 @@ def test_a_lone_continuation_byte_survives_replace_but_not_strict() -> None:
     with pytest.raises(UnicodeDecodeError):
         raw.decode("utf-8")
     assert "unbound variable" in raw.decode("utf-8", errors="replace")
+
+
+def test_popen_never_gets_run_only_arguments():
+    """`capture_output`／`check`／`input`／`timeout` 只屬 subprocess.run；傳畀 Popen 一開波就 TypeError。"""
+    import ast
+    import subprocess
+
+    listed = subprocess.run(["git", "ls-files", "-z", "*.py"], cwd=REPO_ROOT, stdout=subprocess.PIPE, check=True).stdout
+    bad = []
+    for name in listed.decode("utf-8").split("\0"):
+        path = REPO_ROOT / name
+        if not name or not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if "Popen" not in text:
+            continue
+        try:
+            tree = ast.parse(text)
+        except SyntaxError:
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and getattr(node.func, "attr", getattr(node.func, "id", "")) == "Popen":
+                bad += [f"{name}:{node.lineno} {k.arg}" for k in node.keywords
+                        if k.arg in {"capture_output", "check", "input", "timeout"}]
+    assert not bad, bad

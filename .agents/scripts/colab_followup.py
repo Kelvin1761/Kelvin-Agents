@@ -15,6 +15,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import codex_delegate
+from colab_diagnostics import redact, redact_errors
 
 REPO = Path(__file__).resolve().parents[2]
 OWN_JUDGE = re.compile(r'^dim-')      # 每日維度單有自己嘅判決（dimension_daily.py）
@@ -87,7 +88,7 @@ def judge_one(root, folder, doc):
     try:
         same = seal(sealed, doc['args'], doc['deps']) == doc['sha256']
     except OSError as exc:                 # 外置碟未插＝暫時讀唔到，唔當改咗
-        return {**doc, 'tries': doc['tries'] + 1, 'status': 'error' if doc['tries'] + 1 >= MAX_TRIES else 'waiting', 'text': f'讀唔到判決要用嘅檔：{exc}'[:300]}
+        return {**doc, 'tries': doc['tries'] + 1, 'status': 'error' if doc['tries'] + 1 >= MAX_TRIES else 'waiting', 'text': f'讀唔到判決要用嘅檔：{redact(str(exc))}'[:300]}
     if not same:
         return {**doc, 'status': 'error', 'tries': MAX_TRIES, 'text': '判決程式、參數或者佢用嘅檔登記之後變咗，唔自動判，要總指揮睇'}
     refs = {i for a in doc['args'] for i in REF.findall(a)}
@@ -110,6 +111,9 @@ def judge_one(root, folder, doc):
         os.killpg(proc.pid, signal.SIGKILL)    # 連比較器子程序一齊停
         proc.communicate()
         code, text, err = -1, '', f'判決超過 {TIMEOUT} 秒'
+    err = redact(err)
+    if code:
+        text = redact(text)
     (folder / 'output.txt').write_text(text + '\n--- stderr\n' + err, encoding='utf-8')
     doc = {**doc, 'tries': doc['tries'] + 1, 'judged': time.time()}
     if code == 0 and text:
@@ -140,7 +144,7 @@ def run(root, send):
         count, start = 0, time.monotonic()
         for state in sorted(judges.glob('*/state.json')):
             try:
-                doc = json.loads(state.read_text(encoding='utf-8'))
+                doc = redact_errors(json.loads(state.read_text(encoding='utf-8')))
                 if doc['status'] == 'waiting' and (root / 'done' / f"{doc['id']}.json").is_file() and time.monotonic() - start < BUDGET:
                     updated = judge_one(root, state.parent, doc)
                     if updated != doc:
@@ -156,7 +160,7 @@ def run(root, send):
                     if send(f"{head}\n{doc['title']}\n\n{doc['text'][-1500:]}"):
                         write(state, {**doc, 'sent': True})
             except Exception as exc:  # noqa: BLE001 - 一張單壞唔可以拖冧其他
-                print(f'followup {state.parent.name}: {type(exc).__name__}: {exc}')
+                print(f'followup {state.parent.name}: {type(exc).__name__}: {redact(str(exc))}')
         remind(root, judges, send)
         return count
 

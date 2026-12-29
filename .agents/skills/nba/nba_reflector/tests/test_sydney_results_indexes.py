@@ -197,3 +197,14 @@ def test_failed_index_and_failed_archive_keep_final_gate_closed(tmp_path, monkey
     assert results_are_final(path) == (False, 'results_index_partial')
     helper.write_results_brief(path, brief)
     assert results_are_final(path) == (True, 'final')
+
+
+def test_partial_marker_precedes_malformed_brief_on_retry(tmp_path):
+    from nba_daily_review_archive import results_are_final
+    from nba_results_brief import partial_index_marker, write_results_brief
+    path = tmp_path / 'Results_Brief_2026-10-20.json'
+    partial_index_marker(path).touch()
+    path.write_bytes(b'{')
+    assert results_are_final(path) == (False, 'results_index_partial')
+    write_results_brief(path, {'_version': 'RESULTS_BRIEF_V1', 'games': [{'status': 'Final'}]})
+    assert results_are_final(path) == (True, 'final')

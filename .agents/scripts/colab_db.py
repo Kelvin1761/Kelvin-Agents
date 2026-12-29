@@ -11,6 +11,9 @@ from zoneinfo import ZoneInfo
 from pathlib import Path
 from collections import Counter
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from colab_diagnostics import redact, redact_errors
+
 INDEX = Path(__file__).resolve().parents[2] / 'docs/experiments/INDEX.md'
 MANUAL_LINKS = Path(__file__).resolve().parent / 'resources/colab_db_manual_links.json'
 STATES = ('pending', 'running', 'done', 'failed')
@@ -21,7 +24,7 @@ def read(path):
     try:
         return json.loads(path.read_text(encoding='utf-8'))
     except (OSError, ValueError, UnicodeError) as exc:
-        print(f'讀唔到 {path}: {exc}', file=sys.stderr)
+        print(f'讀唔到 {path}: {redact(str(exc))}', file=sys.stderr)
         return None
 
 def rows(path):
@@ -30,14 +33,14 @@ def rows(path):
     with sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True) as con:
         if not con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='jobs'").fetchone():
             return []
-        return [json.loads(r[0]) for r in con.execute('SELECT data FROM jobs ORDER BY id')]
+        return [redact_errors(json.loads(r[0])) for r in con.execute('SELECT data FROM jobs ORDER BY id')]
 
 def index_entries():
     result = {}
     try:
         lines = INDEX.read_text(encoding='utf-8').splitlines()
     except (OSError, UnicodeError) as exc:
-        print(f'讀唔到實驗索引: {exc}', file=sys.stderr)
+        print(f'讀唔到實驗索引: {redact(str(exc))}', file=sys.stderr)
         return None
     for line in lines:
         match = re.search(r'\[(EXP-(\d+)-(\d+))(?:\s+至\s+-(\d+))?\]\(([^)]+)\)', line)
@@ -226,7 +229,7 @@ def _update(control, path, rebuild=False):
                 if verdict_and_stale(row)[1]:
                     row.update(meaning='', next_step=manual_note or '', step_kind=None)
             except (TypeError, ValueError, AttributeError, KeyError, OverflowError) as exc:
-                print(f'單格式錯誤: {p}: {exc}', file=sys.stderr)
+                print(f'單格式錯誤: {p}: {redact(str(exc))}', file=sys.stderr)
                 if old:
                     previous[ident] = old
                 else:
@@ -236,7 +239,7 @@ def _update(control, path, rebuild=False):
         con.execute('CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, data TEXT NOT NULL)')
         if rebuild:
             con.execute('DELETE FROM jobs')
-        con.executemany('INSERT OR REPLACE INTO jobs VALUES (?, ?)', [(k, json.dumps(v, ensure_ascii=False, sort_keys=True)) for k,v in previous.items()])
+        con.executemany('INSERT OR REPLACE INTO jobs VALUES (?, ?)', [(k, json.dumps(redact_errors(v), ensure_ascii=False, sort_keys=True)) for k,v in previous.items()])
     return len(previous)
 
 def export(path):

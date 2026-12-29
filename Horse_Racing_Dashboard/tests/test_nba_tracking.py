@@ -1438,7 +1438,11 @@ def test_official_featured_and_frozen_legacy_use_separate_picks_and_withdrawals(
     assert official_record['legs'][0]['player'] == 'Second Player' and official_record['state'] == 'pending'
     assert official_record['official_source'] == 'new_base' and official_record['ev'] == .311
     assert official['featured_trial']['tooltip'] == NEW_BASE_TOOLTIP and 'featured_trial' not in frozen
+    assert '市場＋新模型' in official['model_label'] and '市場＋S2' not in frozen['model_label']
     assert official['records'] == frozen['records']
+    publication(tmp_path, day='2026-12-30')
+    later = build_tracking([tmp_path], tmp_path, lambda *a, **kw: (True, []), cards_only=True, official_featured=True)
+    assert later['model_label'] == frozen['model_label']
 
 
 def test_estimates_only_enrich_the_same_sealed_sgm_and_featured_slips(tmp_path):

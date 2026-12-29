@@ -17,6 +17,7 @@ import sqlite3
 from dataclasses import dataclass, field
 
 from tennis_wc.sources.name_matching import normalise_player_name
+from tennis_wc.sources.ranking_dates import OFFICIAL_SOURCES
 
 # Every column holding a players.id, discovered by walking the schema on
 # 2026-08-09.  Listed explicitly rather than re-derived at run time: a merge
@@ -283,26 +284,61 @@ def derived_tour(conn, player_id: int) -> str | None:
     return top if count / total >= 0.7 else None
 
 
-def ranking_tour(conn, player_id: int) -> str | None:
-    """The tour this id is RANKED on, or None.
+def _ranking_tours(conn, ids):
+    """One official observation outranks legacy majorities. Keep conflicting official tours as disproof."""
+    evidence = {}
+    for start in range(0, len(ids), 900):
+        chunk = ids[start:start + 900]
+        for pid, tour, n, official in conn.execute(
+            f"""SELECT player_id,upper(tour),count(*),max(source_provider IN (?,?,?,?))
+                FROM rankings_history WHERE player_id IN ({','.join('?' for _ in chunk)})
+                AND tour IS NOT NULL GROUP BY player_id,upper(tour) ORDER BY count(*) DESC""",
+            (*OFFICIAL_SOURCES, *chunk)):
+            evidence.setdefault(pid, []).append((tour, n, official))
+    result = {}
+    for pid, rows in evidence.items():
+        tours = {tour for tour, _, official in rows if official}
+        if not tours and rows[0][1] >= MIN_TOUR_EVIDENCE:
+            tours.add(rows[0][0])
+        result[pid] = tours
+    return result
 
-    Separate from `derived_tour` because the two carry very different weight. A
-    player appears in exactly one ranking system, so a ranking-derived tour is
-    authoritative. A match-history-derived one is not: `derived_tour`'s own
-    docstring records that "the history tour column is itself contaminated", and
-    it is only consulted as a fallback.
-    """
-    row = conn.execute(
-        """
-        SELECT tour, COUNT(*) k FROM rankings_history
-        WHERE player_id = ? AND tour IS NOT NULL
-        GROUP BY tour ORDER BY k DESC LIMIT 1
-        """,
-        (player_id,),
-    ).fetchone()
-    if row and int(row[1]) >= MIN_TOUR_EVIDENCE:
-        return str(row[0]).upper()
-    return None
+
+def ranking_tour(conn, player_id: int) -> str | None:
+    tours = _ranking_tours(conn, [player_id]).get(player_id, set())
+    return next(iter(tours)) if len(tours) == 1 else None
+
+
+def merge_holds(conn):
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE name='player_merge_holds'").fetchone():
+        return {r[0] for r in conn.execute("SELECT player_id FROM player_merge_holds")}
+    return set()
+
+
+def _respect_identity_evidence(conn, plans):
+    """Check every merge entry point, including reapplying a saved plan."""
+    if not any(p.duplicate_ids for p in plans):
+        return plans
+    holds = merge_holds(conn)
+    keys = {}
+    for pid, key in conn.execute("""SELECT internal_entity_id,provider_entity_id FROM provider_entities
+            WHERE entity_type='player' AND (provider_entity_id LIKE 'atp_pdf:%' OR provider_entity_id LIKE 'wta:%')"""):
+        if key.startswith("atp_pdf:") or key.startswith("wta:") and key[4:].isdigit():
+            keys.setdefault(pid, set()).add(key)
+    result = []
+    for plan in plans:
+        members = {plan.canonical_id, *plan.duplicate_ids}
+        ids = [keys[p] for p in members if p in keys]
+        reason = None
+        if members & holds:
+            reason = "refused: unresolved history on individual source rows"
+        elif len(ids) > 1 and len(set.union(*ids)) > 1:
+            reason = "refused: separate official ranking entries"
+        if reason and plan.duplicate_ids:
+            plan = MergePlan(canonical_id=plan.canonical_id, canonical_name=plan.canonical_name,
+                             duplicate_ids=[], reason=reason)
+        result.append(plan)
+    return result
 
 
 def plan_merges(conn) -> list[MergePlan]:
@@ -378,8 +414,7 @@ def plan_merges(conn) -> list[MergePlan]:
         # The middle branch is the fix. Without it a WTA player whose duplicate
         # row carries an ATP-labelled history block blocks her own merge -- and
         # she does so silently, because a refusal looks like a safety win.
-        ranked_tours = {pid: ranking_tour(conn, pid) for pid in ids}
-        distinct_ranked = {tour for tour in ranked_tours.values() if tour}
+        distinct_ranked = set().union(*_ranking_tours(conn, ids).values())
         refusal = None
         if len(distinct_ranked) > 1:
             refusal = "refused: they are ranked on different tours"
@@ -410,7 +445,7 @@ def plan_merges(conn) -> list[MergePlan]:
             )
         )
     plans.extend(_plan_middle_name_merges(conn, groups, counts, plans))
-    return plans
+    return _respect_identity_evidence(conn, plans)
 
 
 def _plan_middle_name_merges(conn, groups, counts, existing) -> list[MergePlan]:
@@ -466,7 +501,7 @@ def _plan_middle_name_merges(conn, groups, counts, existing) -> list[MergePlan]:
         ids = [pid for pid, _n, _t in members]
         if _played_each_other(conn, ids):
             continue
-        if len({tour for tour in (ranking_tour(conn, pid) for pid in ids) if tour}) > 1:
+        if len(set().union(*_ranking_tours(conn, ids).values())) > 1:
             continue
         canonical = sorted(ids, key=lambda pid: (-counts.get(pid, 0), pid))[0]
         duplicates = [pid for pid in ids if pid != canonical]
@@ -491,6 +526,7 @@ def apply_merges(conn, plans: list[MergePlan]) -> dict:
     mapping table and joining against it once per table is 15 statements.
     """
     ensure_identity_schema(conn)
+    plans = _respect_identity_evidence(conn, plans)
     summary = {"groups": 0, "ids_merged": 0, "rows_repointed": 0,
                "rows_dropped_as_redundant": 0, "refused": 0}
 
@@ -542,9 +578,10 @@ def apply_merges(conn, plans: list[MergePlan]) -> dict:
         for alias in spellings:
             if alias:
                 conn.execute(
-                    "INSERT OR REPLACE INTO player_aliases "
-                    "(alias_norm, canonical_player_id, source, created_at) "
-                    "VALUES (?, ?, 'merge', datetime('now'))",
+                    "INSERT INTO player_aliases (alias_norm, canonical_player_id, source, created_at) "
+                    "VALUES (?, ?, 'merge', datetime('now')) ON CONFLICT(alias_norm) DO UPDATE SET "
+                    "canonical_player_id=excluded.canonical_player_id,source=excluded.source,created_at=excluded.created_at "
+                    "WHERE player_aliases.source IS NOT 'official_ranking'",
                     (alias, plan.canonical_id),
                 )
 
@@ -801,21 +838,7 @@ def plan_abbreviated_merges(conn, evidence: dict | None = None) -> list[MergePla
                 f"SELECT id, name FROM players WHERE id IN ({','.join('?' * len(chunk))})", chunk):
             norm_of[int(pid)] = normalise_player_name(name)
 
-    ranked: dict[int, dict[str, int]] = {}
-    for start in range(0, len(member_ids), 900):
-        chunk = member_ids[start:start + 900]
-        for pid, tour, k in conn.execute(
-                f"SELECT player_id, tour, COUNT(*) FROM rankings_history WHERE tour IS NOT NULL "
-                f"AND player_id IN ({','.join('?' * len(chunk))}) GROUP BY player_id, tour", chunk):
-            tours = ranked.setdefault(int(pid), {})
-            tours[str(tour).upper()] = tours.get(str(tour).upper(), 0) + int(k)
-
-    def _ranking_tour(pid):  # same rule as `ranking_tour`, from the bulk read
-        tours = ranked.get(pid)
-        if not tours:
-            return None
-        tour, k = max(tours.items(), key=lambda item: item[1])
-        return tour if k >= MIN_TOUR_EVIDENCE else None
+    ranked = _ranking_tours(conn, member_ids)
 
     def _faced(members):  # same disproof as `_played_each_other`, from the bulk reads
         group = set(members)
@@ -838,7 +861,7 @@ def plan_abbreviated_merges(conn, evidence: dict | None = None) -> list[MergePla
         members = [abbrev_id, *ids]
         if _faced(members):
             continue
-        if len({tour for tour in (_ranking_tour(pid) for pid in members) if tour}) > 1:
+        if len(set().union(*(ranked.get(pid, set()) for pid in members))) > 1:
             continue
         canonical = sorted(ids, key=lambda pid: (-counts.get(pid, 0), pid))[0]
         duplicates = [pid for pid in members if pid != canonical]
@@ -851,7 +874,7 @@ def plan_abbreviated_merges(conn, evidence: dict | None = None) -> list[MergePla
             history_rows_moved=sum(counts.get(pid, 0) for pid in duplicates),
             reason=ABBREVIATED_MERGE_REASON,
         ))
-    return plans
+    return _respect_identity_evidence(conn, plans)
 
 
 def fixtures_for(ids: list[int], fixtures: dict[int, list]) -> list:

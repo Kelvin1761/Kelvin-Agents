@@ -1193,3 +1193,18 @@ def test_player_estimates_leave_sealed_ledger_bytes_and_report_binding_intact(tm
     report.write_text(report.read_text() + "!")
     counts = ledger.record_snapshot(snap, DAY, now=now, root=tmp_path / "tampered")
     assert counts["model_missing"] == 1 and counts["model_obs"] == counts["sgm_obs"] == 0
+
+
+def test_marker_precedes_even_a_missing_current_brief(root, tmp_path):
+    from nba_results_brief import partial_index_marker
+    brief = tmp_path / 'Results_Brief_2026-10-21.json'
+    ledger.record_snapshot(_snapshot(tmp_path / 'live', role='production', created=TIP - timedelta(hours=12),
+                           extraction='2026-10-22 00:30:00', legs=LEGS), DAY, now=TIP - timedelta(hours=12))
+    marker = partial_index_marker(brief)
+    marker.touch()
+    for _ in range(2):
+        check = ledger.settle(DAY, brief, root=root, dry_run=True)
+        assert check['candidates'] == check['pending'] > 0 and check['appended'] == 0
+    _brief(brief)
+    marker.unlink()
+    assert ledger.settle(DAY, brief, root=root)['appended'] > 0

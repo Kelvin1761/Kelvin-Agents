@@ -30,7 +30,7 @@ import json
 import subprocess
 import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from nba_availability import availability_current
+from nba_availability import availability_current, aware_time
 
 # ─── Cross-Platform Python ──────────────────────────────────────────────
 PYTHON = sys.executable
@@ -394,14 +394,48 @@ def report_quotes_current(report: str, sportsbet_json: str) -> bool:
     return requote_sidecar(report, odds) and _publishable(report, sportsbet_json)
 
 
+def _fallback_reasons(report):
+    from nba_engine.new_base import enabled
+    from nba_reflector.scripts.verify_props_hits import bound_sidecar
+
+    sidecar = bound_sidecar(report) if report and enabled() else None
+    if not sidecar or "featured_official" not in sidecar:
+        return set()
+    return {str(leg.get("official_reason")) for leg in sidecar.get("legs", [])
+            if isinstance(leg, dict) and leg.get("official_source") == "legacy"
+            and not str(leg.get("official_reason")).startswith("not_m3:")}
+
+
+def _local_new_base_ready(package_status):
+    from nba_engine import new_base
+    try:
+        new_base.load_model()
+        if str(package_status).startswith("prior_unavailable:"):
+            from nba_new_base_features import load_prior
+            load_prior()
+    except Exception:  # The extractor/engine treat unavailable optional files or numpy as fallback.
+        return False
+    return True
+
+
 def report_cache_current(report: str, sportsbet_json: str, extractor_json: str) -> bool:
     try:
         with open(report + ".inputs.json", encoding="utf-8") as source:
             cached = json.load(source)
         # Inputs first: a report that must be regenerated is not worth a quote request.
-        return (cached.get("inputs") == report_inputs(sportsbet_json, extractor_json)
-                and cached.get("report") == _file_digest(report)
-                and report_quotes_current(report, sportsbet_json))
+        if cached.get("inputs") != report_inputs(sportsbet_json, extractor_json) or cached.get("report") != _file_digest(report):
+            return False
+        reasons = _fallback_reasons(report)
+        if reasons:
+            with open(extractor_json, encoding="utf-8") as source:
+                block = json.load(source).get("new_base")
+            if isinstance(block, dict) and block.get("status") == "available":
+                if any(why.startswith("model_unavailable:") for why in reasons):
+                    if _local_new_base_ready("available"):
+                        return False
+                elif cached.get("fallback_extractor") != _file_digest(extractor_json):
+                    return False
+        return report_quotes_current(report, sportsbet_json)
     except (OSError, ValueError, AttributeError):
         return False
 
@@ -419,16 +453,19 @@ def process_single_game(game_tag: str, sportsbet_json: str, target_dir: str,
 
     extractor_json = os.path.join(target_dir, f"nba_game_data_{game_tag}.json")
     availability_ready = False
+    package = {}
     if os.path.isfile(extractor_json) and extractor_cache_current(extractor_json):
         with open(extractor_json, encoding="utf-8") as source:
-            availability_ready = availability_current(json.load(source))
+            package = json.load(source)
+            availability_ready = availability_current(package)
         if not availability_ready:
             refresh_failures = []
             refreshed = run_script(NBA_EXTRACTOR, ["--refresh-availability", extractor_json],
                                    label=f"{prefix} Availability Refresh", failure_codes=refresh_failures)
             if refreshed:
                 with open(extractor_json, encoding="utf-8") as source:
-                    availability_ready = availability_current(json.load(source))
+                    package = json.load(source)
+                    availability_ready = availability_current(package)
                 if not availability_ready:
                     print(f"⛔ [{prefix}] availability refresh 冇產生可驗證資料，唔重用舊報告。")
                     return False
@@ -438,7 +475,52 @@ def process_single_game(game_tag: str, sportsbet_json: str, target_dir: str,
 
     # ── Check if already completed ──
     existing = check_skeleton_exists(target_dir, game_tag)
-    if existing and availability_ready and extractor_cache_current(extractor_json) and report_cache_current(
+    # ── Phase 1A: nba_extractor.py (球員深度數據) ──
+    ext_date = date_str.replace("-", "")
+    package_ready = availability_ready and extractor_cache_current(extractor_json)
+    block = package.get("new_base")
+    status = block.get("status") if isinstance(block, dict) else None
+    retry_extraction = (package_ready and status != "available" and not str(status).startswith("unsupported_season_type:")
+                        and _fallback_reasons(existing) and _local_new_base_ready(status))
+    optional_failed = False
+    if package_ready and not retry_extraction:
+        print(f"✅ [{prefix}] Extractor JSON 已存在: {os.path.basename(extractor_json)}")
+    else:
+        print(f"\n📡 [{prefix}] Phase 1A: 執行 nba_extractor.py 提取球員數據...")
+        extractor_ok = run_script(NBA_EXTRACTOR, [
+            "--date", ext_date,
+            "--game", game_tag,
+            "--output", extractor_json
+        ], label=f"{prefix} Extractor")
+
+        optional_failed = retry_extraction and not extractor_ok
+        if not os.path.isfile(extractor_json) or (not extractor_ok and not optional_failed):
+            print(f"❌ [{prefix}] nba_extractor.py 失敗！無 L10 數據。")
+            print(f"   可能原因: ESPN 唔通／熔斷中 / ESPN 日期轉換問題")
+            print(f"   ⛔ 跳過此賽事 — 冇真實 L10 gamelog 不進行分析。")
+            return False
+
+    from nba_data_contract import statistics_current
+    try:
+        with open(extractor_json, encoding="utf-8") as source:
+            current_payload = json.load(source)
+    except (OSError, ValueError) as exc:
+        print(f"⛔ [{prefix}] 提取資料讀唔到，保留重試：{exc}")
+        return False
+    if not isinstance(current_payload, dict) or not statistics_current(current_payload.get("meta")):
+        print(f"⛔ [{prefix}] 統計來源失敗或單位未驗證，保留重試，唔發布。")
+        return False
+    if not availability_current(current_payload):
+        print(f"⛔ [{prefix}] 傷停／陣容未驗證或已過期，保留重試，唔發布。")
+        return False
+
+    if optional_failed:
+        tip = aware_time(current_payload.get("meta", {}).get("date"))
+        if not tip or tip <= datetime.datetime.now(datetime.timezone.utc) or current_payload != package:
+            return False
+        print(f"⚠️ [{prefix}] 新底補資料失敗，重新核對現有退底報告。")
+
+    if existing and package_ready and extractor_cache_current(extractor_json) and report_cache_current(
         existing, sportsbet_json, extractor_json,
     ):
         print(f"✅ [{prefix}] 已存在合格報告: {os.path.basename(existing)} ({os.path.getsize(existing)} bytes)")
@@ -450,32 +532,7 @@ def process_single_game(game_tag: str, sportsbet_json: str, target_dir: str,
         print(f"   驗證通過，安全重用。")
         return True
 
-    # ── Phase 1A: nba_extractor.py (球員深度數據) ──
-    ext_date = date_str.replace("-", "")
-    if availability_ready and os.path.exists(extractor_json) and extractor_cache_current(extractor_json):
-        print(f"✅ [{prefix}] Extractor JSON 已存在: {os.path.basename(extractor_json)}")
-    else:
-        print(f"\n📡 [{prefix}] Phase 1A: 執行 nba_extractor.py 提取球員數據...")
-        extractor_ok = run_script(NBA_EXTRACTOR, [
-            "--date", ext_date,
-            "--game", game_tag,
-            "--output", extractor_json
-        ], label=f"{prefix} Extractor")
-
-        if not extractor_ok or not os.path.exists(extractor_json):
-            print(f"❌ [{prefix}] nba_extractor.py 失敗！無 L10 數據。")
-            print(f"   可能原因: ESPN 唔通／熔斷中 / ESPN 日期轉換問題")
-            print(f"   ⛔ 跳過此賽事 — 冇真實 L10 gamelog 不進行分析。")
-            return False
-
-    from nba_data_contract import statistics_current
-    with open(extractor_json, encoding="utf-8") as source:
-        current_payload = json.load(source)
-    if not statistics_current(current_payload.get("meta")):
-        print(f"⛔ [{prefix}] 統計來源失敗或單位未驗證，保留重試，唔發布。")
-        return False
-    if not availability_current(current_payload):
-        print(f"⛔ [{prefix}] 傷停／陣容未驗證或已過期，保留重試，唔發布。")
+    if optional_failed:
         return False
 
     # ── Phase 1B: nba_engine (Full Analysis + sidecar) ──
@@ -488,6 +545,7 @@ def process_single_game(game_tag: str, sportsbet_json: str, target_dir: str,
     ]
     try:
         inputs_before = report_inputs(sportsbet_json, extractor_json)
+        fallback_before = _file_digest(extractor_json) if inputs_before.get("new_base_enabled") else None
     except OSError as exc:
         print(f"⛔ [{prefix}] 無法核對報告輸入：{exc}")
         return False
@@ -517,10 +575,16 @@ def process_single_game(game_tag: str, sportsbet_json: str, target_dir: str,
         if report_inputs(sportsbet_json, extractor_json) != inputs_before:
             print(f"⛔ [{prefix}] 報告生成期間輸入已改變，保留重試，唔發布。")
             return False
+        entry = {"inputs": inputs_before, "report": _file_digest(analysis_md)}
+        if _fallback_reasons(analysis_md):
+            if _file_digest(extractor_json) != fallback_before:
+                print(f"⛔ [{prefix}] 新底資料喺生成報告期間改變，保留重試。")
+                return False
+            entry["fallback_extractor"] = fallback_before
         cache_path = analysis_md + ".inputs.json"
         temporary = cache_path + ".tmp"
         with open(temporary, "w", encoding="utf-8") as cache:
-            json.dump({"inputs": inputs_before, "report": _file_digest(analysis_md)}, cache)
+            json.dump(entry, cache)
         os.replace(temporary, cache_path)
     except OSError as exc:
         print(f"⛔ [{prefix}] 無法保存報告輸入核對：{exc}")

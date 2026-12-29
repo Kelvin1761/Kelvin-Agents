@@ -20,7 +20,7 @@ from tennis_wc.sources.raw_response_store import store_raw_response, utc_now
 from tennis_wc.sources.providers import get_tennis_provider
 
 
-def _ensure_player(provider_name: str, provider_player_id: str, raw_id: int, embedded: dict | None = None) -> int:
+def _ensure_player(provider_name: str, provider_player_id: str, raw_id: int, embedded: dict | None = None, *, history_date=None) -> int:
     if embedded and embedded.get("name"):
         if not valid_player_identity(provider_player_id, embedded["name"]):
             raise ValueError(
@@ -31,9 +31,9 @@ def _ensure_player(provider_name: str, provider_player_id: str, raw_id: int, emb
             provider_name,
             provider_player_id,
             embedded["name"],
-            embedded.get("tour") or "ATP",
+            embedded.get("tour") or "UNKNOWN",
             raw_id,
-            current_rank=embedded.get("current_rank"),
+            current_rank=embedded.get("current_rank"), history_date=history_date,
         )
         return player_id
 
@@ -59,9 +59,9 @@ def _ensure_player(provider_name: str, provider_player_id: str, raw_id: int, emb
         provider_name,
         provider_player_id,
         resolved_name,
-        profile.get("tour") or "ATP",
+        profile.get("tour") or "UNKNOWN",
         player_raw_id,
-        current_rank=profile.get("current_rank"),
+        current_rank=profile.get("current_rank"), history_date=history_date,
         overall_elo=stats.get("overall_elo"),
         surface_elo=stats.get("surface_elo"),
     )
@@ -144,13 +144,13 @@ def ingest_historical_matches(start_date: str, end_date: str) -> int:
                 provider.provider_name,
                 row.get("player_id"),
                 raw_id,
-                {"name": row.get("player_name"), "tour": row.get("tour"), "current_rank": row.get("player_current_rank")},
+                {"name": row.get("player_name"), "tour": row.get("tour"), "current_rank": row.get("player_current_rank")}, history_date=row["match_date"],
             )
             opponent_id = _ensure_player(
                 provider.provider_name,
                 row.get("opponent_id"),
                 raw_id,
-                {"name": row.get("opponent_name"), "tour": row.get("tour"), "current_rank": row.get("opponent_current_rank")},
+                {"name": row.get("opponent_name"), "tour": row.get("tour"), "current_rank": row.get("opponent_current_rank")}, history_date=row["match_date"],
             )
         except ValueError as exc:
             logging.getLogger(__name__).warning("fixture/history identity rejected: %s",exc)

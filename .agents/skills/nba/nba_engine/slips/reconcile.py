@@ -170,18 +170,19 @@ def _buckets(pairs):
 
 def _raw_evidence(day):
     from backend.services.nba_tracking import _tracking_roots
-    from nba_results_brief import archived_results, observations, partial_index_marker
+    from nba_results_brief import archived_results, current_brief_bytes, observations, partial_index_marker
     repo = Path(__file__).resolve().parents[5]
     folders = [f for root in _tracking_roots(repo) for f in root.glob(day + ' NBA Analysis*') if f.is_dir()]
     name = 'Results_Brief_' + (date.fromisoformat(day) - timedelta(days=1)).isoformat() + '.json'
-    files = [f / name for f in folders if (f / name).is_file()]
+    paths = [f / name for f in folders]
     errors, availability = [], []
     raw = None
-    if any(partial_index_marker(path).exists() for path in files):
+    if any(partial_index_marker(path).exists() for path in paths):
         errors.append('invalid or partial results brief')
-    elif files:
-        contents = [p.read_bytes() for p in files]
-        if len({hashlib.sha256(x).hexdigest() for x in contents}) != 1:
+    elif contents := [current_brief_bytes(p) for p in paths if p.is_file()]:
+        if None in contents:
+            errors.append('invalid or partial results brief')
+        elif len({hashlib.sha256(x).hexdigest() for x in contents}) != 1:
             errors.append('conflicting results briefs')
         else:
             raw = contents[0]

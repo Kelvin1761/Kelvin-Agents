@@ -291,7 +291,7 @@ def test_settler_identity_conflict_and_zero_minutes_deadline_do_not_lock_day(tmp
         monkeypatch.setattr(verify_props_hits, "_no_stats_deadline_passed", lambda *_: expired)
         ledger.write_text("\n".join(map(json.dumps, base + [over, under, conflict, under_result] + no_minutes)))
         item = forward.status(tmp_path, tmp_path)[forward.TEST]
-        assert item["days"] == 1 and item["unsettled_lines"] == {d: 2}
+        assert item["days"] == int(expired) and item["unsettled_lines"] == {d: 2}
 
 
 def test_repeat_archive_accepts_identical_result_and_rejects_conflict(tmp_path):
@@ -341,3 +341,49 @@ def test_real_ledger_settler_retries_a_missing_player(tmp_path, monkeypatch):
     assert ledger.settle(day, path, root=tmp_path)["appended"] == 0
     item = forward.status(tmp_path / "ledger", analysis)[forward.TEST]
     assert item["days"] == 1 and item["unsettled_lines"] == {}
+
+
+def test_sixtieth_day_waits_until_minutes_grace_expires(tmp_path, monkeypatch):
+    from nba_market_ledger import results_brief_for
+    from nba_reflector.scripts import verify_props_hits as verify
+    monkeypatch.setattr(forward, '_verified_settlement', lambda _: True)
+    ledger = tmp_path / 'ledger'
+    ledger.mkdir()
+    for offset in range(forward.NEED):
+        day = (date.fromisoformat(forward.START) + timedelta(days=offset)).isoformat()
+        records = rows(day)
+        if offset == forward.NEED - 1:
+            records += [dict(row, player='Waiting') for row in records[:2]]
+        (ledger / f'{day}.jsonl').write_text('\n'.join(map(json.dumps, records)))
+    folder = tmp_path / f'{day} NBA Analysis'
+    folder.mkdir()
+    path = results_brief_for(folder, day)
+    game = {'sydney_date': day, 'original_start_time': records[0]['tip_off'], 'status': 'Final',
+            'away': {'team': 'AAA'}, 'home': {'team': 'BBB'},
+            'players': [{'name': 'Waiting', 'minutes': '0:00', 'pts': 0}]}
+    path.write_text(json.dumps({'_version': 'RESULTS_BRIEF_V1', 'date': path.stem.split('_')[-1], 'games': [game]}))
+    verify_legs = verify.verify_legs
+    deadline = forward._time(game['original_start_time']) + verify.NO_STATS_GRACE
+    now = deadline - timedelta(microseconds=1)
+    monkeypatch.setattr(verify, 'verify_legs', lambda legs, game: verify_legs(legs, game, now=now))
+    def evaluate():
+        return forward.evaluate(ledger, tmp_path, tmp_path / 'verdict')[forward.TEST]
+    for _ in range(2):
+        pending = evaluate()
+        assert pending['status'] == 'not_ready' and pending['days'] == 59
+        assert not list((tmp_path / 'verdict').glob('*result.json'))
+    now = deadline
+    result = evaluate()
+    assert result['n_legs'] == 60 and evaluate() == result
+
+
+def test_partial_marker_blocks_forward_result_before_parse(tmp_path):
+    from nba_market_ledger import results_brief_for
+    from nba_results_brief import partial_index_marker
+    day = forward.START
+    folder = tmp_path / f'{day} NBA Analysis'
+    folder.mkdir()
+    path = results_brief_for(folder, day)
+    path.write_bytes(b'{')
+    partial_index_marker(path).touch()
+    assert forward._result_games(tmp_path, day) == []

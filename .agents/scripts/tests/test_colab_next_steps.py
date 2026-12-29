@@ -121,3 +121,14 @@ def test_result_judged_inside_the_very_first_tick_is_told(env):
     judged(root, 'au-new', '判決：REJECT')         # 同一轉先判好
     sent = []
     assert ns.run(root, learning, lambda t: sent.append(t) or True, NOW) == 1 and 'au-new' in sent[0]
+
+
+def test_old_judge_failure_is_redacted_on_each_read(env):
+    root, learning, _ = env
+    judged(root, 'au-retry', 'upload failed: auth=fixture_private', status='error')
+    state = root / 'judges/au-retry/state.json'
+    saved = state.read_bytes()
+    for _ in range(2):
+        item, = ns.collect(root, learning)
+        assert 'upload failed' in item['text'] and 'fixture_private' not in item['text']
+        assert state.read_bytes() == saved

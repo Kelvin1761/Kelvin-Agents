@@ -25,6 +25,7 @@ from nba_market_ledger import (
     _aware as _time, _excluded, _leg_key, _match_game, _pre_tip, iter_ledger_file,
     no_prediction_exclusions, results_brief_for, settlement_candidates,
 )
+from nba_results_brief import current_brief_bytes
 from services.nba_tracking import _verified_settlement
 
 EXP, TEST, START = "EXP-20261224-47", "NEW_BASE_60", "2026-12-28"
@@ -96,7 +97,10 @@ def _result_games(analysis, day):
     for folder in Path(analysis).glob(f"{day} NBA Analysis*"):
         path = results_brief_for(folder, day)
         try:
-            candidate = json.loads(path.read_bytes())
+            raw = current_brief_bytes(path)
+            if raw is None:
+                return []
+            candidate = json.loads(raw)
         except FileNotFoundError:
             continue
         if (not isinstance(candidate, dict) or candidate.get("_version") != "RESULTS_BRIEF_V1"
@@ -124,7 +128,7 @@ def _awaiting_settlement(analysis, day, rows, excluded, settled, unresolved):
         leg, = verify_legs([{**candidates[key[1:]], "stat": market}], game)
         if leg.get("outcome") == "void":
             continue
-        if leg["status"] not in ("⚠️ PLAYER_NOT_FOUND", "⚠️ MINUTES_UNCONFIRMED", "⚠️ STAT_NOT_FOUND"):
+        if leg["status"] not in ("⚠️ PLAYER_NOT_FOUND", "⚠️ STAT_NOT_FOUND"):
             return True  # 包括有分可計但帳本未寫；一定要等正式結算。
     return False
 

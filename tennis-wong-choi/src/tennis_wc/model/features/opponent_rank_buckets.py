@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import date
 from contextlib import closing, nullcontext
 
-from tennis_wc.store.db import get_connection
+from tennis_wc.store.db import connection_scope, get_connection
 from tennis_wc.store.ranking_reads import RankingReader
 from tennis_wc.model.history import active_clause
 from tennis_wc.model.history import clean_history_row
@@ -55,7 +55,7 @@ def calculate_player_rank_bucket_stats(
     as_of_date: date,
     time_window: str,
     *, persist: bool = True, start_time: str | None = None,
-    ranking_reader: RankingReader | None = None,
+    ranking_reader: RankingReader | None = None, connection=None,
 ) -> dict:
     """
     Calculate player's win rate against opponent ranking buckets.
@@ -72,7 +72,7 @@ def calculate_player_rank_bucket_stats(
     if surface:
         query += " AND lower(surface) = lower(?)"
         params.append(surface)
-    with get_connection() as conn:
+    with connection_scope(connection) as conn:
         rows = [clean_history_row(row) for row in conn.execute(query + f" AND {active_clause()}", params).fetchall()]
 
     total_wins = sum(1 for row in rows if row["won"])
@@ -80,7 +80,7 @@ def calculate_player_rank_bucket_stats(
     buckets = {bucket: [] for bucket in RANK_BUCKETS}
     missing = 0
     source_warnings = set()
-    with (closing(get_connection()) if ranking_reader is None else nullcontext()) as rank_conn:
+    with connection_scope(connection) if ranking_reader is None else nullcontext() as rank_conn:
         reader = ranking_reader if ranking_reader is not None else RankingReader(rank_conn)
         for row in rows:
             info = reader.historical(row["opponent_id"], parse_date(row["match_date"]).isoformat())
@@ -93,7 +93,7 @@ def calculate_player_rank_bucket_stats(
 
     results: dict[str, dict] = {}
     now = utc_now()
-    with get_connection() as conn:
+    with connection_scope(connection) as conn:
         for bucket, bucket_rows in buckets.items():
             matches = len(bucket_rows)
             wins = sum(1 for row, _ in bucket_rows if row["won"])
