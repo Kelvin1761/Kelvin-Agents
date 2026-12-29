@@ -57,11 +57,13 @@ def _featured_desc(pick: dict) -> str:
 
 def render(odds, package, legs, combo, quote, diagnostics, paused=None) -> str:
     meta = package.get("meta") or {}
+    official = diagnostics.get("featured_official")
+    base = featured.base_disclosure(official, [leg.official_fields() for leg in legs]) if official else {}
     out = [f"# 🏀 {odds['away_team']} @ {odds['home_team']} — NBA Wong Choi", "",
            f"> SPORTSBET_LIVE | 賠率擷取 {odds.get('extraction_time')} | 開賽 {odds.get('event_start_time')}",
            f"> season_phase: {meta.get('season_phase')} | roster_season: {meta.get('roster_season')} | "
            f"L10_ORDER:newest_first | SPORTSBET_MILESTONE_OVER_ONLY",
-           f"> 引擎版本: {ENGINE_ID} | {featured.probability_label('featured_official' in diagnostics)} | SGM 用里程碑機率 | 數據來源: ESPN", "",
+           f"> 引擎版本: {ENGINE_ID} | {featured.probability_label(base.get('source') == 'new_base')} | SGM 用里程碑機率 | 數據來源: ESPN", "",
            "## 🎰 SGM Parlay 組合 (Python Auto-Selection)", "",
            f"> 📌 {STEADY_MARKER} — {DISCLAIMER}"]
     if paused:
@@ -81,15 +83,17 @@ def render(odds, package, legs, combo, quote, diagnostics, paused=None) -> str:
         out += ["", "固定 $1 平注。"]
     else:
         out += ["### 🛡️ 組合 1: NO BET", "", f"原因：{diagnostics.get('no_bet_reason', 'no_combo')}"]
-    official = diagnostics.get("featured_official")
     pick = (official["featured"] or official["featured_backfill"] or [None])[0] if official else diagnostics.get("featured")
     out += ["", "## ⭐ 大細盤精選（紙上盤，EXP-20261110-01）", "",
             "> 前向測試：未證實賺錢，唔好落真錢。每場一注、每日最多 10 注。", ""]
     if official:
-        out += [f"> {official['label']}｜{official['tooltip']}", ""]
+        if pick and base["source"] == "new_base":
+            out += [f"> {featured.NEW_BASE_LABEL}｜{featured.NEW_BASE_TOOLTIP}", ""]
+        elif base["source"] == "legacy":
+            out += [f"> 退回舊底：{base['reason']}", ""]
     if pick:
         suffix = "（補位）" if official and not official["featured"] else ""
-        ev = f"｜模型 EV {100 * pick['ev']:+.1f}%" if official else ""
+        ev = f"｜模型 EV {100 * pick['ev']:+.1f}%" if official and pick.get("ev") is not None else ""
         out += [f"**{_featured_desc(pick)} @{pick['price']:g}**{suffix} — 模型 {_pct(pick['p_model'])}｜"
                 f"去水市場 {_pct(pick['p_fair'])}｜edge {100 * pick['edge']:+.1f}pp{ev}"]
     elif not official and diagnostics.get("featured_backfill"):

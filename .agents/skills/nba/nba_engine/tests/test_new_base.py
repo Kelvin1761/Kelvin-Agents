@@ -646,6 +646,22 @@ def test_report_header_identifies_featured_probability_without_relabelling_sgm(m
     diagnostics = {'featured_official': {'featured': [], 'featured_backfill': [],
                    'label': featured.NEW_BASE_LABEL, 'tooltip': featured.NEW_BASE_TOOLTIP}}
     text = report.render(odds, package, [], [], None, diagnostics)
-    assert '市場＋新模型' in text and '市場＋S2' not in text
+    assert '市場＋新模型' not in text and '市場＋S2' not in text
+    monkeypatch.setenv(new_base.ENV, '1')
+    monkeypatch.setattr(new_base, 'load_model', lambda: _FakeModel())
+    legs, _ = build_legs(odds, package)
+    assert '市場＋新模型' in report.render(odds, package, legs, [], None, diagnostics)
     legacy = report.render(odds, package, [], [], None, {})
     assert '市場＋新模型' not in legacy and all(name in legacy for name in ('MS4', 'MS3', 'MS2'))
+
+
+def test_report_discloses_game_fallback_even_without_a_pick(monkeypatch):
+    from nba_engine import run
+    odds, package = _game_m3(monkeypatch)
+    monkeypatch.setenv(new_base.ENV, '1')
+    package['meta']['date'] = '2026-12-29'
+    package['new_base'] = {'status': 'history_incomplete'}
+    legs, combo, q, diag = run.analyse(odds, package, paused='fixture', quote=lambda *_: None)
+    text = report.render(odds, package, legs, combo, q, diag)
+    assert '試上線・forward 監察中' not in text
+    assert '退回舊底' in text and '歷史數據未齊' in text

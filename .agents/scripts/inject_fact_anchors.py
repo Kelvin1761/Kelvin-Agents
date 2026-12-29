@@ -1035,7 +1035,6 @@ def compute_form_lines_via_api(entries: list[dict], max_races: int = 5) -> dict:
     au_dir = str(Path(_SB_INDEX_PATH).parent)
     if au_dir not in sys.path:
         sys.path.insert(0, au_dir)
-    from sb_horse_index import counting_runs
     if unique_names:
         # `as_of` 係時點閘，唔係優化 —— 冇 as-of 就等於畀對手當日成績漏入去。
         try:
@@ -1044,21 +1043,31 @@ def compute_form_lines_via_api(entries: list[dict], max_races: int = 5) -> dict:
             print(f"  [FormLines] 對手索引查詢失敗: {type(e).__name__}: {e}", file=sys.stderr)
             scraper_available = False
             
-    # 3. Analyze Future form — Top-3 per race
+    from sb_horse_index import build_slug
+    profiles = [profile_data.get(build_slug(q['opp_name']), {}) for q in queries]
+    return render_form_lines(queries, profiles, _AS_OF, scraper_available)
+
+
+def eligible_followup(record):
+    if record.get('is_trial') or re.search(r'trial', record.get('venue') or '', re.I):
+        return False
+    try:
+        return int(record.get('finish')) > 0
+    except (ValueError, TypeError):
+        return False
+
+
+def render_form_lines(queries, profiles, as_of, scraper_available=True, *, accept=eligible_followup):
+    """Render the same opponent evidence for an online lookup or a sealed replay."""
+    from sb_horse_index import counting_runs
+    if len(queries) != len(profiles):
+        raise ValueError("opponent queries and profiles must have the same length")
     table_lines = []
     evidence_rows = []
-    strong_score = 0.0  # Float for fractional scoring
+    strong_score = 0.0
     total_valid = 0
-    
-    def _to_slug(name):
-        c = re.sub(r'\s*\([^)]+\)', '', name)
-        return re.sub(r'[^a-z0-9]+', '-', c.lower().strip()).strip('-')
-    
     prev_race_idx = -1
-    for q in queries:
-        slug = _to_slug(q['opp_name'])
-        opp_data = profile_data.get(slug, {})
-        
+    for q, opp_data in zip(queries, profiles):
         # ⚠️ 索引有兩種記錄，唔可以混住數（2026-08-04）：
         #   完整記錄  —— 由 runner block 嚟，嗰匹馬每一仗都見到（包括跑第八）
         #   partial   —— 由**對手名單**嚟，只喺佢入前三嗰陣先見到
@@ -1077,23 +1086,14 @@ def compute_form_lines_via_api(entries: list[dict], max_races: int = 5) -> dict:
         followups = []
 
         if 'runs' in opp_data:
-            eligible = []
-            for record in opp_data['runs']:
-                if record.get('is_trial') or re.search(r'trial', record.get('venue') or '', re.I):
-                    continue
-                try:
-                    if int(record.get('finish')) <= 0:
-                        continue
-                except (ValueError, TypeError):
-                    continue
-                eligible.append(record)
+            eligible = [r for r in opp_data['runs'] if accept(r)]
             for record in counting_runs(eligible):
                 r = record
                 try:
                     r_dt = datetime.strptime(r['date'], '%Y-%m-%d')
                     if not (q['date_dt'] and r_dt > q['date_dt']):
                         continue
-                    if _AS_OF and r['date'] >= _AS_OF:
+                    if as_of and r['date'] >= as_of:
                         continue
                     followups.append({k: r.get(k) for k in
                                       ('date', 'finish', 'venue', 'class', 'partial')})
@@ -1198,6 +1198,17 @@ def compute_form_lines_via_api(entries: list[dict], max_races: int = 5) -> dict:
             f"{my_pos_str} | [{q['opp_pos']}] {q['opp_name']} {q['opp_prefix']} | {class_str} | {perf_str} | {strength_lbl} |"
         )
         
+    rating, stats_str = form_line_rating(strong_score, total_valid, scraper_available, bool(table_lines))
+    return {
+        'table_lines': table_lines,
+        'rating': rating,
+        'stats': stats_str,
+        'evidence': {'schema': 'au/formline-evidence-v1', 'as_of': as_of or '',
+                     'rows': evidence_rows},
+    }
+
+
+def form_line_rating(strong_score, total_valid, scraper_available, has_rows):
     # 5-level overall rating. "無資料" is reserved for no opponent-line sample.
     # If Top-3 opponent rows exist but none has subsequent form yet, keep the
     # sample visible as pending instead of collapsing it to no-data.
@@ -1219,17 +1230,11 @@ def compute_form_lines_via_api(entries: list[dict], max_races: int = 5) -> dict:
             rating = "❌ 弱"
     elif not scraper_available:
         rating = "查冊不可用"
-    elif table_lines:
+    elif has_rows:
         rating = "待驗證"
         stats_str = "0/0"
             
-    return {
-        'table_lines': table_lines,
-        'rating': rating,
-        'stats': stats_str,
-        'evidence': {'schema': 'au/formline-evidence-v1', 'as_of': _AS_OF or '',
-                     'rows': evidence_rows},
-    }
+    return rating, stats_str
 
 
 # ── Run-Style / Consumption Extraction ───────────────────────────────────

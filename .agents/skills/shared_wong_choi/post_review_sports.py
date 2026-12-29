@@ -979,8 +979,14 @@ def latest_settled(domain: str, cutoff: str) -> str | None:
     return row[0] if row else None
 
 
+def _has_official_card(card, day):
+    if "featured_bases" in card:
+        return day in card["featured_bases"]
+    return (card.get("featured_trial") or {}).get("day", "") >= day
+
+
 def _nba_published_review(day, trail, exporter, card, *, availability_day=None):
-    if (card.get("featured_trial") or {}).get("day", "") >= day:
+    if _has_official_card(card, day):
         return nba_review(day, trail, tracking=_nba_tracking(exporter, day=availability_day),
                           official_records=card["featured_records"])
     return nba_review(day, trail, tracking=card)
@@ -1033,7 +1039,7 @@ def recover_nba_day(day: str, *, exporter=None) -> None:
     existing = js.is_file()
     report = (json.loads(js.read_text(encoding="utf-8")) if existing
               else _nba_published_review(day, TRAIL_DAYS, exporter, card))
-    if existing and "official_featured" not in report and (card.get("featured_trial") or {}).get("day", "") >= day:
+    if existing and "official_featured" not in report and _has_official_card(card, day):
         public = _nba_published_review(day, TRAIL_DAYS, exporter, card).get("official_featured")
         if public is not None:
             report["official_featured"] = public

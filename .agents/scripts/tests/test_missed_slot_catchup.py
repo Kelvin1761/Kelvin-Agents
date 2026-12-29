@@ -717,3 +717,60 @@ def test_deferred_archive_requires_matching_verified_snapshot(env, tmp_path, fau
             backup['cold']['reason'] = 'offline'
         write()
     assert mc.durability(env.ctx(at(27, '12:00')), at(27, '12:00').date())[0] == mc.DEFERRED
+
+
+def test_midday_uses_plist_and_resumes_only_temporary_attempts(env):
+    import plistlib
+    label = "au-wong-choi.midday"
+    (slot,) = only(label)
+    spec = plistlib.loads(next(mc.REPO.glob(".agents/skills/au_racing/*/launchd/*midday.plist.template")).read_bytes())
+    assert spec["Label"] == mc.PREFIX + label
+    assert spec["ProgramArguments"][2:] == ["morning", "--slot", "12:00", "--skip-review",
+                                            "--skip-analysis", "--rounds", "2", "--round-gap", "300"]
+    system = FakeSystem()
+    env.manifest("au", "2026-12-27", "morning", "10:00", "succeeded")
+    env.run(at(27, "12:19"), system, (slot,))
+    assert not system.kicks
+    env.run(at(27, "12:20"), system, (slot,))
+    assert system.kicks == [label]
+    env.manifest("au", "2026-12-27", "morning", "12:00", "partial")
+    path = next(env.control.glob("runs/au/*/morning/12%3A00/*.json"))
+    doc = json.loads(path.read_text())
+    assert slot.evidence(env.ctx(at(27, "13:00")), at(27, "13:00").date())[0] not in mc.KICKABLE
+    doc.update(attempt=1, operations=[{"detail": {"exit_code": 75}}])
+    path.write_text(json.dumps(doc))
+    env.run(at(27, "13:00"), system, (slot,))
+    assert system.kicks == [label, label]
+    env.manifest("au", "2026-12-27", "morning", "12:00", "succeeded", attempt=2)
+    success = path.with_name("attempt-2.json")
+    latest = json.loads(success.read_text())
+    latest.update(attempt=2, operations=[{"detail": {"exit_code": 75}}])
+    success.write_text(json.dumps(latest))
+    assert slot.evidence(env.ctx(at(27, "13:30")), at(27, "13:30").date())[0] == mc.UNKNOWN
+    latest["operations"][-1]["detail"]["exit_code"] = 0
+    success.write_text(json.dumps(latest))
+    result = env.run(at(27, "13:30"), system, (slot,))
+    assert result["rows"][-1]["evidence"] == mc.OK and system.kicks == [label, label]
+    assert not env.run(at(28, "14:00"), system, (slot,))["kicked"]
+
+
+@pytest.mark.parametrize("case", ["failed", "bad_identity", "broken_json", "active", "other_exit", "gap",
+                                   "pid", "paused", "offline", "late", "absent"])
+def test_midday_does_not_reopen_unverified_or_ineligible_job(env, case):
+    label = "au-wong-choi.midday"
+    system = FakeSystem(online=case != "offline", paused=[label] if case == "paused" else [],
+                        not_installed=[label] if case == "absent" else [],
+                        pids={label: 42} if case == "pid" else {},
+                        late=timedelta(minutes=1) if case == "late" else timedelta())
+    attempt = 2 if case == "gap" else 1
+    env.manifest("au", "2026-12-27", "morning", "12:00", "partial", attempt)
+    p = next(env.control.glob("runs/au/*/morning/12%3A00/attempt-*.json"))
+    doc = json.loads(p.read_text())
+    doc.update(attempt=attempt, operations=[{"detail": {"exit_code": 1 if case == "other_exit" else 75}}])
+    if case in {"failed", "active"}:
+        doc["state"] = "failed" if case == "failed" else "running"
+    if case == "bad_identity":
+        doc["scheduled_slot"] = "10:00"
+    p.write_text("{" if case == "broken_json" else json.dumps(doc))
+    env.run(at(27, "13:59"), system, only(label))
+    assert not system.kicks

@@ -18,7 +18,7 @@ from .contracts import (
 )
 from .control import RunManifest, manifest_path, run_lock_path, single_run_lock
 from .process_runner import run_bounded
-from . import run_log
+from . import network_readiness, run_log
 
 
 Runner = Callable[[list[str]], subprocess.CompletedProcess[str]]
@@ -264,6 +264,10 @@ class ManifestCommandAdapter(ABC):
                 "stderr_tail": run_log.clip(completed.stderr, 2000),
                 "code_version": {"start": started_on, "end": self._code_version()},
             }
+            if target is RunState.PARTIAL and network_readiness.transport_failure(payload, completed.stderr or ""):
+                hosts = network_readiness.ONLINE_HOSTS
+                missing = network_readiness.unresolved_hosts(hosts)
+                detail["network_failure"] = "outage" if len(missing) == len(hosts) else "connection"
             if target is RunState.FAILED and completed.returncode != 0 and not payload:
                 detail["stdout_tail"] = run_log.clip(completed.stdout, 2000)
                 pattern = re.compile(r"\b[A-Za-z_][\w.]*(?:Error|Exception)\b|error\s*:|denied|No space left|not found"

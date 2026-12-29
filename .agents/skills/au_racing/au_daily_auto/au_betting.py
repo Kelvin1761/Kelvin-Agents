@@ -430,7 +430,7 @@ def _official_slip(folder: Path, which: str, problems: list[str]) -> dict | None
 
 def bet_list(day: str, which: str = "first", *, exclude_meetings: set[str] | None = None,
              seal: bool = False, problems: list[str] | None = None,
-             reuse_only: bool = False) -> str | None:
+             reuse_only: bool = False, included_meetings: list[str] | None = None) -> str | None:
     """落注單。`which='last'` = 早更更新版。
 
     `seal=True` 只准排程早更正式出單用（預覽、CLI、晚更觀察名單一律唔封）。
@@ -491,6 +491,8 @@ def bet_list(day: str, which: str = "first", *, exclude_meetings: set[str] | Non
         if skipped:
             body = body + [f"唔落：R{' R'.join(map(str, skipped))}（賠率太短）"]
         blocks.append("\n".join([head] + body))
+        if included_meetings is not None:
+            included_meetings.append(folder.name)
     if not n_bets and not n_watch and not blocks:
         return None
     # ⚠️ 晚更嗰張係**觀察名單**，唔係落注單。Kelvin 2026-08-12 決定當朝落 ——

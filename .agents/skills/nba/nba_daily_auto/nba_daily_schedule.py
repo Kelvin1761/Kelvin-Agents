@@ -1563,6 +1563,7 @@ def _run_orchestrator_refresh(
             game=tag,
             exit_code=result.returncode,
             blocked_games=outcome["blocked"] if outcome else None,
+            new_base_refresh=[line for line in result.stdout.splitlines() if line.startswith("NBA_NEW_BASE_REFRESH ")],
             stdout_tail=result.stdout[-2000:],
             stderr_tail=result.stderr[-2000:],
         )
@@ -1688,18 +1689,34 @@ def _send_featured_card(target_date: str, snapshot: Path, log: Any) -> None:
     if target_date < FEATURED_START_DATE:
         return
     try:
-        def read_picks(path: Path) -> tuple[list[dict], list[str]]:
-            """讀快照精選；有 sidecar 讀唔到就短暫重試，回傳 (picks, 仍然讀唔到嘅檔)。"""
+        manifest = snapshot_manifest(snapshot)
+        tags = set(manifest.get("game_tags") or [])
+        bases = {}
+        def read_picks(path: Path, *, published=False) -> tuple[list[dict], list[str]]:
             for attempt in range(FEATURED_READ_ATTEMPTS):
                 errors: list[str] = []
-                rows = featured_card.snapshot_picks(path, errors=errors)
+                if published:
+                    bases.clear()
+                    rows = featured_card.published_picks(PROJECT_ROOT, target_date, manifest, errors=errors, bases=bases)
+                else:
+                    rows = featured_card.snapshot_picks(path, errors=errors)  # legacy single-snapshot receipt
                 if not errors:
                     break
                 if attempt + 1 < FEATURED_READ_ATTEMPTS:
                     _time.sleep(FEATURED_READ_RETRY_SECONDS)
             return rows, errors
 
-        picks, unreadable = read_picks(snapshot)
+        picks, unreadable = read_picks(snapshot, published=True)
+        if unreadable and not picks:
+            log.step("telegram_featured_card", "update_skipped_read_error", unreadable=sorted(unreadable), picks=0)
+            return
+        if (not unreadable and manifest.get("snapshot_role") == "production"
+                and manifest.get("completeness") == "complete" and not manifest.get("blocked_game_tags")
+                and tags and tags == bases.keys() and all(base["all_legacy"] for base in bases.values())):
+            reasons = "、".join(sorted({base["reason"] for base in bases.values()}))
+            notice = notify_once(f"featured-all-legacy:{target_date}",
+                                 f"⚠️ NBA {target_date} 全部 {len(tags)} 場退回舊底：{reasons}", audience="primary")
+            log.step("featured_all_legacy", str(notice.get("status")), games=len(tags), reason=reasons)
         def content_digest(rows: list[dict]) -> str:
             identity = sorted((p["game_tag"], p["player"], p["market"], p["side"], float(p["ou_line"]))
                               for p in rows)
@@ -1742,8 +1759,7 @@ def _send_featured_card(target_date: str, snapshot: Path, log: Any) -> None:
                      unreadable=sorted(unreadable), picks=len(picks))
             return
         version = latest[0] if latest[1] == digest else latest[0] + 1
-        from nba_engine import new_base
-        message = featured_card.card(target_date, picks, trial=new_base.enabled())
+        message = featured_card.card(target_date, picks, bases=bases)
         if latest[1] and latest[1] != digest:
             message = "🔄 更新｜" + message
         result = notify_once(f"{prefix}{version}:{digest}", message, audience="content")

@@ -8,7 +8,7 @@ import json
 import os
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, time, timezone
 from pathlib import Path
 from typing import Any, Iterator, Mapping
 from uuid import uuid4
@@ -17,6 +17,37 @@ from .contracts import Operation, RunIdentity, RunState, TERMINAL_STATES, can_tr
 
 
 SCHEMA_VERSION = "wong-choi-run-manifest/v1"
+
+
+AU_MIDDAY = ("au", "morning", "12:00")
+AU_MIDDAY_END = time(14)  # next AU afternoon refresh
+FORCE_ATTEMPT_CEILING = 20
+
+
+def last_exit_code(payload: Mapping) -> int | None:
+    operations = payload.get("operations")
+    if not isinstance(operations, list) or not operations or not isinstance(operations[-1], dict):
+        return None
+    detail = operations[-1].get("detail")
+    code = detail.get("exit_code") if isinstance(detail, dict) else None
+    return code if type(code) is int else None
+
+
+def resumable_midday(payload: Mapping) -> bool:
+    if tuple(payload.get(k) for k in ("domain", "mode", "scheduled_slot")) != AU_MIDDAY:
+        return False
+    code = last_exit_code(payload)
+    if payload.get("state") == "partial":
+        return code in RetryPolicy().retryable_exit_codes
+    if payload.get("state") != "failed" or code != 1:
+        return False
+    # Older AU mains wrote uncaught TemporaryFailure as failed/1. Require the typed
+    # exception in the scheduler's own error list, not a warning or a previous retry.
+    source = payload["operations"][-1]["detail"].get("source_payload")
+    errors = source.get("errors") if isinstance(source, dict) and source.get("status") == "failed" else None
+    return isinstance(errors, list) and bool(errors) and all(
+        isinstance(e, dict) and e.get("step") == "morning"
+        and str(e.get("message", "")).startswith("TemporaryFailure:") for e in errors)
 
 
 class ManifestExistsError(RuntimeError):

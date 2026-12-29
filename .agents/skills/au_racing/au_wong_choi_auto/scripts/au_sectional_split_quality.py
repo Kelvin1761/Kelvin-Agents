@@ -20,7 +20,11 @@ def examine(run):
     c['distance_at_most_1200'] += distance <= 1200
     c['distance_above_1200'] += distance > 1200
     valid = {}
-    split, speed = run.get('split') or {}, run.get('kmh') or {}
+    split, speed = run.get('split'), run.get('kmh')
+    if (split is not None and not isinstance(split, dict)) or (speed is not None and not isinstance(speed, dict)):
+        c['invalid_cell_map'] += 1
+        return c
+    split, speed = split or {}, speed or {}
     for label, (start, end) in SEG.items():
         t, k = split.get(label), speed.get(label)
         placeholder = missing_split(t, k)
@@ -79,6 +83,21 @@ def segments(run, *, quality=None):
         return {}
     checks = examine(run) if quality is None else quality
     return {label: bounds for label, bounds in SEG.items() if checks['valid_' + label]}
+
+
+def consistent_speeds(run):
+    """Shared cell checks plus row-level consistency of the measured total."""
+    empty = (None,) * len(SEG)
+    if not all(isinstance(run.get(k), dict) for k in ('split', 'kmh')):
+        return empty
+    total = run.get('time')
+    if total is not None and (type(total) not in (int, float) or not math.isfinite(total) or total <= 0):
+        return empty
+    q = examine(run)
+    if q['complete_sum_over_0_5s'] or (q['partial_sum_exceeds_total'] and not q['complete_sum_compared']):
+        return empty
+    valid = segments(run, quality=q)
+    return tuple(run['kmh'][k] if k in valid else None for k in SEG)
 
 
 def cumulative_start(run, tail, *, quality=None):

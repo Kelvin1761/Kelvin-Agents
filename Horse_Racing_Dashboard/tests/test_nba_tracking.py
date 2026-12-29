@@ -1540,3 +1540,79 @@ def test_bet_return_estimates_ignore_refresh_even_with_identical_frozen_probabil
     assert why('2026-10-24T09:00:00Z')['new_base_estimates']['pts'] == 21.
     assert why('2026-10-24T09:00:00Z')['avg'] == 99.  # existing public field
     assert 'new_base_estimates' not in why('2026-10-24T08:59:59Z')
+
+
+@pytest.mark.parametrize("new_pick", [False, True])
+def test_partial_card_retry_uses_first_published_picks_and_fallback_reason(tmp_path, monkeypatch, new_pick):
+    import nba_daily_schedule as schedule
+    day = '2026-12-29'
+    sent = []
+    monkeypatch.setattr(schedule, 'NOTIFICATION_STATE', tmp_path / 'receipts.json')
+    monkeypatch.setattr(schedule, 'PROJECT_ROOT', tmp_path)
+    monkeypatch.setenv('WONGCHOI_NBA_MARKET_LEDGER_ROOT', str(tmp_path))
+    monkeypatch.setattr('services.nba_tracking._firewall', lambda: lambda *a, **kw: (True, []))
+    monkeypatch.setattr(schedule, 'send_message', lambda msg, **kw: sent.append((kw['audience'], msg)) or {'ok': True, 'status': 'sent'})
+    class Log:
+        def step(self, *a, **kw): pass
+
+    pick = dict(PICK, official_source='legacy', official_reason='package:history_incomplete', ev=.1)
+    added = 'MIN_DEN'
+    for name, player, at in [('partial', 'Original', '09:00'), ('full', 'Replacement', '09:45')]:
+        snap = publication(tmp_path, name, day=day, created=f'2026-10-24T{at}:00+00:00')
+        p = dict(pick, player=player)
+        _patch_sidecar(snap, legs=[p], featured_official={'featured': [p], 'label': '試上線・forward 監察中', 'tooltip': 'test'})
+        mf = snap / 'manifest.json'
+        m = json.loads(mf.read_bytes())
+        if name == 'partial':
+            m.update(completeness='partial', blocked_game_tags=[added])
+        else:
+            m.update(completeness='complete', game_tags=[TAG, added])
+            for entry in m['files'][:]:
+                path = snap / entry['name'].replace(TAG, added)
+                data = (snap / entry['name']).read_bytes()
+                if path.name.endswith('market_legs.json'):
+                    side = json.loads(data)
+                    second = dict(p, player='New', official_source='new_base' if new_pick else 'legacy')
+                    side.update(legs=[second], featured_official={'featured':[second] if new_pick else []})
+                    data = json.dumps(side).encode()
+                path.write_bytes(data)
+                m['files'].append({'name':path.name, 'bytes':len(data), 'sha256':hashlib.sha256(data).hexdigest()})
+        mf.write_text(json.dumps(m))
+        schedule._send_featured_card(day, snap, Log())
+        schedule._send_featured_card(day, snap, Log())
+    messages = [msg for audience, msg in sent if audience == 'content']
+    assert len(messages) == 1 + int(new_pick)
+    assert all('Original' in msg and 'Replacement' not in msg for msg in messages)
+    assert '更新' not in messages[0] and '歷史數據未齊' in messages[0] and '退回舊底' in messages[0]
+    assert len([1 for audience, _ in sent if audience == 'primary']) == int(not new_pick)
+    tracking = build_tracking([tmp_path], tmp_path, lambda *a, **kw: (True, []), official_featured=True)
+    assert ('featured_trial' in tracking) is new_pick
+    names = {r['legs'][0]['player'] for r in tracking['featured_records']}
+    assert names == ({'Original','New'} if new_pick else {'Original'})
+    if new_pick:
+        assert '更新' in messages[1] and 'New' in messages[1] and '試上線' in messages[1]
+
+
+def test_dashboard_fallback_day_with_no_picks_and_stale_trial_label():
+    import shutil
+    import subprocess
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('node required for the dashboard template')
+    html = (Path(__file__).resolve().parents[1] / 'static_template.html').read_text()
+    functions = [html.split(f'function {name}(', 1)[1].split('\n}', 1)[0]
+                 for name in ('nbaThreeLineDay', 'nbaFeaturedTrialBadge')]
+    script = '\n'.join(f'function {name}({body}\n}}' for name, body in
+                       zip(('nbaThreeLineDay', 'nbaFeaturedTrialBadge'), functions))
+    script += """
+const sydneyToday=()=>'2026-12-28', nbaSlateEnd=()=>'2026-12-29', nbaRecords=()=>[], esc=String;
+const day='2026-12-29', rows=[], feed={featured_trial:{day,label:'試上線',tooltip:'T'},
+  featured_bases:{[day]:{MIN_DEN:{source:'legacy',reason:'缺資料'}}}};
+const nbaTrackingFeed=()=>feed, nbaFeaturedRows=()=>rows;
+console.log(nbaThreeLineDay(),nbaFeaturedTrialBadge(nbaThreeLineDay()));
+rows.push({day,official_source:'new_base'});
+console.log(nbaFeaturedTrialBadge(nbaThreeLineDay()));
+"""
+    empty, mixed = subprocess.check_output([node, '-e', script], text=True).splitlines()
+    assert empty.startswith('2026-12-29') and 'MIN@DEN 退回舊底：缺資料' in empty and '試上線' not in empty
+    assert 'MIN@DEN' in mixed and '試上線' in mixed

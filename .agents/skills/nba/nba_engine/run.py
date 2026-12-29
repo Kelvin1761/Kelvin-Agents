@@ -82,8 +82,8 @@ def analyse(odds: dict, package: dict, *, quote=quote_combo, valid=quote_valid, 
                     "featured_backfill": [fill] if fill else [],
                     "featured_v1_shadow": [official] if official else [],
                     "featured_v3_exclusions": rejected,
-                    "label": featured.NEW_BASE_LABEL,
-                    "tooltip": featured.NEW_BASE_TOOLTIP,
+                    **({"label": featured.NEW_BASE_LABEL, "tooltip": featured.NEW_BASE_TOOLTIP}
+                       if any(p.get("official_source") == "new_base" for p in kept or ([fill] if fill else [])) else {}),
                 }
     diagnostics["featured_legacy"] = None if phase == "PRESEASON" else featured.game_pick(odds, legs, prob="p_legacy")
     if phase == "PRESEASON":

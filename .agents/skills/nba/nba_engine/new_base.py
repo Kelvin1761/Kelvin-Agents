@@ -183,7 +183,7 @@ def _sha256(path: Path) -> str:
 
 
 @lru_cache(maxsize=4)
-def _verified(path: str, size: int, mtime: float, sha: str) -> Model:
+def _verified(path: str, identity: tuple, sha: str) -> Model:
     if _sha256(Path(path)) != sha:
         raise ModelUnavailable("sha_mismatch")
     return Model(Path(path), sha)
@@ -198,7 +198,17 @@ def load_model() -> Model:
         st = path.stat()
     except OSError:
         raise ModelUnavailable("file_missing") from None
-    return _verified(str(path), st.st_size, st.st_mtime, entry["sha256"])
+    return _verified(str(path), (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns), entry["sha256"])
+
+
+def available_model():
+    """The same verified model identity or fallback reason for inference and cache reuse."""
+    try:
+        return load_model(), None
+    except ModelUnavailable as exc:
+        return None, f"model_unavailable:{exc}"
+    except Exception as exc:
+        return None, f"model_unavailable:{type(exc).__name__}"
 
 
 def tail(pmf, line) -> float | None:
@@ -212,6 +222,10 @@ def tail(pmf, line) -> float | None:
     return min(max(float(pmf[int(line):].sum()), 0.0), 1.0)
 
 
+def valid_team_maps(mapping):
+    return isinstance(mapping, dict) and all(isinstance(players, dict) for players in mapping.values())
+
+
 def game_probabilities(package, *, required=None) -> tuple[dict, dict, str | None, str | None]:
     """一場計一次：({player_id: {stat: pmf}}, {player_id: 原因}, 其他人嘅原因, model_id)。永唔拋錯。"""
     block = package.get("new_base") if isinstance(package, dict) else None
@@ -223,16 +237,13 @@ def game_probabilities(package, *, required=None) -> tuple[dict, dict, str | Non
         return {}, {}, "invalid_features", None
     reasons = {str(pid): str(why) for team in (block.get("missing") or {}).values() if isinstance(team, dict)
                for pid, why in team.items() if required is None or str(pid) in required}
-    if any(not isinstance(team, dict) for team in (block.get("missing") or {}).values()):
+    if not valid_team_maps(block.get("missing", {})):
         return {}, {}, "invalid_features", None
     if reasons:
         return {}, reasons, "game_missing_features", None
-    try:
-        model = load_model()
-    except ModelUnavailable as exc:
-        return {}, reasons, f"model_unavailable:{exc}", None
-    except Exception as exc:                                      # numpy 冇裝／檔壞：退舊底，唔准中斷發佈
-        return {}, reasons, f"model_unavailable:{type(exc).__name__}", None
+    model, failure = available_model()
+    if failure:
+        return {}, reasons, failure, None
     rows, ids = [], []
     seen = set()
     for team, players in (block.get("features") or {}).items():

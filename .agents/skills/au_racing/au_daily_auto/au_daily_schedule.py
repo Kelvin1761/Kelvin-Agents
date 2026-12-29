@@ -99,6 +99,7 @@ from shared_wong_choi.domain_evidence import (  # noqa: E402
 )
 from shared_wong_choi.evidence import DecisionState, SettlementState  # noqa: E402
 from shared_wong_choi.immutable_snapshot import create_immutable_snapshot, bounded_regular_read  # noqa: E402
+from au_run_summary import blend_outcomes  # noqa: E402
 import blend_receipt  # noqa: E402  （混合排名收據；冇收據 = 全部照原函數）
 from au_research_evidence import (  # noqa: E402
     PROJECTION_NAME,
@@ -1063,7 +1064,7 @@ def api_day_meetings(runlog: RunLog, day: str,
         race_starts.update(au_race_start_times(payload))
     venues = au_thoroughbred_meetings(payload)
     meetings = [m for m in _au_horse_meetings(payload) if not meeting_is_abandoned(m)]
-    times = []
+    observations = {}
     valid = bool(meetings)
     for meeting in meetings:
         events = meeting.get("events") or []
@@ -1071,10 +1072,17 @@ def api_day_meetings(runlog: RunLog, day: str,
             valid = False
         for event in events:
             start = _parse_start_timestamp(event.get("startTime"))
-            if start is None:
+            number = str(event.get("raceNumber") or "")
+            if start is None or not re.fullmatch(r"[1-9]\d*", number):
                 valid = False
-            else:
-                times.append(start)
+                continue
+            key = (_venue_key(meeting["name"]), int(number))
+            # 重複出現嘅同一 event／時間只守一次。識別唔到就保留每個可能開跑時間。
+            ident = str(event.get("id") or "")
+            records = observations.setdefault(key, [])
+            if not re.fullmatch(r"[1-9]\d*", ident) or (ident, start) not in records:
+                records.append((ident, start))
+    times = {key: tuple(start for _, start in records) for key, records in observations.items()}
     day_starts[day] = times if valid and times else None
     if observation is not None:
         observation.update(payload)
@@ -3182,7 +3190,6 @@ def step_analyse_next_day(runlog: RunLog, review_day: date, *,
                           + "\n".join(f"· {p['venue']}（{tier_label(p['venue'])}）："
                                        f"{delayed.get(p['venue'], '未完成')[:160]}"
                                        for p in remaining))
-    notify_model_blend(runlog)
     runlog.step("analyse-next-day", "done", race_day=target,
                 planned=len(planned), analysed=len(analysed),
                 pending=len(remaining))
@@ -4073,7 +4080,8 @@ class FirstCardTimingError(ValueError):
     pass
 
 
-def step_prediction_evidence(runlog: RunLog, meeting_dirs: list[Path], *, early: bool = False) -> bool:
+def step_prediction_evidence(runlog: RunLog, meeting_dirs: list[Path], *, early: bool = False,
+                             only_races: list[int] | None = None) -> bool:
     """Freeze and register every meeting before its recommendations may publish."""
     if not meeting_dirs:
         runlog.step("prediction-evidence", "no_changes")
@@ -4087,14 +4095,17 @@ def step_prediction_evidence(runlog: RunLog, meeting_dirs: list[Path], *, early:
     per_race_map = runlog.data.get("per_race_refreshed") or {}
     written = []
     for folder in meeting_dirs:
-        per_race = per_race_map.get(folder.name)
-        if per_race and folder not in getattr(runlog, "_first_cards", ()):
+        per_race = only_races if only_races is not None else per_race_map.get(folder.name)
+        if only_races is not None or (per_race and folder not in getattr(runlog, "_first_cards", ())):
             for race_no in sorted({int(r) for r in per_race}):
                 if not _race_is_future(folder, race_no):
+                    if only_races is not None:
+                        runlog.error("prediction-evidence", f"{folder.name} R{race_no}: 補混合未能喺開跑前封存")
+                        return False
                     continue
                 try:
                     key = (folder, race_no)
-                    if early:
+                    if early or only_races is not None:
                         runlog._refresh_attempts.add(key)
                     pending = runlog._pending_refresh_seals.get(key)
                     if pending:
@@ -4107,6 +4118,8 @@ def step_prediction_evidence(runlog: RunLog, meeting_dirs: list[Path], *, early:
                         written.append({**runlog._refresh_seals[(folder, race_no)], "reused": True})
                         continue
                     record = _seal_one_race_evidence(runlog, folder, race_no, evidence_root)
+                    if record is None and only_races is not None:
+                        raise ValueError("補混合未能喺開跑前封存")
                     if record is not None:
                         written.append(record)
                         if key in runlog._refresh_attempts:
@@ -4346,7 +4359,6 @@ def step_refresh_active(runlog: RunLog, today: date, *, max_meetings: int = 0,
         runlog.step("refresh-active", "still-pending",
                     meetings=[f.name for f in remaining],
                     detail="呢啲場次今次覆核唔到，分析保持原狀")
-    notify_model_blend(runlog)
     runlog.step("refresh-active", "done", checked=len(folders),
                 updated=len(updated), pending=len(remaining))
     return updated
@@ -5050,25 +5062,10 @@ BLEND_CLOUD_SECONDS = 390       # 入面攞預測要留足咁多；唔夠就唔�
 BLEND_TOTAL_SECONDS = {"evening": 2400}   # 成個 run 加埋；大賽日夠鐘就其餘場次照現有模型，唔拖遲出單
 BLEND_TOTAL_DEFAULT = 1200      # 早更
 BLEND_MAX_CLOUD_FAILS = 2       # 雲端連續失敗咁多次，今次 run 唔再試
-BLEND_REASONS = {
-    "no_time": "時間唔夠或者開跑時間不明，出單優先", "cloud_down": "雲端連續失敗，今次唔再試",
-    "no_prediction": "攞唔到新模型預測", "error": "程式出錯，照原有模型", "too_close": "太近開跑",
-    "not_ready": "太近開跑或者排位資料未齊", "cloud_unverified": "未能核實雲端機已停，今次唔再開",
-}
 
 
 def _blend_runner_count(folder: Path, race_no: int) -> int:
     return len(json.loads((folder / f"Race_{race_no}_Logic.json").read_text(encoding="utf-8"))["horses"])
-
-
-def _blend_budget(folder: Path, races: list[int], spent: float, mode: str) -> float:
-    """今個場次仲可以用幾多秒：單場上限、成個 run 上限、離下一場開跑三分一，三樣取最細。"""
-    now = datetime.now(timezone.utc)
-    starts = json.loads(_sealed_race_start_times(folder, now)).get("races") or {}
-    if any(str(r) not in starts for r in races):
-        return 0.0
-    left = min((datetime.fromisoformat(starts[str(r)]) - now).total_seconds() for r in races)
-    return min(BLEND_MEETING_SECONDS, BLEND_TOTAL_SECONDS.get(mode, BLEND_TOTAL_DEFAULT) - spent, left / 3)
 
 
 def _blend_open(folder: Path, race_no: int) -> bool:
@@ -5093,7 +5090,7 @@ def _settle_ranking_moves(runlog: RunLog) -> None:
                                                     "ranking_moved": moved, "changes": {}})
 
 
-def step_model_blend(runlog: RunLog, folder: Path, races: list[int] | None = None) -> list[int]:
+def step_model_blend(runlog: RunLog, folder: Path, races: list[int] | None = None, *, delivered=None) -> list[int]:
     """攞新模型預測，逐場寫混合收據；回傳磁碟上有有效收據嘅場次（由磁碟重新推導）。永遠唔拋例外。
 
     一定要喺封存／發佈之前叫。總開關關住或者 evening-analyse：第一行就 return，冇任何 IO、冇 runlog。
@@ -5104,20 +5101,30 @@ def step_model_blend(runlog: RunLog, folder: Path, races: list[int] | None = Non
     book = runlog.data.setdefault("model_blend", {"seconds": 0.0, "cloud_fails": 0, "meetings": {}})
     started = time.monotonic()
     wanted: list[int] = []
+    todo, reasons = [], {}
     try:
         import au_tabicl_paper as paper
         want = sorted(races if races is not None else stored_race_state(folder))
         # 未開跑、磁碟上未有有效收據；少過四匹嘅場次新模型本身唔計，唔算「冇用到」
-        wanted = [r for r in want if _race_is_future(folder, r) and blend_receipt.official(folder, r) is None
-                  and _blend_runner_count(folder, r) >= paper.MIN_LOADED_RUNNERS]
+        for r in want:
+            status = _race_start_status(folder, r)
+            if (status not in {"started", "abandoned"} and blend_receipt.official(folder, r) is None
+                    and _blend_runner_count(folder, r) >= paper.MIN_LOADED_RUNNERS):
+                wanted.append(r)
+                if status == "unknown":
+                    reasons[r] = "unknown_start"
+                elif not _blend_open(folder, r):
+                    reasons[r] = "too_close"
+                else:
+                    todo.append(r)
         if not wanted:
             return []
         if runlog.data.get("mode") == "morning":
             runlog.__dict__.setdefault("_picks_before", {}).setdefault(folder, top_picks_snapshot(folder))
-        todo = [r for r in wanted if _blend_open(folder, r)]
         waiting = [r for r in stored_race_state(folder)
                    if _race_start_status(folder, r) not in {"started", "abandoned"}]
-        result = _blend_meeting(runlog, folder, todo, book, waiting) if todo else "too_close"
+        result = (_blend_meeting(runlog, folder, todo, book, waiting, delivered=delivered)
+                  if todo else ("unknown_start" if "unknown_start" in reasons.values() else "too_close"))
     except Exception as exc:  # noqa: BLE001 — 混合壞咗照出現有模型
         result = "error"
         runlog.warn(f"{folder.name}: 新模型混合出錯，照現有模型（{type(exc).__name__}: {exc}）")
@@ -5129,9 +5136,15 @@ def step_model_blend(runlog: RunLog, folder: Path, races: list[int] | None = Non
         except Exception:  # noqa: BLE001
             pass
     book["seconds"] = round(book["seconds"] + time.monotonic() - started, 1)
-    book["meetings"][folder.name] = {"result": result, "used": used, "wanted": wanted}
+    fallback = {}
+    for race in wanted:
+        if race not in used:
+            reason = reasons.get(race, "receipt" if result.startswith("written_") else result)
+            fallback.setdefault(reason, []).append(race)
+    row = {"result": result, "used": used, "wanted": wanted, "fallback": fallback}
+    book["meetings"][folder.name] = row
     runlog.step("model-blend", "ok" if result != "error" and wanted == used else "partial", meeting=folder.name,
-                result=result, used=used, wanted=wanted, total_seconds=book["seconds"])
+                **row, total_seconds=book["seconds"])
     return used
 
 
@@ -5164,10 +5177,14 @@ def _blend_fetch(runlog: RunLog, folder: Path, todo: list[int], book: dict) -> s
     return "no_prediction"
 
 
-def _blend_meeting(runlog: RunLog, folder: Path, todo: list[int], book: dict, waiting: list[int]) -> str:
+def _blend_meeting(runlog: RunLog, folder: Path, todo: list[int], book: dict, waiting: list[int], *, delivered=None) -> str:
     """`waiting` = 同一批未開跑、等緊封存嘅全部場次：時間預算要照最早嗰場計，唔可以為後場拖過前場開跑。
     攞預測，然後逐場 `blend_receipt.build` ＋ 原子寫收據。每場幾毫秒，唔使重評。"""
-    today = datetime.now(ZoneInfo(TIMEZONE)).date()
+    delivered = delivered or {}
+    venue = _venue_key(venue_from_folder(folder.name))
+    today = local_today()
+    reserve = 3 * BLEND_CLOUD_SECONDS
+    times = None
     if meeting_day(folder) == today:
         day = today.isoformat()
         starts = runlog.__dict__.setdefault("_day_starts", {})
@@ -5179,25 +5196,47 @@ def _blend_meeting(runlog: RunLog, folder: Path, todo: list[int], book: dict, wa
                 runlog.warn(f"{day}: 全日時間表讀唔到（{type(exc).__name__}: {exc}）")
         times = starts.get(day)
         if not times:
-            return "no_time"
+            return "unknown_start"
         now = datetime.now(timezone.utc)
-        if any(0 <= (start - now).total_seconds() <= 3 * BLEND_CLOUD_SECONDS for start in times):
-            return "no_time"
+        near = [(start, key) for key, jumps in times.items() for start in jumps
+                if 0 <= (start - now).total_seconds() <= reserve
+                and (len(jumps) != 1 or delivered.get(key) != start)]
+        if near:
+            _, key = min(near)
+            return "own_start_near" if key[0] == venue else "other_start_near"
     if book.get("cloud_unverified"):
         return "cloud_unverified"
     if book["cloud_fails"] >= BLEND_MAX_CLOUD_FAILS:
         return "cloud_down"
-    if _blend_budget(folder, waiting, book["seconds"], str(runlog.data.get("mode") or "")) < BLEND_CLOUD_SECONDS:
-        return "no_time"
+    now = datetime.now(timezone.utc)
+    local = json.loads(_sealed_race_start_times(folder, now))
+    if local.get("missing"):
+        return "unknown_start"
+    for race in set(waiting) | set(todo):
+        key = (venue, race)
+        start = _parse_start_timestamp(local.get("races", {}).get(str(race)))
+        if start is None or (times is not None and times.get(key) != (start,)):
+            return "unknown_start"
+        if race not in todo and delivered.get(key) == start:
+            continue
+        if (start - now).total_seconds() <= reserve:
+            return "own_start_near"
+    mode = runlog.data.get("mode")
+    remaining = BLEND_TOTAL_SECONDS.get(mode, BLEND_TOTAL_DEFAULT) - book["seconds"]
+    if min(BLEND_MEETING_SECONDS, remaining) < BLEND_CLOUD_SECONDS:
+        return "budget"
     problem = _blend_fetch(runlog, folder, todo, book)
     if problem:
         return problem
     prediction = json.loads((folder / blend_receipt.PREDICTION_FILE).read_text(encoding="utf-8"))
+    starts_now = json.loads(_sealed_race_start_times(folder, datetime.now(timezone.utc))).get("races", {})
     written = 0
     for race_no in todo:
         try:
             logic = json.loads((folder / f"Race_{race_no}_Logic.json").read_text(encoding="utf-8"))
             receipt = blend_receipt.build(logic, prediction, race_no, datetime.now(timezone.utc), meeting=folder.name)
+            if not (local["races"].get(str(race_no)) == receipt["start_utc"] == starts_now.get(str(race_no))):
+                raise ValueError("開跑時間同新預測唔一致")
         except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError) as exc:
             runlog.warn(f"{folder.name} R{race_no}: 唔寫混合收據，照原有模型（{exc}）")
             continue
@@ -5211,21 +5250,104 @@ def _blend_meeting(runlog: RunLog, folder: Path, todo: list[int], book: dict, wa
     return f"written_{written}_of_{len(todo)}"
 
 
-def notify_model_blend(runlog: RunLog) -> None:
-    """有場次冇用齊混合就通知一次（夾埋一條，唔逐場洗版）；同一結果唔重複。"""
-    book = runlog.data.get("model_blend") or {}
-    lines, told = [], book.setdefault("notified", {}) if book else {}
-    for name, row in (book.get("meetings") or {}).items():
-        missing = [r for r in row["wanted"] if r not in row["used"]]
-        if row["result"] == "error" and not missing and "error" not in told.get(name, ()):
-            lines.append(f"· {name}：混合處理出錯，請檢查總表及日誌")
-            told.setdefault(name, []).append("error")
-        if set(missing) - set(told.get(name) or ()):
-            why = BLEND_REASONS.get(row["result"], "預測過期、名單有變或者重評唔過")
-            lines.append(f"· {name}：R{'、'.join(map(str, missing))} 照原有模型（{why}）")
-            told[name] = list(set(told.get(name) or ()) | set(missing))
-    if lines:
-        alert_now(runlog, "⚠️ 澳洲混合排名（試上線）處理有問題：\n" + "\n".join(lines)[:1500])
+def _delivered_blend_races(runlog: RunLog, folders: list[Path], ordered: set[str]) -> tuple[dict, dict]:
+    """回傳已交付嘅開跑時間，以及公開版本同本機時間一致、可以再更新嘅場次。"""
+    # 只用今班驗證過嘅公開版本。覆核齊、原單已交付嘅場先可以讓路；
+    # 改過卡嘅場仲要有今班嘅封存。未發佈、時間不明／改期或者部分覆核繼續擋。
+    payload = json.loads((WORK_DIR / "verify-live.json").read_text(encoding="utf-8"))
+    if payload_digest(payload) != runlog.data["cloudflare_deployment"]["verified"]["live_payload_sha256"]:
+        raise ValueError("公開版本同今班收據唔一致")
+    today = local_today().isoformat()
+    entries = payload["races"]
+    started = _parse_start_timestamp(runlog.data["started_at"])
+    sealed = {(row["meeting"], row.get("race")) for step in runlog.data["steps"]
+              if step["step"] == "prediction-evidence" and step["status"] == "ok"
+              for row in step.get("meetings", ()) if row.get("prediction_id")}
+    complete = getattr(runlog, "_refresh_completeness", {})
+    failed = _failed_meeting_keys(runlog)
+    delivered, eligible = {}, {}
+    for folder in set(folders) | complete.keys():
+        if (folder.name not in ordered or folder.name[:10] != today
+                or _meeting_identity(folder.name) in failed or complete.get(folder) is False):
+            continue
+        entry = entries.get(archive_dashboard_key(folder.name), {})
+        public = {}
+        for listing in entry.get("races_by_analyst", {}).values():
+            if not isinstance(listing, list):
+                raise ValueError(f"{folder.name} 公開賽卡格式有誤")
+            for row in listing:
+                number = str(row.get("race_number")) if isinstance(row, dict) else ""
+                if number.isdecimal():
+                    start = None if row.get("abandoned") else _parse_start_timestamp(row.get("start_time"))
+                    public[number] = start if public.get(number, start) == start else None
+        local = json.loads(_sealed_race_start_times(folder, datetime.now(timezone.utc)))
+        updated = runlog.data["per_race_refreshed"].get(folder.name, ())
+        venue = _venue_key(venue_from_folder(folder.name))
+        for number, value in local.get("races", {}).items():
+            race, start, board_start = int(number), _parse_start_timestamp(value), public.get(number)
+            if not start or not board_start:
+                continue
+            has_seal = (folder.name, race) in sealed or (folder.name, None) in sealed
+            if not has_seal and (race in updated or not complete.get(folder)):
+                continue
+            if board_start == start:
+                delivered[venue, race] = start
+                eligible.setdefault(folder, set()).add(race)
+            elif (started and board_start <= started and race not in updated
+                  and (folder, race) not in runlog._refresh_attempts):
+                # The public card was already locked before this run (_retain_published_au_races).
+                # A completed, unchanged race can yield its slot, but can never be a blend target.
+                delivered[venue, race] = start
+    return delivered, eligible
+
+
+def _supplement_delivered_blends(runlog: RunLog, folders: list[Path]) -> bool:
+    """原單已經過交付閘。只補今班因出單優先而延後嘅場，沿用同一個雲端預算。"""
+    pending = {}
+    for (meeting, race), reason in blend_outcomes(runlog.data["steps"]).items():
+        if reason in {"own_start_near", "other_start_near"}:
+            pending.setdefault(meeting, []).append(race)
+    if not pending:
+        return True
+    ordered = set()
+    for step in runlog.data["steps"]:
+        if step["step"] in {"betting-seal", "betting-push", "run-summary"} and step["status"] in {"failed", "no-outlet"}:
+            runlog.step("model-blend-supplement", "skipped", detail="原單未全部封存或送出")
+            return True
+        if step["step"] == "betting-push" and step["status"] == "ok" and step.get("mode") == "update":
+            ordered.update(step.get("meetings", ()))
+    if not ordered:
+        runlog.step("model-blend-supplement", "skipped", detail="今班未有已送出嘅正式注單")
+        return True
+    try:
+        delivered, eligible = _delivered_blend_races(runlog, folders, ordered)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        runlog.step("model-blend-supplement", "skipped", detail=f"核實唔到已交付場次：{exc}")
+        return True
+
+    changed = []
+    for folder in folders:
+        races = sorted(eligible.get(folder, set()).intersection(pending.get(folder.name, ())))
+        if not races:
+            continue
+        used = step_model_blend(runlog, folder, races, delivered=delivered)
+        if used:
+            # 每個場地即封，先做下一個雲端請求。沿用逐場留證同原有 cutoff 核對。
+            if not step_prediction_evidence(runlog, [folder], only_races=used):
+                return False
+            for race in used:
+                delivered.pop((_venue_key(venue_from_folder(folder.name)), race), None)
+            changed.append(folder)
+    if not changed:
+        return True
+    _settle_ranking_moves(runlog)
+    if not _check_refresh_cutoffs(runlog):
+        return False
+    ok = step_dashboard(runlog, changed, [], skip_deploy=False, recover_unpublished=False, isolate_failures=True)
+    share, ok = _card_delivery(runlog, changed, dashboard_ok=ok, evidence_ok=True, skip_deploy=False)
+    if share:
+        step_mirror_reports(runlog, changed)
+    return ok
 
 
 # 飛起幾多算警號。實測 430 匹頭兩選：基準入位率 54%，飛起 >25% 嗰 91 匹只有
@@ -5604,7 +5726,6 @@ def refresh_fill_today_odds(runlog: RunLog, folders: list[Path], today: date) ->
             ok = False
             non_odds_failure = True
             runlog.error("fill-today-odds", f"{folder.name}: {type(exc).__name__}: {exc}")
-    notify_model_blend(runlog)
     runlog.step("fill-today-odds", "ok" if ok else "partial")
     runlog.data["fill_today_odds_non_odds_failure"] = non_odds_failure
     return ok
@@ -6305,10 +6426,15 @@ def build_snapshot(runlog: RunLog, meeting_dirs: list[Path],
     #
     # 所以呢度快速失敗，而且要講真原因 —— 唔好等 argparse 報一句同成因無關嘅嘢。
     # 係 `TemporaryFailure`：live snapshot 下載超時係暫時性，下次 run 會再試。
+    base_error = ""
+    if current is None:
+        retries = [entry for entry in runlog.data.get("retries", []) if entry.get("what") == "live-snapshot"]
+        if retries and retries[-1].get("reason"):
+            base_error = f"（{retries[-1]['reason']}）"
     if current is None and meeting_dirs:
         raise TemporaryFailure(
             "攞唔到 live snapshot，冇 base 可以合併 —— 由零 build 會掃走板上"
-            f"其餘所有場次，所以唔做。今次想合併：{[f.name for f in meeting_dirs]}")
+            f"其餘所有場次，所以唔做。今次想合併：{[f.name for f in meeting_dirs]}{base_error}")
 
     merged_dirs = []
     if len(meeting_dirs) > 1:
@@ -6387,7 +6513,7 @@ def build_snapshot(runlog: RunLog, meeting_dirs: list[Path],
         runlog.step("dashboard-merge", "ok", meeting=folder.name,
                     snapshot=out_json.name)
     if current is None:
-        raise TemporaryFailure("冇 base snapshot 又冇場次可以合併")
+        raise TemporaryFailure(f"冇 base snapshot 又冇場次可以合併{base_error}")
     # Return the exact set that was merged.  Callers must gate this list rather
     # than the originally requested list: this function deliberately discovers
     # analysed-but-unpublished meetings as a recovery path.
@@ -7191,6 +7317,8 @@ def _push_status(sent: list[str]) -> str:
     if (os.environ.get("WC_TELEGRAM_DISABLE", "").strip().lower() in {"1", "true", "yes"}
             and sent == ["telegram: skipped (disabled)"]):
         return "skipped"
+    if any(not result.endswith(": ok") for result in sent if result != "telegram: skipped (disabled)"):
+        return "failed"
     return "ok" if sent else "no-outlet"
 
 
@@ -7279,6 +7407,7 @@ def push_betting(runlog: RunLog, day: str, mode: str, *, seal: bool = False,
             if mode in ("list", "update") else set()
         )
         problems: list[str] = []
+        included: list[str] = []
         if mode == "update" and not seal:
             # I398：非當日正式早更（--today 重播、--skip-deploy…）冇封存，唔准當正式注單發出去
             runlog.step("betting-push", "skipped", mode=mode, day=day,
@@ -7289,19 +7418,21 @@ def push_betting(runlog: RunLog, day: str, mode: str, *, seal: bool = False,
         elif mode == "update":
             if excluded:
                 runlog.warn(f"AU 注單未包括覆核失敗場次：{', '.join(sorted(excluded))}")
-            text = au_betting.bet_list(day, "last", seal=True, problems=problems,
+            text = au_betting.bet_list(day, "last", seal=True, problems=problems, included_meetings=included,
                                        **({"exclude_meetings": excluded} if excluded else {}),
                                        **({"reuse_only": True} if reuse_only else {}))
         else:
             text = {"list": lambda d: au_betting.bet_list(d, "first")}[mode](day)
         for problem in problems:
             runlog.warn(f"AU 注單封存：{problem}")
+        if problems and mode == "update":
+            runlog.step("betting-seal", "failed", day=day, problems=problems)
         if not text:
             return
         # 落注單同觀察名單係內容 —— heison 一齊收。
         sent = au_notify.push(text, audience="content")
-        runlog.step("betting-push", _push_status(sent), mode=mode,
-                    day=day, detail="; ".join(sent) or None)
+        runlog.step("betting-push", _push_status(sent), mode=mode, day=day, detail="; ".join(sent) or None,
+                    **({"meetings": included} if mode == "update" else {}))
     except Exception as exc:  # noqa: BLE001
         runlog.step("betting-push", "failed", mode=mode,
                     detail=f"{type(exc).__name__}: {exc}")
@@ -8176,6 +8307,8 @@ def run_morning(runlog: RunLog, args, today: date) -> int:
         push_betting(runlog, sorted({f.name[:10] for f in updated})[0], "update",
                      seal=_seal_morning_day(sorted({f.name[:10] for f in updated})[0], args),
                      reuse_only=args.skip_refresh)
+        if not temporary and not args.skip_refresh:
+            ok = _supplement_delivered_blends(runlog, updated)
     return finish_run(runlog, ok, temporary)
 
 
@@ -8504,10 +8637,11 @@ def main(argv: list[str] | None = None) -> int:
             # 同一個 profile lock。
             close_browser(runlog)
             runlog.error(args.mode, f"{type(exc).__name__}: {exc}")
-            runlog.finish("failed")
+            temporary = isinstance(exc, TemporaryFailure)
+            runlog.finish("partial" if temporary else "failed")
             if args.json:
                 print(json.dumps(runlog.data, ensure_ascii=False, indent=2))
-            return EXIT_FAILED
+            return EXIT_TEMPORARY if temporary else EXIT_FAILED
         finally:
             if prev_sigterm is not None:
                 signal.signal(signal.SIGTERM, prev_sigterm)

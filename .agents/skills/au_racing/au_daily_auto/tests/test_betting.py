@@ -132,7 +132,10 @@ class BettingMessageTests(unittest.TestCase):
             with unittest.mock.patch.object(wongchoi_paths, "AU_RACING", root), \
                  unittest.mock.patch.object(B, "meeting_bets", lambda _f, _w: (rows, [], ["analysis"])):
                 self.assertNotIn(pending_dir, B._folders("2026-12-22"))
-                text = B.bet_list("2026-12-22", "first", exclude_meetings={"2026-12-22 Doomben"})
+                included = []
+                text = B.bet_list("2026-12-22", "first", exclude_meetings={"2026-12-22 Doomben"},
+                                  included_meetings=included)
+        self.assertEqual(included, [ok_dir.name])
         self.assertIn("Randwick", text)
         self.assertNotIn("Flemington", text)
         self.assertNotIn("Caulfield", text)

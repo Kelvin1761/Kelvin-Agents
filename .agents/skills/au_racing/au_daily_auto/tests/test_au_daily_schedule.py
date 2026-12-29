@@ -36,6 +36,7 @@ def test_push_status_disabled_and_other_outlets(monkeypatch):
     monkeypatch.delenv("WC_TELEGRAM_DISABLE")
     assert S._push_status(["telegram: skipped (disabled)"]) == "ok"
     assert S._push_status([]) == "no-outlet"
+    assert S._push_status(["telegram(…1234): ok", "telegram(…4321): timed out"]) == "failed"
 
 
 def setUpModule():
@@ -2839,3 +2840,23 @@ def test_snapshot_signature_tracks_ticket_calibration():
     b['races']['k']['races_by_analyst']['Kelvin'][0]['ticket_preview'] = {'legs': [2]}
     assert S.snapshot_signature(a) != S.snapshot_signature(b)
     assert S.snapshot_signature(a) == S.snapshot_signature(copy.deepcopy(a))
+
+
+def test_midday_main_preserves_failure_kind(tmp_path, monkeypatch, capsys):
+    from shared_wong_choi.command_adapter import last_json_object
+    from unittest.mock import Mock
+    monkeypatch.setattr(S, "AU_RACING", tmp_path)
+    monkeypatch.setattr(S, "LOG_DIR", tmp_path)
+    monkeypatch.setattr(S, "check_data_root", lambda log: True)
+    monkeypatch.setattr(S, "log", lambda line: None)
+    close = Mock()
+    monkeypatch.setattr(S, "close_browser", close)
+    for exc, expected, status in [(RuntimeError("bad data"), 1, "failed"),
+                                  (S.TemporaryFailure("no base"), 75, "partial")]:
+        monkeypatch.setattr(S, "run_morning", Mock(side_effect=exc))
+        code = S.main(["--mode", "morning", "--today", "2026-12-29", "--skip-review",
+                       "--skip-analysis", "--rounds", "2", "--round-gap", "300", "--json", "--no-notify"])
+        assert code == expected
+        run = last_json_object(capsys.readouterr().out)
+        assert run["status"] == status and str(exc) in run["errors"][-1]["message"]
+    assert close.call_count == 2

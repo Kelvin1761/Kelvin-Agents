@@ -15,6 +15,14 @@ def _time(value):
         return None
 
 
+def first_publications(publications):
+    """First verified report per game, including a first report with no pick."""
+    first = {}
+    for row in sorted(publications, key=lambda r: (_time(r[3]), str(r[1]))):
+        first.setdefault(row[0], row)
+    return first
+
+
 def verified_published_reports(folder, target_date, firewall, *, include_warmup=False, all_publications=False, on_unavailable=None):
     roles = {"production", "final_refresh"} | ({"warmup"} if include_warmup else set())
     root = prediction_snapshot_dir(Path(folder))

@@ -182,9 +182,17 @@ def refresh(meeting: Path, root: Path, *, races=None, queue=None, clock=paper.no
         failed = next((j for _, j in queue.items("failed") if j["id"] == ident), None)
         raise RuntimeError(f"cloud prediction not available (rc={rc}): " + str((failed or {}).get("error") or "雲端額度或同時上限未許可")[:300])
     predictions = _result(queue, job, manifest)
-    if _prepare(meeting, root, clock, keep)["prerace_sha256"] != manifest["prerace_sha256"]:   # 雲端計緊嗰陣卡有變
+    current = _prepare(meeting, root, clock, keep)
+    now = clock()
+    prediction = build(manifest, predictions, meeting, now)
+    # 開跑時間同指紋未必喺特徵 CSV。用同一個 build 核對整份預測綁定嘅資料。
+    try:
+        matches = prediction == build(current, predictions, meeting, now)
+    except ValueError as exc:
+        raise LocalProblem("card changed while the cloud job was running") from exc
+    if not matches:
         raise LocalProblem("card changed while the cloud job was running")
-    paper.write_atomic(target, build(manifest, predictions, meeting, clock()))
+    paper.write_atomic(target, prediction)
     return "updated"
 
 

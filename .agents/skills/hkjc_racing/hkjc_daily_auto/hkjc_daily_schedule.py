@@ -1076,7 +1076,7 @@ def run_watch(state: dict, state_path: Path, *, meeting: dict | None = None) -> 
         meeting = meeting or discover_next_meeting()
     except Exception as exc:  # noqa: BLE001
         log(f"HKJC racecard poll temporary failure: {exc}")
-        set_control_outcome("partial", reason="racecard_discovery_failed")
+        set_control_outcome("partial", reason="racecard_discovery_failed", error=str(exc))
         return EXIT_TEMPORARY
     if meeting is None:
         log("HKJC dormant: official site has no future racecard yet")
@@ -1601,7 +1601,7 @@ def run_lineup(
         meeting = meeting or discover_next_meeting()
     except Exception as exc:  # noqa: BLE001
         log(f"HKJC lineup discovery 失敗：{exc}")
-        set_control_outcome("partial", reason="lineup_discovery_failed")
+        set_control_outcome("partial", reason="lineup_discovery_failed", error=str(exc))
         return EXIT_TEMPORARY
     if meeting is None:
         set_control_outcome("dormant", reason="no_future_racecard")
@@ -1764,7 +1764,7 @@ def _run_prerace_impl(
             meeting = meeting or discover_next_meeting()
     except Exception as exc:  # noqa: BLE001
         notify(f"⚠️ HKJC pre-race discovery 暫時失敗：{exc}")
-        set_control_outcome("partial", reason="racecard_discovery_failed")
+        set_control_outcome("partial", reason="racecard_discovery_failed", error=str(exc))
         return EXIT_TEMPORARY
     if meeting is None:
         log("HKJC pre-race dormant: no racecard")
@@ -1997,7 +1997,7 @@ def run_prerace(state, state_path, *, meeting=None, **kwargs):
             meeting = discover_next_meeting()
         except Exception as exc:
             notify(f"⚠️ HKJC pre-race discovery 暫時失敗：{exc}")
-            set_control_outcome("partial", reason="racecard_discovery_failed")
+            set_control_outcome("partial", reason="racecard_discovery_failed", error=str(exc))
             return EXIT_TEMPORARY
         if meeting is None:
             set_control_outcome("dormant", reason="no_future_racecard")

@@ -126,3 +126,35 @@ def test_run_records_start_and_end_code_version(tmp_path: Path, monkeypatch) -> 
     assert len(plain._code_version()) == 40
     plain.repo_root = tmp_path          # 唔係 git 目錄：記 None，唔拋錯
     assert plain._code_version() is None
+
+
+def test_only_network_caused_partial_records_current_dns_evidence(tmp_path, monkeypatch):
+    from shared_wong_choi import network_readiness as net
+    from unittest.mock import Mock
+
+    hosts = list(net.ONLINE_HOSTS)
+    probe = Mock(side_effect=[hosts, hosts[:1], [], hosts, hosts])
+    monkeypatch.setattr(net, "unresolved_hosts", probe)
+    dns = {"status": "partial", "error": "<urlopen error [Errno 8] nodename nor servname provided>"}
+    espn = {"status": "temporary_failure", "error": "ESPN schedule source unavailable"}
+    cases = [
+        (75, dns, "", "outage"), (75, dns, "", "connection"),
+        (75, espn, "ESPN scoreboard 2026-12-29 network: TimeoutError: timed out", "connection"),
+        (75, espn, "ESPN scoreboard 2026-12-29 HTTP 429 rate_limit", None),
+        (75, espn, "ESPN scoreboard 2026-12-28 network: URLError: offline\n"
+                   "ESPN scoreboard 2026-12-29 format: expected an events list", None),
+        (75, {"errors": [{"message": "TemporaryFailure: 冇 base（URLError: nodename nor servname provided）"}]}, "", "outage"),
+        (75, {"errors": ["DNSerror", "RuntimeError: missing template"]}, "", None),
+        (75, {"error": "lock timed out", "warnings": ["DNSError"]}, "", None),
+        (75, {}, "curl: (6) Could not resolve host: upstream.example", "outage"),
+        (75, {}, "nodename nor servname provided\nValueError: invalid date", None),
+        (75, {}, "", None), (1, dns, "", None), (0, {"status": "ok"}, "", None),
+    ]
+    for attempt, (code, payload, stderr, expected) in enumerate(cases, 1):
+        def runner(cmd):
+            return subprocess.CompletedProcess(cmd, code, stdout=json.dumps(payload), stderr=stderr)
+        req = RunRequest(RunIdentity(Domain.NBA, "pregame", date(2026, 12, 29), "13:00", attempt), Operation.PREDICT)
+        result = create_adapter(Domain.NBA, REPO_ROOT, tmp_path, runner=runner).execute(req)
+        recorded = json.loads(Path(result.artifacts[0]).read_text())["operations"][-1]["detail"]
+        assert recorded.get("network_failure") == result.detail.get("network_failure") == expected
+    assert probe.call_count == 5

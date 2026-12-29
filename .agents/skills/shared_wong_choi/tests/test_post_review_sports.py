@@ -559,6 +559,13 @@ def test_tennis_frozen_market_overflow_is_unknown():
     assert frozen_market_probability('{"prop":{"market_prob_fair":0.5}}') == 0.5
 
 
+def test_all_fallback_still_has_official_recap_only_on_the_published_date():
+    card = {"featured_bases": {"2026-12-29": {"MIN_DEN": {"source": "legacy"}}},
+            "featured_trial": {"day": "2026-12-27"}}
+    assert S._has_official_card(card, "2026-12-29")
+    assert not S._has_official_card(card, "2026-12-26")
+
+
 def test_public_nba_recap_uses_published_card_and_keeps_learning_input(monkeypatch):
     day = "2026-12-28"
     def view(_=None, *, day=None, official_featured=False):

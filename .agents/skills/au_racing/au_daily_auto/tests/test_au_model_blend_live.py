@@ -18,6 +18,7 @@ SHARED_TESTS = HERE.parents[2] / "shared_racing" / "tests"
 for item in (HERE.parent, HERE, SHARED_TESTS):
     if str(item) not in sys.path:
         sys.path.insert(0, str(item))
+from au_run_summary import BLEND_REASONS
 import au_daily_schedule as S  # noqa: E402
 import au_model_blend_live as live  # noqa: E402
 import au_tabicl_paper as paper  # noqa: E402
@@ -127,7 +128,7 @@ def test_refresh_recomputes_when_card_changes(card, change):
     assert _refresh(card) == "updated" and len(card.calls) == 2
 
 
-@pytest.mark.parametrize("bad", ["close", "cloud", "tampered", "card_changed"])
+@pytest.mark.parametrize("bad", ["close", "cloud", "tampered", "card_changed", "retimed"])
 def test_refresh_failure_keeps_old_file(card, monkeypatch, bad):
     target = card.meeting / R.PREDICTION_FILE
     target.write_text("old")
@@ -142,6 +143,11 @@ def test_refresh_failure_keeps_old_file(card, monkeypatch, bad):
             if bad == "tampered":
                 with (queue.root / "results" / ident / "attempt-1/pred.csv").open("a") as f:
                     f.write("\n")
+            elif bad == "retimed":
+                timetable = card.meeting / S.RACE_START_TIMES_FILE
+                table = json.loads(timetable.read_text())
+                table["races"]["1"] += 600
+                timetable.write_text(json.dumps(table))
             else:
                 logic = json.loads(card.path.read_text())
                 logic["horses"]["2"]["python_auto"]["ability_score"] += 1
@@ -150,7 +156,7 @@ def test_refresh_failure_keeps_old_file(card, monkeypatch, bad):
     with pytest.raises((ValueError, RuntimeError)):
         _refresh(card, clock)
     assert target.read_text() == "old"
-    assert bool(card.calls) == (bad in ("tampered", "card_changed"))
+    assert bool(card.calls) == (bad in ("tampered", "card_changed", "retimed"))
 
 
 def _add_race(card, number, start, **change):
@@ -289,6 +295,20 @@ def test_receipts_are_written_once_and_engine_files_never_change(board):
     assert S.step_model_blend(log, board.folder) == [] and len(board.cloud) == 1   # 已有有效收據：唔再攞
 
 
+def test_unchanged_going_rewrite_keeps_signed_receipt_and_skips_cloud(board):
+    log = Log()
+    assert S.step_model_blend(log, board.folder, [1]) == [1]
+    logic = board.folder / "Race_1_Logic.json"
+    before = logic.read_bytes()
+    receipt = R.official(board.folder, 1).receipt_sha256
+    for _ in range(2):
+        assert S.confirm_unchanged_going(board.folder, "Good 4", {1}) == [1]
+        assert logic.read_bytes() != before
+        assert R.official(board.folder, 1).receipt_sha256 == receipt
+        assert S.step_model_blend(log, board.folder, [1]) == []
+    assert len(board.cloud) == 1
+
+
 def test_write_failure_on_one_race_leaves_valid_or_nothing_and_report_matches_disk(board, monkeypatch):
     real = R.write_atomic
 
@@ -360,18 +380,18 @@ def test_no_cloud_job_without_enough_time_left(board):
     log = Log("morning")
     log.data["model_blend"] = {"seconds": S.BLEND_TOTAL_DEFAULT - S.BLEND_CLOUD_SECONDS + 1, "cloud_fails": 0, "meetings": {}}
     assert S.step_model_blend(log, board.folder) == [] and not board.cloud
-    assert log.steps[-1][2]["result"] == "no_time"
+    assert log.steps[-1][2]["result"] == "budget"
 
 
 def test_cloud_limits_fit_inside_the_outer_kill():
     assert live.JOB_TIMEOUT + 60 + live.CAPACITY_WAIT < S.BLEND_CLOUD_SECONDS      # exec 本身多畀 60 秒
 
 
-def test_notify_lists_races_left_on_the_original_model(board):
+def test_engine_fallback_is_logged_without_alerting(board):
     board.rc, log = 1, Log()
     S.step_model_blend(log, board.folder)
-    S.notify_model_blend(log)
-    assert len(board.alerts) == 1 and "R1、2 照原有模型" in board.alerts[0]
+    assert not board.alerts
+    assert log.steps[-1][2]["fallback"] == {"no_prediction": [1, 2]}
 
 
 # ── 封存範圍同發佈閘（由磁碟推導）──────────────────────────────────────────
@@ -515,21 +535,19 @@ def test_day_timetable_blocks_uncreated_meeting(tmp_path, monkeypatch):
     today = dt.datetime.now(S.ZoneInfo(S.TIMEZONE)).date().isoformat()
     folder = tmp_path / f'{today} Randwick Race 1-1'
     log = Log('morning')
-    log._day_starts = {today: [dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=5)]}
-    monkeypatch.setattr(S, '_blend_budget', lambda *a: 600)
+    log._day_starts = {today: {('newcastle', 1): (dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=5),)}}
     cloud = []
     monkeypatch.setattr(S, '_blend_fetch', lambda *a: cloud.append(True) or 'no_prediction')
-    assert S._blend_meeting(log, folder, [1], {'seconds': 0, 'cloud_fails': 0}, [1]) == 'no_time'
+    assert S._blend_meeting(log, folder, [1], {'seconds': 0, 'cloud_fails': 0}, [1]) == 'other_start_near'
     assert not cloud
 
 
-@pytest.mark.parametrize('seconds,expected', [(0, 'no_time'), (300, 'no_time'), (1170, 'no_time'), (1260, 'no_prediction'), (-60, 'no_prediction')])
+@pytest.mark.parametrize('seconds,expected', [(0, 'other_start_near'), (300, 'other_start_near'), (1170, 'other_start_near'), (1260, 'no_prediction'), (-60, 'no_prediction')])
 def test_day_timetable_boundaries_and_rerun(tmp_path, monkeypatch, seconds, expected):
     today = dt.datetime.now(S.ZoneInfo(S.TIMEZONE)).date().isoformat()
     folder = tmp_path / f'{today} Randwick Race 1-1'
     log = Log('morning')
-    log._day_starts = {today: [dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=seconds)]}
-    monkeypatch.setattr(S, '_blend_budget', lambda *a: 600)
+    log._day_starts = {}
     monkeypatch.setattr(S, '_blend_fetch', lambda *a: 'no_prediction')
     book = {'seconds': 0, 'cloud_fails': 0}
     # Freeze the comparison to avoid elapsed fractions at the exact boundaries.
@@ -537,9 +555,11 @@ def test_day_timetable_boundaries_and_rerun(tmp_path, monkeypatch, seconds, expe
     class Clock(dt.datetime):
         @classmethod
         def now(cls, tz=None):
-            return now.astimezone(tz) if tz else now.replace(tzinfo=None)
+            return now.astimezone(tz) if tz else now.astimezone().replace(tzinfo=None)
     monkeypatch.setattr(S, 'datetime', Clock)
-    log._day_starts[today] = [now + dt.timedelta(seconds=seconds)]
+    own = now + dt.timedelta(hours=2)
+    monkeypatch.setattr(S, '_sealed_race_start_times', lambda *a: json.dumps({'races': {'1': own.isoformat()}}))
+    log._day_starts[today] = {('newcastle', 1): (now + dt.timedelta(seconds=seconds),), ('randwick', 1): (own,)}
     assert S._blend_meeting(log, folder, [1], book, [1]) == expected
     assert S._blend_meeting(log, folder, [1], book, [1]) == expected
 
@@ -551,15 +571,15 @@ def test_timetable_failure_cached_and_tomorrow_skips_it(tmp_path, monkeypatch):
         calls.append(day)
         log._day_starts[day] = None
     monkeypatch.setattr(S, 'api_day_meetings', failed)
-    monkeypatch.setattr(S, '_blend_budget', lambda *a: 600)
     monkeypatch.setattr(S, '_blend_fetch', lambda *a: 'no_prediction')
     log = Log('morning')
     book = {'seconds': 0, 'cloud_fails': 0}
     folder = tmp_path / f'{today} Randwick Race 1-1'
-    assert S._blend_meeting(log, folder, [1], book, [1]) == 'no_time'
-    assert S._blend_meeting(log, folder, [1], book, [1]) == 'no_time'
+    assert S._blend_meeting(log, folder, [1], book, [1]) == 'unknown_start'
+    assert S._blend_meeting(log, folder, [1], book, [1]) == 'unknown_start'
     assert calls == [today.isoformat()]
     tomorrow = tmp_path / f'{today + dt.timedelta(days=1)} Randwick Race 1-1'
+    monkeypatch.setattr(S, '_sealed_race_start_times', lambda *a: json.dumps({'races': {'1': dt.datetime.fromtimestamp(START, dt.timezone.utc).isoformat()}}))
     assert S._blend_meeting(log, tomorrow, [1], book, [1]) == 'no_prediction'
     assert len(calls) == 1
 
@@ -569,7 +589,7 @@ def test_allracing_invalid_time_invalidates_whole_day(monkeypatch, bad):
     from claw_sportsbet_form import SportsbetFormFetcher
     now = dt.datetime.now(dt.timezone.utc)
     def meeting(name, start):
-        return {'name': name, 'regionName': 'Australia', 'events': [{'startTime': start}]}
+        return {'name': name, 'regionName': 'Australia', 'events': [{'startTime': start, 'raceNumber': 1}]}
     payload = {'dates': [{'sections': [{'raceType': 'horse', 'meetings': [meeting('Randwick', int(now.timestamp()) + 3600), meeting('Newcastle', bad)]}]}]}
     monkeypatch.setattr(SportsbetFormFetcher, '__init__', lambda self, **kw: setattr(self, 'session', SimpleNamespace(get=lambda *a, **k: SimpleNamespace(status_code=200, json=lambda: payload))))
     log = Log('morning')
@@ -587,11 +607,10 @@ def test_both_morning_entries_block_uncreated_meeting(board, tmp_path, monkeypat
     monkeypatch.setattr(S, 'meeting_day', lambda folder: today)
     monkeypatch.setattr(S, 'find_meeting_dir', lambda day, venue: board.folder if venue == 'Randwick' else None)
     monkeypatch.setattr(S, 'record_race_start_times', lambda *a: True)
-    monkeypatch.setattr(S, 'notify_model_blend', lambda *a: None)
     monkeypatch.setattr(S, 'api_next_events', lambda *a: [])
     monkeypatch.setattr(S, 'events_by_day', lambda *a: {})
     def timetable(log, day):
-        log._day_starts[day] = [dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=5)]
+        log._day_starts[day] = {('newcastle', 1): (dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=5),)}
         return ['Randwick', 'Newcastle']
     monkeypatch.setattr(S, 'api_day_meetings', timetable)
     log = S.RunLog('morning', today, tmp_path / 'run.json', notify=False)
@@ -608,7 +627,45 @@ def test_both_morning_entries_block_uncreated_meeting(board, tmp_path, monkeypat
         discovered = {'target': today.isoformat(), 'planned': [{'venue': 'Randwick', 'races': []}, {'venue': 'Newcastle', 'races': []}], 'first_starts': {}, 'race_starts': {}}
         S.step_analyse_next_day(log, today, discovered=discovered, only_venues={'Randwick'})
     assert not board.cloud
-    assert log.data['model_blend']['meetings'][board.folder.name]['result'] == 'no_time'
+    assert log.data['model_blend']['meetings'][board.folder.name]['result'] == 'other_start_near'
+
+
+def test_only_delivered_race_with_identical_time_can_release_the_day_guard(board, monkeypatch):
+    now = dt.datetime.now(dt.timezone.utc)
+    day = now.astimezone(S.ZoneInfo(S.TIMEZONE)).date()
+    monkeypatch.setattr(S, "meeting_day", lambda _: day)
+    log = Log("morning")
+    start = now + dt.timedelta(minutes=5)
+    log._day_starts = {day.isoformat(): {("newcastle", 1): (start,),
+                                         ("randwick", 1): (dt.datetime.fromtimestamp(START, dt.timezone.utc),),
+                                         ("randwick", 2): (dt.datetime.fromtimestamp(START + 2400, dt.timezone.utc),)}}
+    assert S.step_model_blend(log, board.folder) == []
+    assert log.steps[-1][2]["result"] == "other_start_near"
+    for key, jump in [(("newcastle", 2), start), (("newcastle", 1), start - dt.timedelta(seconds=1))]:
+        assert S.step_model_blend(log, board.folder, delivered={key: jump}) == []
+    assert not board.cloud
+    assert S.step_model_blend(log, board.folder, delivered={("newcastle", 1): start}) == [1, 2]
+    assert S.step_model_blend(log, board.folder, delivered={("newcastle", 1): start}) == []
+    assert len(board.cloud) == 1
+
+
+def test_scratching_requires_a_new_cloud_prediction(board):
+    X.write_race(board.folder, X.logic(scores=(66, 65, 63, 58, 50)))
+    assert S.step_model_blend(Log(), board.folder) == [1, 2]
+    path = board.folder / "Race_1_Logic.json"
+    doc = json.loads(path.read_text())
+    del doc["horses"]["4"]
+    old_prediction = json.loads((board.folder / R.PREDICTION_FILE).read_text())
+    with pytest.raises(ValueError, match="出賽馬有變"):
+        R.build(doc, old_prediction, 1, dt.datetime.now(dt.timezone.utc), meeting=board.folder.name)
+    X.write_race(board.folder, doc)
+    assert R.official(board.folder, 1) is None
+    board.rc = 1
+    assert S.step_model_blend(Log(), board.folder, [1]) == []
+    assert R.official(board.folder, 1) is None
+    board.rc = 0
+    assert S.step_model_blend(Log(), board.folder, [1]) == [1]
+    assert set(R.official(board.folder, 1).engine) == set(doc["horses"])
 
 
 def test_experiment_judge_skipped_market_is_fail(tmp_path, monkeypatch, capsys):
@@ -625,3 +682,294 @@ def test_experiment_judge_skipped_market_is_fail(tmp_path, monkeypatch, capsys):
     runpy.run_path(str(path), run_name='__main__')
     output = capsys.readouterr().out
     assert '冇合資格樣本' in output and '判決：FAIL' in output
+
+
+def test_daily_blend_health_counts_final_state_including_retry_and_old_logs(tmp_path):
+    import au_healthcheck as health
+    meeting = f"{DAY} Randwick Race 1-3"
+    steps = [
+        {"step": "model-blend", "meeting": meeting, "wanted": [1, 2, 3], "used": [], "result": "other_start_near",
+         "fallback": {"too_close": [1], "other_start_near": [2, 3]}},
+        {"step": "model-blend", "meeting": meeting, "wanted": [2, 3], "used": [2], "result": "written_1_of_2",
+         "fallback": {"receipt": [3]}},
+    ]
+    name = f"run-morning-{DAY.replace('-', '')}T100000"
+    (tmp_path / (name + ".json")).write_text(json.dumps({"steps": steps}))
+    (tmp_path / ("early-publication-" + name + ".json")).write_text(json.dumps({"steps": steps}))
+    old = dict(steps[0], result="no_time", wanted=[1])
+    del old["fallback"]
+    yesterday = (dt.date.fromisoformat(DAY) - dt.timedelta(days=1)).strftime("%Y%m%d")
+    (tmp_path / f"run-evening-{yesterday}T223000.json").write_text(json.dumps({"steps": [old]}))
+    rows = health.blend_health(DAY, log_dir=tmp_path)
+    assert [(row["wanted"], row["used"]) for row in rows] == [(1, 0), (3, 1)]
+    assert rows[0]["fallback"] == {BLEND_REASONS["no_time"]: 1}
+    assert rows[1]["fallback"] == {BLEND_REASONS["too_close"]: 1, BLEND_REASONS["receipt"]: 1}
+    assert rows[1]["deferred_attempts"] == {BLEND_REASONS["other_start_near"]: 1}
+
+
+@pytest.mark.parametrize("case, supplement, success", [
+    ("normal", True, True), ("retimed", False, True), ("unsealed", False, True),
+    ("incomplete", False, True), ("conflict", False, True), ("wrong_payload", False, True),
+    ("frozen_peer", True, True), ("frozen_target", False, True), ("frozen_unsealed", False, True),
+    ("base_failed", False, False), ("publish_rejected", False, False),
+    ("order_failed", False, True), ("supplement_seal_failed", True, False),
+    ("bad_entry", False, True), ("bad_analysts", False, True), ("bad_races", False, True),
+    ("partial_order", False, True), ("manual_no_order", False, True), ("omitted_peer", False, True),
+])
+def test_morning_delivers_first_then_reseals_and_verifies_late_blend(
+        board, tmp_path, monkeypatch, case, supplement, success):
+    # Simulate a midday refresh. Real selection, receipt contract and card delivery gate;
+    # publication, cloud, notifications and immutable evidence use local test doubles.
+    target = board.folder
+    day = dt.date.fromisoformat(DAY)
+    now = dt.datetime.fromtimestamp(START, dt.timezone.utc) - dt.timedelta(hours=2)
+    near = now + dt.timedelta(minutes=5)
+    peer = tmp_path / f"{DAY} Newcastle Race 1-1"
+    calls = []
+    peer.mkdir()
+    (peer / "Race_Start_Times.json").write_text(json.dumps({"venue": "Newcastle", "races": {"1": int(near.timestamp())}}))
+
+    class Clock(dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz) if tz else now.astimezone().replace(tzinfo=None)
+
+    monkeypatch.setattr(S, "datetime", Clock)
+    monkeypatch.setattr(S, "WORK_DIR", tmp_path)
+    log = S.RunLog("morning", day, tmp_path / "run.json", notify=False)
+    log._day_starts = {DAY: {("newcastle", 1): (near,), ("randwick", 1): (now + dt.timedelta(hours=2),),
+                             ("randwick", 2): (now + dt.timedelta(hours=2, minutes=40),)}}
+
+    def refresh(run, *args, **kwargs):
+        run._refresh_completeness = {peer: case != "incomplete", target: True}
+        per_race = {target.name: [1, 2]}
+        if case in ("unsealed", "frozen_unsealed"):
+            per_race[peer.name] = [1]
+        run.data["per_race_refreshed"] = per_race
+        assert S.step_model_blend(run, target) == []
+        assert run.data["model_blend"]["meetings"][target.name]["result"] == "other_start_near"
+        return [target]
+
+    def evidence(run, folders, **kw):
+        second = "only_races" in kw
+        calls.append("seal supplement" if second else "seal base")
+        if not second:
+            run.step("prediction-evidence", "ok", meetings=[
+                {"meeting": target.name, "race": r, "status": "created", "prediction_id": f"id-{r}"} for r in (1, 2)])
+        if second:
+            assert kw["only_races"] == [1, 2]
+            assert set(R.officials(target)) == {1, 2}
+        return not (second and case == "supplement_seal_failed")
+
+    def publish(run, folders, archived, **kw):
+        calls.append("publish")
+        listing = [{"race_number": 1, "start_time": int(near.timestamp()) + int(case == "retimed")}]
+        if case in ("frozen_peer", "frozen_unsealed"):
+            listing[0]["start_time"] = int(now.timestamp()) - 1800
+        analysts = {"engine": listing}
+        if case == "conflict":
+            analysts["other"] = [{"race_number": 1, "start_time": None}]
+        payload = {"meta": {"generated_at": S.stamp()}, "races": {
+            S.archive_dashboard_key(target.name): {"races_by_analyst": {"engine": [
+                {"race_number": i, "start_time": START + (i - 1) * 2400} for i in (1, 2)]}},
+            S.archive_dashboard_key(peer.name): {"races_by_analyst": analysts}}}
+        if case == "frozen_target":
+            for row in payload["races"][S.archive_dashboard_key(target.name)]["races_by_analyst"]["engine"]:
+                row["start_time"] = int(now.timestamp()) - 1800
+        peer_key = S.archive_dashboard_key(peer.name)
+        if case == "bad_entry":
+            payload["races"][peer_key] = []
+        if case == "bad_analysts":
+            payload["races"][peer_key]["races_by_analyst"] = "broken"
+        if case == "bad_races":
+            payload["races"] = [peer_key]
+        digest = S.payload_digest(payload)
+        run.data["cloudflare_deployment"] = {
+            "ok": True, "completed_at": S.stamp(), "shadow_payload_sha256": digest,
+            "verified": {"ok": case != "publish_rejected", "generated_at": S.stamp(),
+                         "live_payload_sha256": digest, "meetings": [S.archive_dashboard_key(target.name), peer_key]}}
+        if case == "wrong_payload":
+            payload["meta"]["generated_at"] = "different"
+        (tmp_path / "verify-live.json").write_text(json.dumps(payload))
+        return case != "base_failed"
+
+    def betting(run, *a, **kw):
+        calls.append("base order")
+        if case == "manual_no_order":
+            return
+        if case == "partial_order":
+            import au_betting
+            import au_notify
+            def partial(*a, problems, **kw):
+                problems.append("Newcastle：封存失敗")
+                return "Randwick"
+            monkeypatch.setattr(au_betting, "bet_list", partial)
+            monkeypatch.setattr(au_notify, "push", lambda *a, **kw: ["telegram: ok"])
+            run.notify_enabled = True
+            return real_betting(run, DAY, "update", seal=True)
+        run.step("betting-push", "failed" if case == "order_failed" else "ok", mode="update", day=DAY,
+                 meetings=[target.name] if case == "omitted_peer" else [target.name, peer.name])
+
+    group = paper._run_group
+    def cloud(*a, **kw):
+        calls.append("cloud")
+        assert calls[:3] == ["seal base", "publish", "base order"]
+        return group(*a, **kw)
+
+    monkeypatch.setattr(paper, "_run_group", cloud)
+    monkeypatch.setattr(S, "step_refresh_active", refresh)
+    monkeypatch.setattr(S, "step_prediction_evidence", evidence)
+    monkeypatch.setattr(S, "step_dashboard", publish)
+    real_betting = S.push_betting
+    monkeypatch.setattr(S, "push_betting", betting)
+    monkeypatch.setattr(S, "finish_run", lambda log, ok, temporary: int(not ok or temporary))
+    for name in ("step_mirror_reports", "push_run_summary", "step_au_tabicl_paper_health",
+                 "step_exotic_shadow", "_check_refresh_cutoffs", "step_race_start_times"):
+        monkeypatch.setattr(S, name, lambda *a, **kw: True)
+
+    args = SimpleNamespace(skip_review=True, skip_refresh=False, skip_analysis=True, skip_deploy=False,
+                           max_meetings=0, rounds=1, round_gap=0)
+    assert (S.run_morning(log, args, day) == 0) == success
+    assert ("cloud" in calls) == supplement
+    assert not board.alerts
+    if supplement:
+        assert calls[3:5] == ["cloud", "seal supplement"]
+        assert calls.count("publish") == (2 if success else 1)
+    else:
+        assert calls.count("publish") == 1
+
+
+@pytest.mark.parametrize("change", ["missing", "wrong_venue", "wrong_day"])
+def test_unknown_local_start_does_not_open_cloud(board, change):
+    file = board.folder / "Race_Start_Times.json"
+    data = json.loads(file.read_text())
+    if change == "missing":
+        del data["races"]["1"]
+    elif change == "wrong_venue":
+        data["venue"] = "Gosford"
+    else:
+        data["races"]["1"] += 86400
+    file.write_text(json.dumps(data))
+    log = Log()
+    assert S.step_model_blend(log, board.folder) == [] and not board.cloud
+    assert log.steps[-1][2]["fallback"] == {"unknown_start": [1, 2]}
+
+
+def test_own_race_at_lead_boundary_is_never_blended(board, monkeypatch):
+    now = dt.datetime.fromtimestamp(START, dt.timezone.utc) - dt.timedelta(minutes=live.LEAD_MINUTES)
+    class Clock(dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz) if tz else now.astimezone().replace(tzinfo=None)
+    monkeypatch.setattr(S, "datetime", Clock)
+    starts = {("randwick", i): dt.datetime.fromtimestamp(START + (i - 1) * 2400, dt.timezone.utc) for i in (1, 2)}
+    log = Log("morning")
+    log._day_starts = {DAY: {key: (start,) for key, start in starts.items()}}
+    assert S.step_model_blend(log, board.folder, delivered=starts) == [2]
+    assert log.steps[-1][2]["fallback"] == {"too_close": [1]}
+    assert not (board.folder / R.receipt_name(1)).exists()
+
+
+def test_timetable_changes_while_cloud_runs_only_the_matching_receipt_is_written(board, monkeypatch):
+    group = paper._run_group
+    def retimed(*a, **kw):
+        reply = group(*a, **kw)
+        path = board.folder / S.RACE_START_TIMES_FILE
+        table = json.loads(path.read_text())
+        table["races"]["2"] += 600
+        path.write_text(json.dumps(table))
+        return reply
+    monkeypatch.setattr(paper, "_run_group", retimed)
+    log = Log()
+    assert S.step_model_blend(log, board.folder) == [1]
+    assert not R.official(board.folder, 2)
+    assert any("R2" in w and "開跑時間" in w for w in log.warnings)
+
+
+def test_supplement_only_seals_changed_races_even_for_a_first_card(board, tmp_path, monkeypatch):
+    log = S.RunLog("morning", dt.date.fromisoformat(DAY), tmp_path / "run.json", notify=False)
+    log._first_cards = {board.folder}
+    log.data["per_race_refreshed"] = {board.folder.name: [1, 2]}
+    seen = []
+    def seal(_log, folder, race, _root):
+        seen.append(race)
+        return {"meeting": folder.name, "race": race, "prediction_id": str(race)}
+    monkeypatch.setattr(S, "_seal_one_race_evidence", seal)
+    assert S.step_prediction_evidence(log, [board.folder], only_races=[2])
+    assert seen == [2] and set(log._refresh_seals) == {(board.folder, 2)}
+    monkeypatch.setattr(S, "_seal_one_race_evidence", lambda *a: None)
+    assert not S.step_prediction_evidence(log, [board.folder], only_races=[1])
+    assert log.data["errors"]
+
+
+def test_health_can_still_report_when_one_blend_step_is_incomplete(tmp_path):
+    import au_healthcheck as health
+    path = tmp_path / f"run-morning-{DAY.replace('-', '')}T100000.json"
+    path.write_text(json.dumps({"steps": [{"step": "model-blend", "meeting": DAY + " Randwick Race 1-1", "wanted": [1]}]}))
+    rows = health.blend_health(DAY, log_dir=tmp_path)
+    assert len(rows) == 1 and rows[0]["run"] == path.stem and rows[0]["error"]
+
+
+def test_daily_health_shows_late_fallback_without_sending_a_warning(monkeypatch, capsys):
+    import au_healthcheck as health
+    import au_notify
+    previous = (dt.date.fromisoformat(DAY) - dt.timedelta(days=1)).isoformat()
+    for name in ("weekly_field_health_digest", "recover_killed_evening", "autofix_last_failure"):
+        monkeypatch.setattr(health, name, lambda **k: None)
+    monkeypatch.setattr(health, "check", lambda *a, **k: {"state": "ok"})
+    monkeypatch.setattr(health, "blend_health", lambda d: [{"wanted": 2, "used": 0,
+                        "fallback": {BLEND_REASONS["budget"]: 2}}] if d == previous else [])
+    monkeypatch.setattr(au_notify, "push", lambda *a, **k: pytest.fail("純診斷唔發通知"))
+    assert health.main([DAY]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["model_blend"][previous][0]["fallback"] == {BLEND_REASONS["budget"]: 2}
+
+
+@pytest.mark.parametrize("second_id,gap,lead,expected", [
+    (41, 0, 300, "no_prediction"),          # 同一 event 嘅兩個場地名，今班已交付
+    (42, 0, 300, "other_start_near"),      # 唔同 event 同時開，唔可以當兩場都已交付
+    (41, 600, 300, "other_start_near"),    # 同一 event 嘅兩個時間矛盾
+    (42, 600, 7200, "no_prediction"),      # 兩場都遠，其他場地可以如常混合
+    (None, 0, 300, "other_start_near"),    # 同名同時間，欠 event ID，未能認證係同一場
+])
+def test_allracing_alias_keeps_each_unverified_start(tmp_path, monkeypatch, second_id, gap, lead, expected):
+    from claw_sportsbet_form import SportsbetFormFetcher
+    now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+    own, near = now + dt.timedelta(hours=3), now + dt.timedelta(seconds=lead)
+    day = now.astimezone(S.ZoneInfo(S.TIMEZONE)).date().isoformat()
+    folder = tmp_path / f"{day} Randwick Race 1-1"
+
+    def meeting(name, start, ident):
+        return {"name": name, "regionName": "Australia", "events": [
+            {"startTime": int(start.timestamp()), "raceNumber": 1, "id": ident}]}
+
+    first_alias = meeting("Beaumont", near, 41) if second_id else meeting("Newcastle", near, None)
+    meetings = [meeting("Randwick", own, 32), first_alias,
+                meeting("Newcastle", near + dt.timedelta(seconds=gap), second_id)]
+    payload = {"dates": [{"sections": [{"raceType": "horse", "meetings": meetings}]}]}
+    session = SimpleNamespace(get=lambda *a, **k: SimpleNamespace(status_code=200, json=lambda: payload))
+    monkeypatch.setattr(SportsbetFormFetcher, "__init__", lambda self, **k: setattr(self, "session", session))
+    monkeypatch.setattr(S, "_sealed_race_start_times", lambda *a: json.dumps({"races": {"1": own.isoformat()}}))
+    monkeypatch.setattr(S, "_blend_fetch", lambda *a: "no_prediction")
+    log, budget = Log("morning"), {"seconds": 0, "cloud_fails": 0}
+    for _ in range(2):
+        S.api_day_meetings(log, day)
+        assert S._blend_meeting(log, folder, [1], budget, [1], delivered={("newcastle", 1): near}) == expected
+
+
+def test_blend_health_survives_scheduler_import_failure(tmp_path, monkeypatch):
+    import au_healthcheck as health
+    path = tmp_path / f"run-morning-{DAY.replace('-', '')}T100000.json"
+    path.write_text(json.dumps({"steps": [{"step": "model-blend", "meeting": DAY + " Randwick Race 1-1",
+                                         "wanted": [1], "used": [], "result": "budget"}]}))
+    monkeypatch.setitem(sys.modules, "au_daily_schedule", None)
+    assert health.blend_health(DAY, log_dir=tmp_path)[0]["fallback"] == {BLEND_REASONS["budget"]: 1}
+
+
+def test_blend_error_before_race_selection_reaches_daily_health(board, tmp_path):
+    import au_healthcheck as health
+    log = S.RunLog("morning", dt.date.fromisoformat(DAY), tmp_path / f"run-morning-{DAY.replace('-', '')}T100000.json", notify=False)
+    (board.folder / "Race_1_Logic.json").write_text("broken")
+    assert S.step_model_blend(log, board.folder, [1]) == []
+    assert not board.alerts and log.data["steps"][-1]["result"] == "error"
+    assert board.folder.name in str(health.blend_health(DAY, log_dir=tmp_path)[0]["error"])

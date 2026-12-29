@@ -74,7 +74,8 @@ def test_unknown_domain_mode_fails_closed() -> None:
         raise AssertionError("unknown mode unexpectedly accepted")
 
 
-def test_temporary_failure_retries_with_new_immutable_attempt() -> None:
+def test_temporary_failure_retries_with_new_immutable_attempt(monkeypatch) -> None:
+    monkeypatch.setattr(M.network_readiness, "unresolved_hosts", lambda hosts: [])
     calls: list[int] = []
 
     class Adapter:
@@ -333,7 +334,8 @@ def test_hkjc_recovery_only_moves_past_failed(tmp_path, state, expected):
     assert M._next_request(request, tmp_path, RetryPolicy(max_attempts=3)).identity.attempt == expected
 
 
-def test_hkjc_recovery_third_identity_keeps_immediate_retry(tmp_path):
+def test_hkjc_recovery_third_identity_keeps_immediate_retry(tmp_path, monkeypatch):
+    monkeypatch.setattr(M.network_readiness, "unresolved_hosts", lambda hosts: [])
     identity = RunIdentity(Domain.HKJC, 'recovery', date(2026, 9, 9), '09:00')
     for attempt in (1, 2):
         _write_manifest(tmp_path, replace(identity, attempt=attempt), RunState.FAILED)
@@ -494,3 +496,121 @@ def test_boot_time_is_readable_on_this_mac():
         pytest.skip("macOS only")
     boot = M._boot_time()
     assert boot is not None and boot < datetime.now(SYDNEY)
+
+
+@pytest.mark.parametrize("ready,seconds,expected", [(False, 30, [1]), (True, 15, [1, 2]), (True, 30, [1])])
+def test_network_retry_waits_and_rechecks_slot(monkeypatch, ready, seconds, expected):
+    from datetime import timedelta
+    from shared_wong_choi import network_readiness as net
+
+    now = datetime(2026, 12, 29, 14, 59, 30, tzinfo=SYDNEY)
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz):
+            return now.astimezone(tz)
+
+    waits, calls = [], []
+    def wait(hosts, *, delays, max_wait, **kwargs):
+        nonlocal now
+        waits.append(max_wait)
+        now += timedelta(seconds=seconds)
+        return ready, [] if ready else list(hosts), 2
+
+    class Adapter:
+        def execute(self, req):
+            calls.append(req.identity.attempt)
+            if len(calls) > 1:
+                return OperationResult(RunState.SUCCEEDED, "ok")
+            return OperationResult(RunState.PARTIAL, "partial", detail={"exit_code": 75, "network_failure": "outage"})
+
+    monkeypatch.setattr(M, "datetime", Clock)
+    monkeypatch.setattr(net, "wait_until_resolvable", wait)
+    identity = RunIdentity(Domain.HKJC, "lineup", now.date(), "14:30")
+    M.execute_with_retry(Adapter(), RunRequest(identity, Operation.DISCOVER), RetryPolicy())
+    assert waits and 0 < waits[0] <= 30
+    assert calls == expected
+
+
+@pytest.mark.parametrize("kind,new_attempt", [
+    ("legacy_temporary", 2), ("exhausted", 4), ("legacy_bug", 1), ("contradiction", 1),
+    ("wrong_step", 1), ("succeeded", 1), ("mixed", 2), ("missing", 1),
+])
+def test_midday_catchup_uses_the_original_slot_and_arguments(tmp_path, monkeypatch, kind, new_attempt):
+    import plistlib
+    from shared_wong_choi.au_adapter import AUAdapter
+
+    spec = plistlib.loads(next(REPO_ROOT.glob(".agents/skills/au_racing/*/launchd/*midday.plist.template")).read_bytes())
+    mode, *args = spec["ProgramArguments"][2:]
+    identity = RunIdentity(Domain.AU, mode, date(2026, 12, 29), "12:00")
+    if kind == "exhausted":
+        for n in range(1, 4):
+            _write_manifest(tmp_path, replace(identity, attempt=n), RunState.PARTIAL, exit_code=75)
+    elif kind != "missing":
+        p = manifest_path(tmp_path / "runs", identity)
+        m = RunManifest.create(p, identity)
+        m.transition(RunState.RUNNING)
+        status = "succeeded" if kind == "succeeded" else "failed"
+        exc = "RuntimeError" if kind == "legacy_bug" else "TemporaryFailure"
+        errors = [{"step": "evening" if kind == "wrong_step" else "morning", "message": exc + ": no base"}]
+        if kind == "contradiction":
+            errors.append({"step": "morning", "message": "ValueError: wrong card"})
+        m.record_operation(Operation.PREDICT, status, detail={"exit_code": 0 if kind == "succeeded" else 1,
+                           "source_payload": {"status": status, "errors": errors}})
+        m.transition(RunState(status))
+        if kind == "mixed":
+            _write_manifest(tmp_path, replace(identity, attempt=2), RunState.SUCCEEDED, exit_code=0)
+    commands = []
+    def runner(cmd):
+        import subprocess
+        commands.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout='{"status":"ok"}', stderr="")
+    monkeypatch.setattr(M, "create_adapter", lambda d, root, state: AUAdapter(root, state, runner=runner))
+    call = ["--domain", "au", "--mode", mode, "--state-root", str(tmp_path), *args]
+    now = datetime(2026, 12, 29, 13, 59, tzinfo=SYDNEY)
+    before = {p: p.read_bytes() for p in tmp_path.rglob("attempt-*.json")}
+    should_run = kind in {"legacy_temporary", "missing", "exhausted"}
+    rc = M.main(call, now=now)
+    assert rc == (1 if kind in {"legacy_bug", "wrong_step", "contradiction"} else 0)
+    assert len(commands) == int(should_run)
+    if should_run:
+        assert commands[0][-6:] == ["--skip-review", "--skip-analysis", "--rounds", "2", "--round-gap", "300"]
+        assert manifest_path(tmp_path / "runs", replace(identity, attempt=new_attempt)).exists()
+    assert M.main(call, now=now) == rc and len(commands) == int(should_run)
+    assert all(p.read_bytes() == old for p, old in before.items())
+    assert M.main(call, now=now.replace(hour=14, minute=0)) == 75
+    assert len(commands) == int(should_run)
+
+
+def test_unexplained_temporary_exit_during_dns_outage_does_not_burn_attempts(monkeypatch):
+    from unittest.mock import Mock
+    net = M.network_readiness
+    monkeypatch.setattr(net, "unresolved_hosts", lambda hosts: list(hosts))
+    wait = Mock(return_value=(False, list(net.ONLINE_HOSTS), 2))
+    monkeypatch.setattr(net, "wait_until_resolvable", wait)
+    adapter = Mock()
+    adapter.execute.return_value = OperationResult(RunState.PARTIAL, "temporary_failure", detail={"exit_code": 75})
+    req = RunRequest(RunIdentity(Domain.HKJC, "startup", date(2026, 12, 29), "startup"), Operation.RECOVER)
+    assert M.execute_with_retry(adapter, req, RetryPolicy()).state is RunState.PARTIAL
+    assert adapter.execute.call_count == 1 and wait.call_count == 1
+
+
+def test_network_wait_keeps_a_valid_recovery_slot_across_an_ordinary_minute(monkeypatch):
+    from datetime import timedelta
+    now = datetime(2026, 12, 29, 14, 22, 59, tzinfo=SYDNEY)
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz):
+            return now.astimezone(tz)
+    def recover(*args, **kwargs):
+        nonlocal now
+        now += timedelta(seconds=15)
+        return True, [], 1
+    from unittest.mock import Mock
+    adapter = Mock()
+    adapter.execute.side_effect = [OperationResult(RunState.PARTIAL, "partial",
+                                                   detail={"exit_code": 75, "network_failure": "outage"}),
+                                   OperationResult(RunState.SUCCEEDED, "ok")]
+    monkeypatch.setattr(M, "datetime", Clock)
+    monkeypatch.setattr(M.network_readiness, "wait_until_resolvable", recover)
+    req = RunRequest(RunIdentity(Domain.HKJC, "recovery", now.date(), "14:00"), Operation.RECOVER)
+    assert M.execute_with_retry(adapter, req, RetryPolicy()).state is RunState.SUCCEEDED

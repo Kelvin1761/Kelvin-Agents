@@ -48,6 +48,9 @@ class FakeSystem(sr.System):
         self.calls.append(("run", tuple(cmd)))
         return 0, ""
 
+    def unresolved_network_hosts(self):
+        return []
+
     def installed_plists(self):
         return dict(self.plists)
 
@@ -152,6 +155,74 @@ class SelfRepairTests(unittest.TestCase):
 
     def kinds(self, fake, kind):
         return [c for c in fake.calls if c[0] == kind]
+
+    def test_one_network_incident_rechecks_each_member_after_restart(self):
+        labels = (SLOT, "hkjc-wong-choi.lineup", "nba-wong-choi.final-refresh")
+        fake = FakeSystem(self.tmp, {lab: loaded() for lab in labels})
+        for idx, label in enumerate(labels):
+            path = str(self.tmp / f"{idx}.json")
+            detail = {"exit_code": 75, "network_failure": "outage" if idx < 2 else "source"}
+            fake.jsons[path] = {"state": "partial", "operations": [{"detail": detail}],
+                                **span(NOW - 70)}
+            self.fresh[label] = {"fresh": True, "state": "partial", "manifest_path": path,
+                                 "current_run_evidence": True, **span(NOW - 70)}
+            fake.info[label][1]["last_exit"] = 75
+        with mock.patch.object(sr.SelfRepair, "_launch_llm", autospec=True) as launch:
+            first = self.make(fake, allow_llm=True).run()
+            self.assertEqual([c.args[1]["label"] for c in launch.call_args_list], [labels[2]])
+            group, = [item for item in first.unknown if item["label"] == "network.outage"]
+            self.assertTrue(all(label in group["reason"] for label in labels[:2]))
+            self.fresh[labels[0]] = {"fresh": True, "state": "succeeded", **span(NOW + 30)}
+            fake.info[labels[0]] = loaded()
+            second = self.make(fake, now=NOW + 1800, allow_llm=True).run()
+            group, = [item for item in second.unknown if item["label"] == "network.outage"]
+            self.assertIn(labels[1], group["reason"])
+            self.assertNotIn(labels[0], group["reason"])
+            self.fresh[labels[1]] = {"fresh": True, "state": "succeeded", **span(NOW + 1801)}
+            fake.info[labels[1]] = loaded()
+            third = self.make(fake, now=NOW + 3600, allow_llm=True).run()
+            self.assertFalse(any(item["label"] == "network.outage" for item in third.unknown))
+
+    def test_active_dispatch_is_waiting_on_its_own_network_attempt(self):
+        fake = FakeSystem(self.tmp, {SLOT: loaded(running=True)})
+        # launchd still shows the preceding exit while the current dispatcher waits.
+        path = str(self.tmp / "partial.json")
+        fake.jsons[path] = {"state": "partial", "pid": 99, **span(NOW - 70),
+                            "operations": [{"detail": {"exit_code": 75, "network_failure": "outage"}}]}
+        self.fresh[SLOT] = {"fresh": True, "state": "partial", "manifest_path": path,
+                            "current_run_evidence": True, **span(NOW - 70)}
+        seen = self.make(fake).run()
+        self.assertFalse(any(item.get("bundle") for item in seen.unknown))
+        fake.jsons[path]["pid"] = 100
+        self.assertTrue(any(item.get("bundle") for item in self.make(fake).run().unknown))
+
+    def test_native_network_failures_need_both_probes_and_current_evidence(self):
+        labels = (SLOT, "hkjc-wong-choi.lineup", "nba-wong-choi.final-refresh")
+        fake = FakeSystem(self.tmp, {lab: loaded() for lab in labels})
+        hosts = list(sr.network_readiness.ONLINE_HOSTS)
+        fake.unresolved_network_hosts = mock.Mock(return_value=hosts[:1])
+        for i, lab in enumerate(labels):
+            path = str(self.tmp / f"native-{i}.json")
+            fake.jsons[path] = {**span(NOW - 80), "state": "failed", "error": "network is unreachable"}
+            self.fresh[lab] = {**span(NOW - 80), "state": "failed", "fresh": True,
+                               "current_run_evidence": True, "manifest_path": path}
+            fake.info[lab][1]["last_exit"] = 1
+        fake.jsons[self.fresh[labels[1]]["manifest_path"]]["error"] = "HTTP 429"
+        self.fresh[labels[2]]["current_run_evidence"] = False
+        orig = self.make(fake).run()
+        self.assertEqual({i["label"] for i in orig.unknown}, set(labels))
+        fake.unresolved_network_hosts.return_value = hosts
+        grouped = self.make(fake, now=NOW + 60).run()
+        self.assertEqual({i["label"] for i in grouped.unknown}, {"network.outage", *labels[1:]})
+        # Returning DNS or an older successful report cannot clear the failed job.
+        fake.unresolved_network_hosts.return_value = []
+        self.fresh[SLOT] = {"fresh": True, "current_run_evidence": True, "state": "succeeded", **span(NOW - 300)}
+        fake.info[SLOT] = loaded()
+        stale = self.make(fake, now=NOW + 1800).run()
+        self.assertIn("network.outage", [i["label"] for i in stale.unknown])
+        self.fresh[SLOT].update(span(NOW + 1800))
+        healthy = self.make(fake, now=NOW + 3600).run()
+        self.assertNotIn("network.outage", [i["label"] for i in healthy.unknown])
 
     # ── 1. bootstrap ──
     def test_unloaded_tick_job_bootstraps_only_on_second_confirming_run(self):

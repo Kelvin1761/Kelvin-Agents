@@ -16,6 +16,29 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 
 
+BLEND_REASONS = {
+    "no_time": "舊記錄未分原因",
+    "unknown_start": "開跑時間未能核實", "own_start_near": "同場地有賽事即將開跑，先出單",
+    "other_start_near": "其他場地有賽事即將開跑，先出單", "budget": "今班混合時間預算不足",
+    "receipt": "新預測未能寫成有效收據", "cloud_down": "雲端連續失敗，今次唔再試",
+    "no_prediction": "攞唔到新模型預測", "error": "程式出錯，照原有模型", "too_close": "太近開跑",
+    "not_ready": "太近開跑或者排位資料未齊", "cloud_unverified": "未能核實雲端機已停，今次唔再開",
+}
+
+
+def blend_outcomes(steps) -> dict:
+    """同班每場最後一次收據核對；None = 有效收據。舊 run 只知全批原因。"""
+    latest = {}
+    for step in steps:
+        if step.get("step") != "model-blend":
+            continue
+        reasons = {race: reason for reason, races in step.get("fallback", {}).items() for race in races}
+        for race in step["wanted"]:
+            reason = reasons.get(race, step["result"])
+            latest[step["meeting"], race] = None if race in step["used"] else reason
+    return latest
+
+
 def _venue(name: str) -> str:
     return name[11:].rsplit(" Race", 1)[0]
 

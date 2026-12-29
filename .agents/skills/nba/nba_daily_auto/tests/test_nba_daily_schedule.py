@@ -1334,3 +1334,43 @@ def test_paper_sgm_logs_window_missed(monkeypatch, tmp_path):
     monkeypatch.setattr(schedule.subprocess, 'run', fail)
     job.run()
     assert job.done == [('arm', 'failed', {'reason': 'record_window_missed'})]
+
+
+@pytest.mark.parametrize("problem,category", [
+    (OSError("network is unreachable"), "network"), (429, "rate_limit"), (403, "HTTP 403"),
+    (503, "HTTP 503"), (b'not json', "format"), (b'{"errors":["bad"]}', "source"),
+    (b'{}', "format"), (b'{"events":[{}]}', "date"),
+    (b'{"events":[{"date":"2026-12-06T13:00:00Z"}]}', "team"),
+])
+def test_scoreboard_failure_reason_and_query_day(monkeypatch, capsys, problem, category):
+    import io
+    from urllib.error import HTTPError
+    import nba_schedule
+    if isinstance(problem, int):
+        problem = HTTPError("https://example.test", problem, "refused", {}, None)
+    results = [io.BytesIO(b'{"events":[]}'), io.BytesIO(problem) if isinstance(problem, bytes) else problem]
+    monkeypatch.setattr(nba_schedule.request, "urlopen", mock.Mock(side_effect=results))
+    assert nba_schedule.load_espn_events("2026-12-07") == ({}, False)
+    err = capsys.readouterr().err
+    assert category in err and "2026-12-07" in err and "2026-12-06" not in err
+
+
+def test_scoreboard_recovery_keeps_exact_sydney_midnight_and_strict_empty(monkeypatch, capsys):
+    import io
+    import nba_schedule
+    def event(starts):
+        return {"date": starts, "competitions": [{"competitors": [
+            {"homeAway": "home", "team": {"abbreviation": "LAL"}},
+            {"homeAway": "away", "team": {"abbreviation": "GS"}}]}]}
+    rows = [event("2026-12-06T12:59:59Z"), event("2026-12-06T13:00:00Z"), event("2026-12-07T13:00:00Z")]
+    def respond(*args, **kwargs):
+        return io.BytesIO(json.dumps({"events": rows}).encode())
+    monkeypatch.setattr(nba_schedule.request, "urlopen", respond)
+    expected = datetime.fromisoformat("2026-12-07T00:00:00+11:00")
+    assert nba_schedule.load_espn_events("2026-12-07") == ({"GSW_LAL": expected}, True)
+    assert not capsys.readouterr().err
+    assert nba_schedule.load_espn_events("2026-12-07", confirm_empty=True)[1] is False
+    assert "has games" in capsys.readouterr().err
+    rows.clear()
+    assert nba_schedule.load_espn_events("2026-12-07", confirm_empty=True) == ({}, True)
+    assert not capsys.readouterr().err

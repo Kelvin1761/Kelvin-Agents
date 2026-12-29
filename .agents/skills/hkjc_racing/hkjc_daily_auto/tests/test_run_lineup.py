@@ -276,3 +276,13 @@ def test_temporary_lineup_delay_does_not_open_a_repair(tmp_path, meeting, meetin
     assert notice_intake.intake(tmp_path, datetime.now(notice_intake.SYDNEY)) == []
     assert not notice_intake.is_error(pending)
     assert "自動重試" in pending
+
+
+def test_discovery_dns_error_survives_in_control_outcome(tmp_path, monkeypatch):
+    from urllib.error import URLError
+    error = URLError("[Errno 8] nodename nor servname provided, or not known")
+    monkeypatch.setattr(sched, "discover_next_meeting", mock.Mock(side_effect=error))
+    monkeypatch.setattr(sched, "_CONTROL_OUTCOME", {})
+    monkeypatch.setattr(sched, "log", lambda message: None)
+    assert sched.run_lineup({}, tmp_path / "state.json") == sched.EXIT_TEMPORARY
+    assert sched._CONTROL_OUTCOME == {"status": "partial", "reason": "lineup_discovery_failed", "error": str(error)}

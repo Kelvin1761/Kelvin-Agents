@@ -13,7 +13,7 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 
-from .nba_published_analysis import _time, verified_published_reports
+from .nba_published_analysis import _time, first_publications, verified_published_reports
 from .multisport_exporter import _read_json, leg_identity
 
 
@@ -121,12 +121,16 @@ def _ladbrokes_joint(legs):
     return round(joint([SimpleNamespace(p_final=leg['p_final']) for leg in legs]), 10)
 
 
-def _daily_top(picks):
+def _featured_engine():
     nba = Path(__file__).resolve().parents[3] / '.agents' / 'skills' / 'nba'
     if str(nba) not in sys.path:
         sys.path.insert(0, str(nba))
-    from nba_engine.featured import daily_top
-    return daily_top(picks)
+    from nba_engine import featured
+    return featured
+
+
+def _daily_top(picks):
+    return _featured_engine().daily_top(picks)
 
 
 def _withdrawn(sources, *, legacy=False, filename=None, on_unavailable=None, strict=False):
@@ -875,6 +879,8 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
         if canonical and day >= TRACKING_START_DATE and (target_date is None or day == target_date):
             ledger_days.add(day)
     featured_trial = None
+    featured_bases = {}
+    published_tags = set()
     for day in sorted(set(folders) | ledger_days):
         sources = folders.get(day, [])
         settlements, actuals, excluded = {}, {}, set()
@@ -998,7 +1004,7 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
                     finally:
                         if read_ok:
                             ladbrokes_read_ids.add(file_id)
-        selected, featured_seen, day_picks, production_rules = {}, set(), [], {}
+        selected, day_picks, production_rules = {}, [], {}
         featured_baseline, backfill_picks, shadow_tags = [], [], set()
         def publication_order(row):
             try:
@@ -1009,45 +1015,55 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
                 return (2, datetime.max.replace(tzinfo=timezone.utc), str(row[1]))
 
         # Featured tracking keeps its chronological selection independently of SGM.
-        for tag, report, odds_path, published in sorted(
-                publications, key=lambda r: (datetime.fromisoformat(r[3].replace('Z', '+00:00')), str(r[1]))):
-            if tag in excluded or tag in featured_seen:
+        first = first_publications(publications)
+        for tag, report, odds_path, published in first.values():
+            if tag in excluded:
                 continue
             try:
-                sidecar = json.loads(Path(str(report)+'.market_legs.json').read_text())
+                sidecar = nba_report_sidecar(report)
+                if not sidecar:
+                    warnings.append(f'publication_read_warning:{day}:{tag}')
+                    continue
                 odds = json.loads(odds_path.read_text())
-                if nba_report_sidecar(report):
-                    featured_seen.add(tag)
-                    if featured_trial and day > featured_trial['day']:
-                        featured_trial = None
-                    if 'featured_official' in sidecar:
-                        if official_featured:
-                            sidecar = sidecar['featured_official']
-                            if featured_trial is None or day > featured_trial['day']:
-                                featured_trial = {'day': day, 'label': sidecar['label'], 'tooltip': sidecar['tooltip']}
-                        else:
-                            shadow_tags.add(tag)
-                    for pick in sidecar.get('featured') or []:
-                        if _valid_pick(pick):
-                            day_picks.append((pick, tag, report, odds, published))
-                    for pick in sidecar.get('featured_v1_shadow', sidecar.get('featured')) or []:
-                        if _valid_pick(pick):
-                            featured_baseline.append({**pick, 'game_tag': tag})
+                if featured_trial and day > featured_trial['day']:
+                    featured_trial = None
+                if target_date:
+                    published_tags.add(tag)
+                if 'featured_official' in sidecar:
+                    if official_featured:
+                        official = sidecar['featured_official']
+                        featured_bases.setdefault(day, {})[tag] = _featured_engine().base_disclosure(official, sidecar.get('legs') or [])
+                        sidecar = official
+                    else:
+                        shadow_tags.add(tag)
+                for pick in sidecar.get('featured') or []:
+                    if _valid_pick(pick):
+                        day_picks.append((pick, tag, report, odds, published))
+                for pick in sidecar.get('featured_v1_shadow', sidecar.get('featured')) or []:
+                    if _valid_pick(pick):
+                        featured_baseline.append({**pick, 'game_tag': tag})
             except (OSError, ValueError, TypeError, KeyError, AttributeError):
                 warnings.append(f'publication_read_warning:{day}:{tag}')
                 continue
             # 補位（EXP-20261222-42）獨立處理：壞欄位唔可以影響正式精選同每日頭十場排名
             try:
-                if tag in featured_seen and not sidecar.get('featured'):
+                if not sidecar.get('featured'):
                     pick, at = _backfill_pick(roots, day, tag, report, sidecar, odds, published)
                     if pick:
                         backfill_picks.append((pick, tag, report, odds, at))
             except (OSError, ValueError, TypeError, KeyError, AttributeError):
                 warnings.append(f'featured_backfill_unavailable:{day}:{tag}')
 
-        allowed_featured_tags = {p['game_tag'] for p in _daily_top(featured_baseline)}
+        admitted = _featured_engine().published_baseline(
+            featured_baseline, {tag: _time(row[3]) for tag, row in first.items()},
+            {row[1] for row in day_picks + backfill_picks})
+        allowed_featured_tags = {p['game_tag'] for p in admitted}
         day_picks = [row for row in day_picks if row[1] in allowed_featured_tags]
         backfill_picks = [row for row in backfill_picks if row[1] in allowed_featured_tags]
+
+        if official_featured and any(row[0].get('official_source') == 'new_base' for row in day_picks + backfill_picks):
+            engine = _featured_engine()
+            featured_trial = {'day': day, 'label': engine.NEW_BASE_LABEL, 'tooltip': engine.NEW_BASE_TOOLTIP}
 
         # 生效日前保持原有排序（published 字串，唔改寫歷史）；生效日起 production 先（Sol 2026-12-02）。
         sgm_order = publication_order if day >= NO_MORNING_CHANGE_FROM else (lambda r: (r[3], str(r[1])))
@@ -1168,6 +1184,7 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
             # stop-loss and the SGM views (which all read `records`) never see them.
             'model_label':probability_label(bool(featured_trial)),
             'model_tooltip':featured_trial['tooltip'] if featured_trial else '取自已發佈嘅里程碑模型機率',
+            **({'featured_bases': featured_bases} if featured_bases else {}),
             **({'featured_trial': featured_trial} if featured_trial else {}),
             'featured_records':featured_records, 'featured_clv':featured_clv, 'featured_inception_date':FEATURED_START_DATE,
             'ladbrokes_records': ladbrokes_records, 'ladbrokes_activity': list(ladbrokes_activity.values()),
@@ -1181,7 +1198,8 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
             'ladbrokes_inception_date': '2026-12-04',
             'warnings':sorted(set(warnings))}
     if cards_only:
-        return {**result, 'cards_only': True, 'target_date': target_date}
+        return {**result, 'cards_only': True, 'target_date': target_date,
+                **({'featured_published_tags': sorted(published_tags)} if target_date else {})}
     try:
         result['bet_return_days'] = _bet_return_days(ledger_root, bet_return_reports)
     except (OSError, ValueError, KeyError, TypeError) as exc:

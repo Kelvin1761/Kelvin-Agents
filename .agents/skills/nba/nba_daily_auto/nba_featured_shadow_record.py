@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from wongchoi_paths import prediction_snapshot_dir
-from nba_engine.featured import daily_top
+from nba_engine.featured import daily_top, published_baseline
 from nba_engine.featured_strategy_shadow import select_balanced, select_buffer
 
 START = '2026-12-15'
@@ -53,8 +53,17 @@ def record(day, folder, snapshot, root, firewall, *, now=None):
         return _record_locked(day, folder, snapshot, root, firewall, now=now)
 
 
+def _sealed_tips(snapshot, manifest):
+    name = 'Tip_Off_Times.sealed.json'
+    raw = (snapshot / name).read_bytes()
+    entry = next((e for e in manifest.get('files', []) if e.get('name') == name), None)
+    if not entry or entry.get('sha256') != hashlib.sha256(raw).hexdigest() or entry.get('bytes') != len(raw):
+        raise ValueError('unverified sealed tip times')
+    return json.loads(raw)
+
+
 def _record_locked(day, folder, snapshot, root, firewall, *, now=None):
-    from services.nba_published_analysis import verified_published_reports
+    from services.nba_published_analysis import first_publications, verified_published_reports
     from services.nba_tracking import _valid_pick, export_tracking
     now = now or datetime.now(timezone.utc)
     path = Path(root) / 'research' / 'featured_shadow' / f'{day}.json'
@@ -79,24 +88,39 @@ def _record_locked(day, folder, snapshot, root, firewall, *, now=None):
                 if report.parent == snapshot]
     if {v[0] for v in verified} != tags:
         raise ValueError('snapshot not fully verified')
-    for t, report, _, at in publications:
-        if t in tags and report.parent != snapshot and at < next(v[3] for v in verified if v[0] == t):
-            earlier = json.loads((report.parent / 'manifest.json').read_text())
-            if earlier.get('completeness') != 'partial':
-                raise ValueError('earlier featured publication exists')
-    seal_name = 'Tip_Off_Times.sealed.json'
-    seal_raw = (snapshot / seal_name).read_bytes()
-    seal_entry = next((entry for entry in manifest.get('files', []) if entry.get('name') == seal_name), None)
-    if not seal_entry or seal_entry.get('sha256') != hashlib.sha256(seal_raw).hexdigest() or seal_entry.get('bytes') != len(seal_raw):
-        raise ValueError('unverified sealed tip times')
-    seal = json.loads(seal_raw)
+    cutoffs_by_tag = {tag: datetime.fromisoformat(at.replace('Z', '+00:00')) for tag, _, _, at in verified}
+    earlier_manifests = {}
+    for tag, report, _, at in publications:
+        if tag in tags and report.parent != snapshot and datetime.fromisoformat(at.replace('Z', '+00:00')) < cutoffs_by_tag[tag]:
+            if report.parent not in earlier_manifests:
+                raw = (report.parent / 'manifest.json').read_bytes()
+                earlier = json.loads(raw)
+                if earlier.get('completeness') != 'partial' or earlier.get('snapshot_role') != 'production':
+                    raise ValueError('earlier featured publication exists')
+                earlier_manifests[report.parent] = (hashlib.sha256(raw).hexdigest(), _sealed_tips(report.parent, earlier))
+    first = first_publications([*verified, *(row for row in publications if row[0] in tags and row[1].parent in earlier_manifests)])
+    origins = {tag: {'snapshot': report.parent.name, 'manifest_sha256': earlier_manifests[report.parent][0]}
+               for tag, report, _, _ in first.values() if report.parent != snapshot}
+    if previous:
+        prior = snapshot.parent / Path(previous['snapshot']).name / 'manifest.json'
+        raw = prior.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != previous['manifest_sha256']:
+            raise ValueError('previous snapshot manifest changed')
+        prior_tags = set(json.loads(raw)['game_tags'])
+        if not prior_tags <= tags or prior_tags != {row[0] for row in publications if row[1].parent == prior.parent}:
+            raise ValueError('previous publication not fully verified')
+    seal = _sealed_tips(snapshot, manifest)
     sidecars, picks, baseline, cutoffs, late = {}, [], [], [], []
     has_v1_shadow = has_v2_shadow = True
     any_v2_shadow = False
     v2_picks, v2_card, v3_card = [], [], []
-    for tag, report, odds, captured in verified:
+    for tag, report, odds, captured in first.values():
         tip = datetime.fromisoformat(json.loads(odds.read_text())['event_start_time'].replace('Z', '+00:00'))
         official = datetime.fromisoformat(seal['games'][tag]['start_utc'].replace('Z', '+00:00'))
+        if tag in origins:
+            earlier_seal = earlier_manifests[report.parent][1]
+            first_tip = datetime.fromisoformat(earlier_seal['games'][tag]['start_utc'].replace('Z', '+00:00'))
+            official = min(official, first_tip)
         if tip.utcoffset() is None or official.utcoffset() is None:
             raise ValueError('tip time must include timezone')
         tip = min(tip, official)
@@ -126,7 +150,10 @@ def _record_locked(day, folder, snapshot, root, firewall, *, now=None):
         return 'already_recorded'
     if not sidecars:
         return 'after_tip'
-    baseline = [p for p in daily_top(baseline) if p['game_tag'] in sidecars]
+    admitted = published_baseline(baseline, {tag: datetime.fromisoformat(row[3].replace('Z', '+00:00'))
+                                            for tag, row in first.items()},
+                                  {p['game_tag'] for p in v3_card})
+    baseline = [p for p in admitted if p['game_tag'] in sidecars]
     allowed = {p['game_tag'] for p in baseline}
     picks, v2_picks, v2_card, v3_card = (daily_top([p for p in rows if p['game_tag'] in allowed])
                                         for rows in (picks, v2_picks, v2_card, v3_card))
@@ -158,6 +185,7 @@ def _record_locked(day, folder, snapshot, root, firewall, *, now=None):
         strategy_arms = {'buffer_ge_0_5': retained, 'ou_balanced': select_balanced(sidecars, len(baseline))}
     payload = {'missing': missing, 'cutoff_at': min(cutoffs).isoformat(), 'date': day, 'created_at': now.isoformat(), 'snapshot': str(snapshot),
                'manifest_sha256': hashlib.sha256((snapshot / 'manifest.json').read_bytes()).hexdigest(),
+               **({'first_snapshots': origins} if origins else {}),
                'baseline': v2_picks, 'unknown_buffer': unknown,
                'v1_no_pick_games': sorted(set(sidecars) - {p['game_tag'] for p in baseline}) if has_v1_shadow else [],
                'arms': {**strategy_arms, **({'v1_shadow': baseline} if has_v1_shadow else {}),
@@ -210,6 +238,15 @@ def _settle_locked(day, root, ledger, sources):
         snapshot = candidates[0]
     if hashlib.sha256((snapshot / 'manifest.json').read_bytes()).hexdigest() != payload['manifest_sha256']:
         raise ValueError('snapshot manifest changed')
+    origins = {}
+    for tag, origin in payload.get('first_snapshots', {}).items():
+        name = origin['snapshot']
+        if not name or Path(name).name != name or name in ('.', '..'):
+            raise ValueError('invalid first snapshot')
+        source = snapshot.parent / name
+        if hashlib.sha256((source / 'manifest.json').read_bytes()).hexdigest() != origin['manifest_sha256']:
+            raise ValueError('first snapshot manifest changed')
+        origins[tag] = source
     actuals = {}
     ledger_file = Path(ledger) / f'{day}.jsonl'
     if ledger_file.exists():
@@ -253,8 +290,9 @@ def _settle_locked(day, root, ledger, sources):
                 continue
             if saved and saved.get('state') != 'pending':
                 raise ValueError('invalid previous shadow state')
-            report = snapshot / f'Game_{tag}_Full_Analysis.md'
-            odds = json.loads((snapshot / f'Sportsbet_Odds_{tag}.json').read_text())
+            source_snapshot = origins.get(tag, snapshot)
+            report = source_snapshot / f'Game_{tag}_Full_Analysis.md'
+            odds = json.loads((source_snapshot / f'Sportsbet_Odds_{tag}.json').read_text())
             # v3 上卡後 baseline（v2 正選）唔再係發佈注，收盤要跟 v2_card 自己嗰份紀錄
             rows.extend(_featured_records(day, [(pick, tag, report, odds, payload['created_at'])], actuals, sources,
                                           availability_filename=filename, strict_availability=True))

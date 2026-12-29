@@ -51,6 +51,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(REPO / ".agents/skills"))
+from shared_wong_choi import network_readiness  # noqa: E402
 import job_freshness  # noqa: E402
 import self_repair_triage  # noqa: E402
 
@@ -114,6 +116,9 @@ class System:
     """所有郁到機器嘅嘢都經呢度；測試換 FakeSystem，唔會真係叫 launchctl。"""
 
     uid = os.getuid()
+
+    def unresolved_network_hosts(self) -> list[str]:
+        return network_readiness.unresolved_hosts(network_readiness.ONLINE_HOSTS)
 
     def worktree_unremovable(self, wt: Path) -> str | None:
         import self_repair_triage as triage
@@ -437,6 +442,11 @@ def prune_state(state: dict, today: str) -> dict:
     cutoff = (datetime.fromisoformat(today) - timedelta(days=STATE_KEEP_DAYS)).date().isoformat()
     for key in ("actions", "notified", "daily_stats"):
         state[key] = {d: v for d, v in (state.get(key) or {}).items() if d >= cutoff}
+    members = state.setdefault("network_outage_runs", {})
+    if not isinstance(members, dict) or not all(
+            isinstance(label, str) and type(ts) in (int, float) and math.isfinite(ts) and ts >= 0
+            for label, ts in members.items()):
+        raise StateCorrupt("斷網核對名單格式唔啱")
     state.setdefault("unloaded_seen", {})
     state.setdefault("pending_verification", {})
     state.setdefault("incident_first_seen", {})
@@ -509,6 +519,7 @@ class SelfRepair:
         self.frozen_reason: str | None = None  # 有值 = 今輪一律唔動手
         self._pending_probe: dict[str, tuple[str, dict | str | None, dict | None]] = {}
         self.summary_hour = summary_hour
+        self._missing_hosts: list[str] | None = None
         self._fetch_ok: bool | None = None
         try:
             self.state = prune_state(load_state(self.state_path), self.today)
@@ -780,6 +791,8 @@ class SelfRepair:
         busy = [str(p) for p in PRODUCTION_LOCKS if self.sys.file_in_use(p)]
         seen = self.state["unloaded_seen"]
         pending = self.state.get("pending_verification") or {}
+        outage = self.state["network_outage_runs"]
+        pending_outage_labels = set(outage)
         for label, plist in plists.items():
             if label in ignored:
                 self.report.skipped.append({"label": label, "reason": "self_repair_ignore.json"})
@@ -830,7 +843,10 @@ class SelfRepair:
                                 (fresh.get("lock_blocked") or fresh.get("skipped_locked")))
             if fresh.get("fresh") and not lock_blocked:
                 self.state["lock_streak"].pop(label, None)
+            completed = _parse_iso_ts(fresh.get("completed_at"))
             if fresh.get("fresh") and benign and not (exit_bad and not fresh.get("current_run_evidence", True)):
+                if label in outage and benign == "已被後續 run 接住" and completed == outage[label]:
+                    outage.pop(label)
                 self._record_daily("benign", f"{label}:{fresh.get('run_at') or benign}")
                 self.report.skipped.append({"label": label, "reason": f"benign（{benign}）"})
                 continue
@@ -869,6 +885,8 @@ class SelfRepair:
             if fresh.get("fresh") and state not in job_freshness.FAILED_STATES:
                 if self._success_after_alert(label, fresh, info):
                     self._resolve_alert(label)
+                    if label in outage and completed is not None and outage[label] < completed <= self.now:
+                        outage.pop(label)
                 continue
             if lock_blocked:
                 streak = self._lock_streak(label, fresh)
@@ -879,7 +897,8 @@ class SelfRepair:
                     self.report.skipped.append({"label": label, "reason": f"最新 run 撞鎖跳過（連續 {streak}），下一轉會做返"})
                 continue
             if fresh.get("fresh"):
-                self._unknown(label, plist, info, fresh, fresh.get("note") or "最新 run 自己寫住失敗（新鮮但 failed）")
+                self._unknown(label, plist, info, fresh, fresh.get("note") or "最新 run 自己寫住失敗（新鮮但 failed）",
+                              check_outage=True)
                 continue
             if info["running"] and (state == "running" or (fresh.get("current_run_evidence") and fresh.get("raw_state") == "running")):      # 過期嗰個就係而家呢轉 = 卡死，唔係舊輸出等緊新一轉
                 self._unknown(label, plist, info, fresh, f"跑咗 {fresh.get('age_hours')} 個鐘仲未完（上限 {fresh.get('max_age_hours')}），可能卡死")
@@ -899,6 +918,20 @@ class SelfRepair:
             self._act("kickstart", label,
                       f"輸出 {fresh.get('age_hours')} 鐘前（上限 {fresh.get('max_age_hours')}）；{REPAIR_SAFE[label]}",
                       lambda label=label: self.sys.kickstart(label))
+
+        verified = sorted(pending_outage_labels - outage.keys())
+        if verified:
+            self.report.notes.append("斷網後核對，已有較新成功紀錄：" + "、".join(verified))
+        if outage:
+            missing = self._outage_probe()
+            phase = "網絡未就緒" if missing else "DNS 已恢復"
+            self.report.unknown.append({
+                "label": "network.outage", "bucket": "network",
+                "reason": f"{phase}，等後續成功紀錄逐班核對：" + "、".join(sorted(outage)),
+                "cause": {"state": "partial", "error": "network_outage", "message": "同次斷網，等班次核對"},
+            })
+        elif verified:
+            self._resolve_alert("network.outage")
 
     def _lock_streak(self, label: str, fresh: dict) -> int:
         """撞鎖連續輪數。manifest 有可靠連續數（job_freshness.lock_streak > 0）就以佢為準；
@@ -1057,8 +1090,61 @@ class SelfRepair:
         if ran_before:
             self.report.unknown.append({"label": "disk", "reason": f"碟淨 {free:.1f} GB；安全清理今日已跑過，要人手揀刪咩"})
 
+    def _outage_probe(self):
+        if self._missing_hosts is None:
+            self._missing_hosts = self.sys.unresolved_network_hosts()
+        return self._missing_hosts
+
+    def _group_network_failure(self, label, info, fresh, data, stderr) -> bool:
+        # An offline machine alone does not explain a bad run. Require current
+        # terminal failure evidence and a matching exit, never warnings from an
+        # older run or a successful job whose notification happened to fail.
+        if not (fresh and fresh.get("current_run_evidence") and info):
+            return False
+        state = data.get("state") or data.get("status")
+        completed = _parse_iso_ts(data.get("completed_at"))
+        if (state not in ("partial", "failed") or state != fresh.get("state")
+                or completed is None or completed > self.now
+                or completed != _parse_iso_ts(fresh.get("completed_at"))):
+            return False
+        ops = data.get("operations")
+        if ops is not None:
+            last = ops[-1] if isinstance(ops, list) and ops else None
+            detail = last.get("detail") if isinstance(last, dict) else None
+            if not isinstance(detail, dict):
+                return False
+            if info.get("running"):
+                # launchd's last exit belongs to the preceding invocation during the DNS wait.
+                return (state == "partial" and detail.get("network_failure") == "outage"
+                        and detail.get("exit_code") in (75, 124)
+                        and type(info.get("pid")) is int and info["pid"] == data.get("pid")
+                        and self.now - completed <= network_readiness.RETRY_WAIT_SECONDS)
+            if (info.get("running") is not False or info.get("last_signal")
+                    or detail.get("exit_code") != info.get("last_exit")):
+                return False
+            if detail.get("network_failure") == "outage" and detail.get("exit_code") in (75, 124):
+                return True
+            source = detail.get("source_payload")
+            if not isinstance(source, dict) or detail.get("network_failure") == "connection":
+                return False
+            stderr = detail.get("stderr_tail") or ""
+        else:
+            if "exit_code" in data and data["exit_code"] != info.get("last_exit"):
+                return False
+            source = data
+        # Native jobs and old adapters have no DNS observation in the manifest.
+        # Match a known transport failure to the current half-hour inspection.
+        if (info.get("running") is not False or info.get("last_signal") or info.get("last_exit") in (None, 0)
+                or not network_readiness.transport_failure(source, stderr)):
+            return False
+        outage = self.state.get("network_outage_runs", {})
+        return (outage.get(label) == completed or
+                (0 <= self.now - completed <= 1800 and
+                 len(self._outage_probe()) == len(network_readiness.ONLINE_HOSTS)))
+
     # ── 未知：診斷包 ──
-    def _unknown(self, label: str, plist: Path, info: dict | None, fresh: dict | None, reason: str) -> None:
+    def _unknown(self, label: str, plist: Path, info: dict | None, fresh: dict | None, reason: str,
+                 *, check_outage: bool = False) -> None:
         bundle = self.control / "self_repair" / self.today / f"{label}.json"
         err_path = out_path = None
         try:
@@ -1112,6 +1198,13 @@ class SelfRepair:
         if isinstance(first_error, dict):
             first_error = first_error.get("message") or first_error.get("error") or first_error.get("step")
         cause["message"] = str(first_error or (error_lines[-1] if error_lines else reason))[:500]
+        known = self_repair_triage.known_cause(
+            data if hit and not historical else None, fingerprint_err or "", fingerprint_out or "")
+        if check_outage and not known and self._group_network_failure(label, info, fresh, data, err_log or ""):
+            outage = self.state["network_outage_runs"]
+            completed = _parse_iso_ts(data["completed_at"])
+            outage[label] = max(outage.get(label, completed), completed)
+            return
         payload = {"label": label, "reason": reason, "cause": cause,
                    "at": datetime.fromtimestamp(self.now).astimezone().isoformat(),
                    "launchctl": info, "freshness": fresh, "plist": str(plist),
@@ -1123,11 +1216,6 @@ class SelfRepair:
         bundle.parent.mkdir(parents=True, exist_ok=True)
         payload = run_log.redact_all(payload)               # 診斷包會貼俾 AI：寫出之前成份再遮一次
         bundle.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
-        known = self_repair_triage.known_cause(
-            data if hit and not historical else None,
-            fingerprint_err or "",
-            fingerprint_out or "",
-        )
         bucket, detail = known if known else ("opus", reason)
         self.report.unknown.append({"label": label, "reason": detail, "bundle": str(bundle), "cause": cause, "bucket": bucket})
 
@@ -1563,7 +1651,10 @@ class SelfRepair:
             self._maybe_daily_summary(summary_line, carried)
             return
         lines = [f"🛠️ 排程自動維修：{len(fresh)} 個問題唔識自己修"]
-        lines.extend(f"• {u['label']}（{'要 Kelvin' if u.get('bucket') == 'kelvin' else '要 Opus'}）：" + (f"已知未修 {int((self.now - u['_first']) // 86400)} 日" if u["_weekly"] else u["reason"]) for u in fresh)
+        for u in fresh:
+            owner = {"network": "自動核對", "kelvin": "要 Kelvin"}.get(u.get("bucket"), "要 Opus")
+            why = f"已知未修 {int((self.now - u['_first']) // 86400)} 日" if u["_weekly"] else u["reason"]
+            lines.append(f"• {u['label']}（{owner}）：{why}")
         if self.report.actions:
             lines.append("已自動處理：" + "、".join(f"{a['kind']} {a['label']}（{a['result']}）" for a in self.report.actions))
         first = next((u for u in fresh if u.get("bundle")), None)

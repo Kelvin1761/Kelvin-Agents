@@ -1,6 +1,7 @@
 """The defender sample floor is 20 total attempts; cache migration is explicit."""
 import json
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -32,7 +33,8 @@ def test_twenty_attempt_floor_rejects_per_game_or_unlabelled_values_and_sorts():
     (2,'PerGame',576,False),(2,'Totals',0,False),(2,'Totals','576',False),
     (2,'Totals',True,False),
     (2,'Totals',576,True)])
-def test_cache_reextracts_old_unit_or_source_failure(tmp_path,contract,mode,count,valid):
+def test_cache_reextracts_old_unit_or_source_failure(tmp_path,monkeypatch,contract,mode,count,valid):
+    monkeypatch.setenv("WC_NBA_NEW_BASE", "0")
     payload={'meta':{'statistics_contract':contract,'defender_source':{'per_mode':mode,'sample_unit':'total_attempts','observed_players':count},
                      'season_phase':'REGULAR_SEASON'},
              'team_stats':{'BOS':{'PACE':99}},'players':{'BOS':[{'position':'C','advanced':{'USG_PCT':20}}]}}
@@ -44,8 +46,11 @@ def test_cache_reextracts_old_unit_or_source_failure(tmp_path,contract,mode,coun
 def test_new_extraction_checks_statistics_before_report(tmp_path,monkeypatch,count,valid):
     odds=tmp_path/'odds.json';odds.write_text('{}')
     target=tmp_path/'nba_game_data_BOS_LAL.json';calls=[]
-    payload={'meta':{'statistics_contract':2,
-                     'defender_source':{'per_mode':'Totals','sample_unit':'total_attempts','observed_players':count}}}
+    tip = datetime.now(timezone.utc) + timedelta(hours=8)
+    payload = {'meta': {'statistics_contract': 2, 'date': tip.isoformat(),
+                        'defender_source': {'per_mode': 'Totals', 'sample_unit': 'total_attempts',
+                                            'observed_players': count}},
+               'new_base': {'status': 'available', 'features': {}, 'missing': {}}}
     monkeypatch.setattr(o,'player_milestone_markets_available',lambda _:True)
     monkeypatch.setattr(o,'availability_current',lambda _:True)
     def run(script,args,**kwargs):
@@ -54,7 +59,7 @@ def test_new_extraction_checks_statistics_before_report(tmp_path,monkeypatch,cou
             target.write_text(json.dumps(payload));return True
         return False  # the valid receipt reaches the report generator, which fails here
     monkeypatch.setattr(o,'run_script',run)
-    assert not o.process_single_game('BOS_LAL',str(odds),str(tmp_path),'2026-10-24')
+    assert not o.process_single_game('BOS_LAL', str(odds), str(tmp_path), tip.astimezone(e.SYDNEY).date().isoformat())
     assert calls[0]==o.NBA_EXTRACTOR
     assert (o.GENERATE_REPORTS in calls) is valid
     assert len(calls)==(2 if valid else 1)
@@ -105,4 +110,5 @@ def test_new_base_failure_does_not_invalidate_legacy_extractor_cache(tmp_path, m
     path = tmp_path / 'data.json'
     path.write_text(json.dumps(payload))
     monkeypatch.setenv('WC_NBA_NEW_BASE', '1')
-    assert o.extractor_cache_current(str(path))
+    assert not o.extractor_cache_current(str(path))
+    assert o.extractor_cache_current(str(path), check_new_base=False)

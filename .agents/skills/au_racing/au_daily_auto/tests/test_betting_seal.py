@@ -928,7 +928,7 @@ class SchedulePushTests(unittest.TestCase):
 
     def test_only_the_official_morning_update_seals_and_problems_are_loud(self):
         calls, runlog = self._push("update", seal=True)
-        self.assertEqual(calls, [("last", {"seal": True, "problems": ["X：封存失敗"]})])
+        self.assertEqual(calls, [("last", {"seal": True, "problems": ["X：封存失敗"], "included_meetings": []})])
         runlog.warn.assert_called_once()
         self.assertEqual(len(self.sent), 1)
 

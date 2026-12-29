@@ -128,6 +128,11 @@ def test_partial_replaced_only_by_complete_before_all_tips(tmp_path, monkeypatch
     assert original['missing'] == [{'game_tag': 'C_D', 'reason': 'missing_partial_snapshot'}]
     assert shadow.record('2026-12-15', folder, full, tmp_path, None, now=datetime(2026, 12, 16, 1, 0, tzinfo=timezone.utc)) == 'already_recorded'
     assert json.loads(path.read_text()) == original
+    first_row = publications.pop(0)  # 首發內容損毀，核實器只交到後來嘅檔
+    with pytest.raises(ValueError, match='previous publication'):
+        shadow.record('2026-12-15', folder, full, tmp_path, None, now=now)
+    assert json.loads(path.read_text()) == original
+    publications.insert(0, first_row)
     assert shadow.record('2026-12-15', folder, full, tmp_path, None, now=now) == 'recorded'
     assert json.loads(path.read_text())['missing'] == []
     assert shadow.record('2026-12-15', folder, partial, tmp_path, None, now=now) == 'already_recorded'
@@ -253,3 +258,54 @@ def test_availability_one_arm_failure_does_not_block_other_arms(tmp_path, monkey
     with pytest.raises(OSError, match='v1_shadow'):
         shadow.check_availability('2026-12-24', tmp_path, tmp_path, set(), datetime.now(timezone.utc))
     assert calls == [shadow.availability_file(a) for a in ('v1_shadow', 'v2_card', 'v3_card')]
+
+
+def test_completion_keeps_partial_pick_and_its_settlement_source(tmp_path, monkeypatch):
+    folder, partial, first_report, first_odds = prepare_day(tmp_path, monkeypatch)
+    full = partial.parent / 'second'
+    full.mkdir()
+    write_manifest(full, ['A_B', 'C_D'])
+    first = {'player': 'First', 'market': 'pts', 'ou_line': 9.5, 'side': 'over', 'price': 1.9, 'edge': .1}
+    rows = [('A_B', first_report, first_odds, '2026-12-15T10:00:00+00:00')]
+    def write_side(report, pick):
+        Path(str(report) + '.market_legs.json').write_text(json.dumps({
+            'featured': [pick], 'legs': [], 'two_way_legs': []}))
+    write_side(first_report, first)
+    published = [('A_B', first)]
+    monkeypatch.setattr(nba_published_analysis, 'verified_published_reports', lambda *a, **k: list(reversed(rows)))
+    monkeypatch.setattr('services.nba_tracking.export_tracking', lambda *a, **kw: {'status':'valid', 'featured_records':[
+        {'day':'2026-12-15', 'game_tag': tag, 'tracking_kind':'featured','odds':p['price'],'legs':[p]}
+        for tag,p in published]})
+    at = datetime(2026, 12, 15, 11, tzinfo=timezone.utc)
+    assert shadow.record('2026-12-15', folder, partial, tmp_path, None, now=at) == 'recorded'
+    for tag, name in [('A_B', 'Replacement'), ('C_D', 'New')]:
+        report = full / f'Game_{tag}_Full_Analysis.md'
+        report.write_text('')
+        odds = full / f'Sportsbet_Odds_{tag}.json'
+        odds.write_bytes(first_odds.read_bytes())
+        p = dict(first, player=name)
+        write_side(report, p)
+        rows.append((tag, report, odds, '2026-12-15T10:45:00+00:00'))
+        if tag == 'C_D':
+            published.append((tag,p))
+    assert shadow.record('2026-12-15', folder, full, tmp_path, None, now=at) == 'recorded'
+    seen = []
+    monkeypatch.setattr('services.nba_tracking._featured_records', lambda day, picks, *a, **kw:
+                        seen.extend((tag, report.parent.name) for _,tag,report,*_ in picks) or [])
+    assert shadow.settle('2026-12-15', tmp_path, tmp_path/'ledger', [folder]) == 'settled'
+    assert set(seen) == {('A_B','partial'), ('C_D','second')}
+
+
+def test_later_complete_cannot_replace_an_earlier_complete_after_a_partial(tmp_path, monkeypatch):
+    folder, partial, report, odds = prepare_day(tmp_path, monkeypatch)
+    pubs = [('A_B', report, odds, '2026-12-15T09:00:00+00:00')]
+    for name, at in [('full1', '10:00'), ('full2','10:45')]:
+        full = partial.parent / name
+        full.mkdir()
+        write_manifest(full, ['A_B'])
+        for p in (report, odds, Path(str(report) + '.market_legs.json')):
+            (full / p.name).write_bytes(p.read_bytes())
+        pubs.append(('A_B', full/report.name, full/odds.name, f'2026-12-15T{at}:00+00:00'))
+    monkeypatch.setattr(nba_published_analysis, 'verified_published_reports', lambda *a, **kw: pubs)
+    with pytest.raises(ValueError, match='earlier featured publication'):
+        shadow.record('2026-12-15', folder, full, tmp_path, None, now=datetime(2026,12,15,11,tzinfo=timezone.utc))

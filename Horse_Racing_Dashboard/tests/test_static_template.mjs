@@ -5805,7 +5805,7 @@ test('NBA 四項預計共用當晚數字，區分正式細盤同 SGM 參考', ()
   assert.match(official,/&lt;Rookie&gt; &amp; Co\./);
   assert.doesNotMatch(official,/<Rookie>/);
   const legacy=ui.nbaFeaturedSlips([{...pick,official_source:'legacy',legs:[{...leg,why:{p_s4:.9}}]}]);
-  assert.match(legacy,/今場新模型資料未齊，用現行公式/);
+  assert.match(legacy,/退回舊底：封存未有原因/);
   assert.doesNotMatch(legacy,/新模型預計：|用新模型計/);
   const incomplete=ui.nbaFeaturedSlips([{...pick,legs:[{...leg,why:{p_s4:.91}}]}]);
   assert.doesNotMatch(incomplete,/嘅機會係 <b>9%|leg-why-final">50%/);

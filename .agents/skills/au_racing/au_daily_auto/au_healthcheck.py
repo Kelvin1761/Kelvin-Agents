@@ -269,6 +269,35 @@ def local_quality_issues(day: str, *, root: Path | None = None,
     return issues
 
 
+def blend_health(day: str, *, log_dir: Path | None = None) -> list[dict]:
+    """賽日各班混合需求；同班同場重試以最後一次為準。純診斷，唔觸發補發或警報。"""
+    from collections import Counter
+    from au_run_summary import BLEND_REASONS, blend_outcomes
+    target = date.fromisoformat(day)
+    rows = []
+    for started in (target - timedelta(days=1), target):
+        for path in sorted((log_dir or HERE / "logs").glob(f"run-*-{started:%Y%m%d}T*.json")):
+            try:
+                steps = json.loads(path.read_text(encoding="utf-8"))["steps"]
+                blend = [s for s in steps if s.get("step") == "model-blend"
+                         and s["meeting"].startswith(day + " ")]
+                outcomes = list(blend_outcomes(blend).values())
+                uncounted = [s["meeting"] for s in blend if s["result"] == "error" and not s["wanted"]]
+                deferred = Counter(BLEND_REASONS[s["result"]] for s in blend if s["result"] in
+                                   {"no_time", "unknown_start", "own_start_near", "other_start_near", "budget"})
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+                rows.append({"run": path.stem, "error": f"混合統計讀唔到：{exc}"})
+                continue
+            if outcomes or uncounted:
+                reasons = Counter(BLEND_REASONS.get(code, BLEND_REASONS["receipt"]) for code in outcomes if code)
+                row = {"run": path.stem, "wanted": len(outcomes), "used": outcomes.count(None),
+                       "fallback": dict(reasons), "deferred_attempts": dict(deferred)}
+                if uncounted:
+                    row["error"] = "未能點算所需場次：" + "、".join(sorted(set(uncounted)))
+                rows.append(row)
+    return rows
+
+
 def latest_step_issue(step_name: str, *, log_dir: Path | None = None) -> str | None:
     """Read the latest completed occurrence of a critical pipeline step."""
     log_dir = log_dir or (HERE / "logs")
@@ -1373,6 +1402,11 @@ def main(argv: list[str] | None = None) -> int:
     day = args[0] if args else date.today().isoformat()
     decision_at = datetime.now().astimezone()
     res = check(day, review_withdrawals=True)
+    # 最後一轉日間體檢後仲有午更；翌朝照列尋日收市，唔會漏咗午後補跑。
+    previous = (date.fromisoformat(day) - timedelta(days=1)).isoformat()
+    for race_day in (previous, day):
+        if blend := blend_health(race_day):
+            res.setdefault("model_blend", {})[race_day] = blend
     print(json.dumps(res, ensure_ascii=False, indent=2))
     try:
         digest = weekly_field_health_digest()

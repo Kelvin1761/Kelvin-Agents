@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
+import sys
 from datetime import date, datetime, timedelta
+from http.client import HTTPException
 from urllib import request
+from urllib.error import HTTPError
 from zoneinfo import ZoneInfo
 
 
@@ -137,20 +140,43 @@ def load_espn_events(
             )
             with request.urlopen(req, timeout=timeout) as response:
                 payload = json.loads(response.read().decode("utf-8"))
-        except Exception:
-            continue
-        if not isinstance(payload, dict) or "error" in payload or payload.get("errors") or not isinstance(payload.get("events"), list):
+        except HTTPError as exc:
+            reason = f"HTTP {exc.code}" + (" rate_limit" if exc.code == 429 else "")
+        except json.JSONDecodeError as exc:
+            reason = f"format: invalid JSON at line {exc.lineno} column {exc.colno} ({exc.msg})"
+        except UnicodeError as exc:
+            reason = f"format: invalid UTF-8 ({type(exc).__name__})"
+        except (OSError, HTTPException) as exc:
+            reason = f"network: {type(exc).__name__}: {exc}"
+        except Exception as exc:
+            reason = f"unexpected: {type(exc).__name__}: {exc}"
+        else:
+            reason = ""
+            if isinstance(payload, dict) and ("error" in payload or payload.get("errors")):
+                reason = "source error in scoreboard response"
+            elif not isinstance(payload, dict) or not isinstance(payload.get("events"), list):
+                reason = "format: expected an events list"
+        if reason:
+            print(f"ESPN scoreboard {query_date} {reason}", file=sys.stderr)
             continue
         parsed = events_for_sydney_date(payload, target_date)
         for tag, starts_at in parsed.items():
             current = events.get(tag)
             if current is None or starts_at < current:
                 events[tag] = starts_at
-        if any(not isinstance(event, dict) or event_sydney_date(event) is None
-               or (event_sydney_date(event) == target and not events_for_sydney_date({'events': [event]}, target_date))
-               for event in payload['events']):
+        for index, event in enumerate(payload["events"]):
+            day = event_sydney_date(event) if isinstance(event, dict) else None
+            if day is None:
+                reason = f"format: event[{index}] missing or invalid date"
+                break
+            if day == target and not events_for_sydney_date({"events": [event]}, target_date):
+                reason = f"format: event[{index}] missing team pairing"
+                break
+        if reason:
+            print(f"ESPN scoreboard {query_date} {reason}", file=sys.stderr)
             continue
         if confirm_empty and not _every_event_is_another_day(payload, target_date):
+            print(f"ESPN scoreboard {query_date} target day {target} has games", file=sys.stderr)
             continue
         successful_queries += 1
     return events, successful_queries == 2

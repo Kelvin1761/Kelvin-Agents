@@ -30,7 +30,7 @@ def test_card_says_paper_only_and_lists_each_pick():
     assert "BOS@LAL｜Jayson Tatum - Points｜Under 24.5 @1.9" in text and "+10.0pp" in text
     assert "Sportsbet 搵法" in text and "得分" not in text
     assert "All → 展開 Player" in text and "唔係即時可投注確認" in text
-    assert "唔好換線或用 N+ 代替 Under" in text
+    assert "每場首次發佈" in text and "唔好換線或用 N+ 代替 Under" in text
     assert "冇大細盤" in fc.card("2026-11-11", [])
 
 
@@ -65,7 +65,7 @@ def test_featured_notification_follows_content_not_snapshot(tmp_path, monkeypatc
     sent = []
     monkeypatch.setattr(schedule, 'send_message', lambda text, **kw: sent.append(text) or {'ok': True, 'status': 'sent'})
     picks = [{**_pick('A', .1), 'game_tag': 'BOS_LAL'}]
-    monkeypatch.setattr(schedule.featured_card, 'snapshot_picks', lambda snapshot, **kw: picks[:])
+    monkeypatch.setattr(fc, 'published_picks', lambda *a, **kw: picks[:])
     class Log:
         def step(self, *args, **kwargs): pass
     def run(name, day='2026-12-27'):
@@ -106,7 +106,7 @@ def test_featured_notification_failure_retry_and_empty_update(tmp_path, monkeypa
         return {'ok': len(calls) != 1, 'status': 'sent' if len(calls) != 1 else 'failed'}
     monkeypatch.setattr(schedule, 'send_message', send)
     picks = [{**_pick('A', .1), 'game_tag': 'BOS_LAL'}]
-    monkeypatch.setattr(schedule.featured_card, 'snapshot_picks', lambda snapshot, **kw: picks[:])
+    monkeypatch.setattr(fc, 'published_picks', lambda *a, **kw: picks[:])
     class Log:
         def step(self, *args, **kwargs): pass
     def run(): schedule._send_featured_card('2026-12-27', tmp_path, Log())
@@ -132,8 +132,7 @@ def test_featured_legacy_receipt_uses_original_snapshot(tmp_path, monkeypatch):
     sent = []
     monkeypatch.setattr(schedule, 'send_message', lambda text, **kw: sent.append(text) or {'ok': True, 'status': 'sent'})
     picks = [{**_pick('A', .1), 'game_tag': 'BOS_LAL'}]
-    original = fc.snapshot_picks
-    monkeypatch.setattr(schedule.featured_card, 'snapshot_picks', lambda path, **kw: picks if path.name != 'old' else original(path, **kw))
+    monkeypatch.setattr(fc, 'published_picks', lambda *a, **kw: picks)
     class Log:
         def step(self, *args, **kwargs): pass
     schedule._send_featured_card('2026-12-27', tmp_path / 'new', Log())
@@ -168,6 +167,7 @@ def test_featured_transient_read_failure_never_sends_update(tmp_path, monkeypatc
     sent = []
     monkeypatch.setattr(schedule, 'send_message', lambda text, **kw: sent.append(text) or {'ok': True, 'status': 'sent'})
     snap = tmp_path / 'snap'
+    monkeypatch.setattr(fc, 'published_picks', lambda *a, errors, **kw: fc.snapshot_picks(snap, errors=errors))
     _write_game(snap, 'BOS_LAL', 'A')
     _write_game(snap, 'CHI_NYK', 'B')
     log = _StepLog()
@@ -195,6 +195,7 @@ def test_featured_read_retry_recovers_without_update(tmp_path, monkeypatch):
     sent = []
     monkeypatch.setattr(schedule, 'send_message', lambda text, **kw: sent.append(text) or {'ok': True, 'status': 'sent'})
     snap = tmp_path / 'snap'
+    monkeypatch.setattr(fc, 'published_picks', lambda *a, errors, **kw: fc.snapshot_picks(snap, errors=errors))
     _write_game(snap, 'BOS_LAL', 'A')
     _write_game(snap, 'CHI_NYK', 'B')
     schedule._send_featured_card('2026-12-27', snap, _StepLog())
@@ -218,7 +219,31 @@ def test_featured_first_card_still_sent_when_a_game_unreadable(tmp_path, monkeyp
     sent = []
     monkeypatch.setattr(schedule, 'send_message', lambda text, **kw: sent.append(text) or {'ok': True, 'status': 'sent'})
     snap = tmp_path / 'snap'
+    monkeypatch.setattr(fc, 'published_picks', lambda *a, errors, **kw: fc.snapshot_picks(snap, errors=errors))
     _write_game(snap, 'BOS_LAL', 'A')
     (snap / 'Game_CHI_NYK_Full_Analysis.md.market_legs.json').write_text('{broken')
     schedule._send_featured_card('2026-12-27', snap, _StepLog())
     assert len(sent) == 1 and '更新' not in sent[0]
+
+
+def test_all_legacy_and_mixed_card_labels_follow_actual_picks():
+    legacy = {**_pick('A', .1), 'game_tag': 'BOS_LAL', 'official_source': 'legacy',
+              'official_reason': 'model_unavailable:file_missing'}
+    only_old = fc.card('2026-12-29', [legacy], trial=True)
+    assert '試上線・forward 監察中' not in only_old
+    assert '退回舊底' in only_old and '模型檔' in only_old
+    unknown = dict(legacy, official_reason=None, ev=None)
+    assert '退回舊底：封存未有原因' in fc.card('2026-12-29', [unknown])
+    new = {**legacy, 'game_tag': 'CHI_NYK', 'official_source': 'new_base', 'official_reason': None}
+    mixed = fc.card('2026-12-29', [new, legacy])
+    assert mixed.count('試上線・forward 監察中') == mixed.count('退回舊底') == 1
+
+
+def test_daily_cap_keeps_already_issued_bets_when_an_eleventh_game_opens():
+    from nba_engine import featured
+    base = [{**_pick(str(i), .1 + i / 100), 'game_tag': str(i)} for i in range(11)]
+    at = {str(i): 1 if i < 10 else 2 for i in range(11)}
+    assert {p['game_tag'] for p in featured.published_baseline(base, at, set(at))} == set(at) - {'10'}
+    # If the weakest first-game candidate was rejected by v3, the new game can fill that slot.
+    assert {p['game_tag'] for p in featured.published_baseline(base, at, set(at) - {'0'})} == set(at) - {'0'}
+    assert featured.published_baseline(base, dict.fromkeys(at,1), set(at)) == featured.daily_top(base)

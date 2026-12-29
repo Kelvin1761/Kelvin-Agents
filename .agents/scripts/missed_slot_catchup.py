@@ -9,7 +9,7 @@
 成功證據逐班由寫手 code 核實（唔係睇檔案新唔新）：
   * control plane 班（AU 早更／晚更分析／晚更、網球 daily、NBA warmup）：
     `runs/<domain>/<目標日>/<mode>/<slot>/attempt-*.json` 有 succeeded／dormant。
-    **只有一個 attempt 都冇先補**：有 attempt 但失敗／中斷 = 已經開過工，交返原有重試、
+    AU 午更亦可接續全屬暫時失敗嘅 attempts。其他班**只有一個 attempt 都冇先補**：有 attempt 但失敗／中斷 = 已經開過工，交返原有重試、
     AU boot-recovery／killed-recovery、NBA warmup-retry 同健康檢查，唔重複做。
   * mobile-sectionals：狀態檔 started_at 喺當日 03:00–09:00；截窗／頁數上限係未完整。
     斷網（連線錯誤）先補；HTTP 拒絕／內容唔啱照原設計「唔重試」。
@@ -50,9 +50,12 @@ from zoneinfo import ZoneInfo
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
-for _p in (str(HERE), str(REPO / ".agents/skills/shared_wong_choi"), str(REPO / ".agents/skills/shared_racing/scripts")):
+for _p in (str(HERE), str(REPO / ".agents/skills"), str(REPO / ".agents/skills/shared_wong_choi"), str(REPO / ".agents/skills/shared_racing/scripts")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
+
+from shared_wong_choi.control import AU_MIDDAY, AU_MIDDAY_END, FORCE_ATTEMPT_CEILING, last_exit_code, resumable_midday
+from shared_wong_choi.network_readiness import ONLINE_HOSTS, unresolved_hosts
 
 SYDNEY = ZoneInfo("Australia/Sydney")
 PREFIX = "com.antigravity."
@@ -62,7 +65,6 @@ MAX_KICKS_PER_SLOT = 2
 MAX_KICKS_PER_TICK = 1
 REPORT_WINDOW = timedelta(hours=12)      # 過咗最遲時間幾耐之內仲會報「錯過咗」
 KEEP_DAYS = 7
-ONLINE_HOSTS = ("github.com", "api.telegram.org")
 LAUNCHCTL_NOT_FOUND = 113
 
 # 證據結果
@@ -132,16 +134,31 @@ def control_plane(domain: str, mode: str, slot: str, day_offset: int = 0):
         if not paths:
             return MISSING, f"{target} {mode} {slot} 冇 manifest"
         states = []
+        midday = (domain, mode, slot) == AU_MIDDAY
+        retryable = []
         for path in paths:
             doc = _load_json(path)
             if (doc is None or doc.get("target_date") != target or doc.get("mode") != mode
                     or doc.get("scheduled_slot") != slot):
                 return UNKNOWN, f"{path.name} 身份同 slot 唔對"
-            states.append(str(doc.get("state") or "").lower())
+            state = str(doc.get("state") or "").lower()
+            states.append(state)
+            if midday:
+                attempt = doc.get("attempt")
+                if (doc.get("domain") != domain or type(attempt) is not int or attempt < 1
+                        or path.name != f"attempt-{attempt}.json"):
+                    return UNKNOWN, f"{path.name} domain／attempt 唔對"
+                if state in ("succeeded", "dormant") and last_exit_code(doc) != 0:
+                    return UNKNOWN, f"{path.name} 成功狀態同退出碼唔對"
+                if resumable_midday(doc):
+                    retryable.append(attempt)
         if any(s in ("succeeded", "dormant") for s in states):
             return OK, f"{target} {slot} {states}"
         if any(s in ("ready", "running") for s in states):
             return RUNNING, f"manifest 未收尾 {states}（交返原有恢復）"
+        if (midday and len(paths) < FORCE_ATTEMPT_CEILING
+                and sorted(retryable) == list(range(1, len(paths) + 1))):
+            return FAILED, f"{target} {slot} 暫時失敗，可接續 attempt"
         return HANDLED, f"已開過工 {states}（交返原有重試／恢復／健康檢查）"
     return evidence
 
@@ -273,6 +290,8 @@ def _t(text: str) -> time:
 SLOTS: tuple[Slot, ...] = (
     Slot("au-wong-choi.morning", "AU 早更 10:00", _t("10:00"), _t("11:30"), False, 0, True,
          control_plane("au", "morning", "10:00"), "{d} AU 賽日早更冇更新", "AU 賽日 {d}"),
+    Slot("au-wong-choi.midday", "AU 午更 12:00", _t(AU_MIDDAY[2]), AU_MIDDAY_END, False, 0, True,
+         control_plane(*AU_MIDDAY), "{d} AU 午更退出馬／場地資料未更新", "AU 賽日 {d}"),
     Slot("au-wong-choi.evening-analyse", "AU 晚更分析 19:00", _t("19:00"), _t("21:30"), False, 0, True,
          control_plane("au", "evening-analyse", "19:00"), "{d} 班 AU 預先分析未有完整成功證據；目標賽日未能確定", "{d} 班 AU 目標賽日未能確定"),
     # 過咗午夜再踢，control plane 會當成第二日班次（12-27 模擬證實），所以 23:50 截。
@@ -318,7 +337,6 @@ class System:
             return 127, f"{type(exc).__name__}: {exc}"
 
     def online(self) -> bool:
-        from network_readiness import unresolved_hosts
         return not unresolved_hosts(ONLINE_HOSTS)
 
     def installed(self, label: str) -> bool:

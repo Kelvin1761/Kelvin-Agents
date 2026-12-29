@@ -11,12 +11,12 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from nba_engine.featured import (BACKFILL_RULES, NEW_BASE_LABEL, NEW_BASE_TOOLTIP, daily_top, describe,
-                                 official_card_fields)
+                                 fallback_reason, official_card_fields)
 
 HEADER_NOTE = "前向測試 EXP-20261110-01：未證實賺錢，唔好落真錢。每場一注、每日最多 10 注。"
 HOW_TO_FIND = ("Sportsbet 搵法：Basketball → NBA → 揀返場波 → All → 展開 Player Points／Rebounds／Assists／"
                "Three Point Markets → 搵「球員名 - 項目」→ 揀 Over／Under。")
-PRICE_NOTE = "報價係 21:00 發佈快照，唔係即時可投注確認；盤口之後可能停開／移除。搵唔到原盤就跳過，唔好換線或用 N+ 代替 Under。"
+PRICE_NOTE = "報價按每場首次發佈嘅快照凍結，唔係即時可投注確認；盤口之後可能停開／移除。搵唔到原盤就跳過，唔好換線或用 N+ 代替 Under。"
 
 
 def snapshot_picks(snapshot: Path, *, errors: list[str] | None = None) -> list[dict]:
@@ -54,16 +54,45 @@ def snapshot_picks(snapshot: Path, *, errors: list[str] | None = None) -> list[d
     return daily_top([p for p in picks if p["game_tag"] in allowed])
 
 
+def published_picks(root, day, manifest, *, errors, bases):
+    """Read the same first-publication records as the dashboard and settlement."""
+    from services.nba_tracking import export_tracking
+    expected = set(manifest.get("game_tags") or [])
+    if (not expected or manifest.get("snapshot_role") != "production" or manifest.get("target_date") != day
+            or expected.intersection(manifest.get("blocked_game_tags") or [])):
+        raise ValueError("not a production card for this date")
+    data = export_tracking(root, cards_only=True, target_date=day, official_featured=True)
+    if data.get("status") not in ("valid", "stale") or data.get("target_date") != day:
+        raise ValueError("published featured tracking unavailable")
+    errors.extend(sorted(expected - set(data["featured_published_tags"])))
+    errors.extend(w for w in data.get("warnings", []) if w.startswith((
+        "publication_read_warning:", "featured_backfill_unavailable:", "settlement_unavailable:")))
+    bases.update(data.get("featured_bases", {}).get(day, {}))
+    picks = []
+    for record in data["featured_records"]:
+        if record["day"] != day:
+            continue
+        leg, = record["legs"]
+        fields = ("game_tag", "rule", "p_model", "p_fair", "edge", "ev", "official_source", "official_reason")
+        picks.append({**leg, **{key: record[key] for key in fields if key in record}, "price": record["odds"]})
+    return daily_top(picks)
+
+
 def _line(i: int, pick: dict) -> str:
-    ev = f"｜模型 EV {pick['ev'] * 100:+.1f}%" if "ev" in pick else ""
+    ev = f"｜模型 EV {pick['ev'] * 100:+.1f}%" if pick.get("ev") is not None else ""
     return (f"{i}. {pick['game_tag'].replace('_', '@')}｜{describe(pick)} @{pick['price']:g}{'（補位）' if pick.get('rule') in BACKFILL_RULES else ''}\n"
             f"   模型 {pick['p_model'] * 100:.0f}% 對 市場 {pick['p_fair'] * 100:.0f}%（{pick['edge'] * 100:+.1f}pp）{ev}")
 
 
-def card(target_date: str, picks: list[dict], *, trial=False) -> str:
+def card(target_date: str, picks: list[dict], *, trial=False, bases=None) -> str:
     lines = [f"⭐ NBA 大細盤精選（紙上盤）｜{target_date}", HEADER_NOTE]
-    if trial or any("official_source" in p for p in picks):
+    if any(p.get("official_source") == "new_base" for p in picks):
         lines.append(f"{NEW_BASE_LABEL}｜{NEW_BASE_TOOLTIP}")
+    fallbacks = {tag: base.get("reason") or fallback_reason(None) for tag, base in (bases or {}).items() if base["source"] == "legacy"}
+    for p in picks:
+        if p.get("official_source") == "legacy":
+            fallbacks.setdefault(p["game_tag"], fallback_reason(p.get("official_reason")))
+    lines.extend(f"{tag.replace('_', '@')} 退回舊底：{reason}" for tag, reason in sorted(fallbacks.items()))
     lines.append("")
     if not picks:
         lines.append("今晚冇大細盤精選符合條件（亦可能係 Sportsbet 未開盤）。")

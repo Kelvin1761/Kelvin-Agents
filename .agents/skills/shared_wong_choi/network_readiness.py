@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import socket
 import time
 from collections.abc import Callable, Iterable, Sequence
@@ -18,10 +19,40 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 
+ONLINE_HOSTS = ("github.com", "api.telegram.org")
 DEFAULT_DELAYS = (0, 15, 30, 60, 60, 60, 60, 60)
 POLL_SECONDS = 60
+RETRY_WAIT_SECONDS = 60
 #: `--until` 指住嘅鐘數已經過咗（例如半夜重開機先補跑）就唔好等到聽日。
 MAX_UNTIL_SECONDS = 6 * 3600
+
+
+_CONNECTION_ERROR = re.compile(
+    r"DNSError|gaierror|nodename nor servname|name or service not known|temporary failure in name resolution"
+    r"|could not resolve host|network is (?:down|unreachable)|no route to host|ERR_INTERNET_DISCONNECTED"
+    r"|connection (?:reset|aborted|refused)|(?:connect(?:ion)?|<urlopen error|socket) timed out", re.I)
+
+
+def transport_failure(payload: dict, stderr: str) -> bool:
+    # Use the failing operation. Old warnings and notification failures can accompany an unrelated bug.
+    errors = payload.get("errors") or []
+    if not isinstance(errors, list):
+        return False
+    reasons = [str(item.get("message") if isinstance(item, dict) else item) for item in errors]
+    if payload.get("error"):
+        reasons.append(str(payload["error"]))
+    if not reasons:
+        reason = payload.get("reason")
+        if not reason and not payload:
+            # A non-JSON child may have only a final curl/DNS error on stderr.
+            reason = next((line for line in reversed(stderr.splitlines()) if line.strip()), "")
+        reasons = [str(reason)]
+    if payload.get("reason") in ("lineup_discovery_failed", "racecard_discovery_failed") and reasons == ["timed out"]:
+        return True
+    if reasons == ["ESPN schedule source unavailable"]:
+        queries = [line for line in stderr.splitlines() if line.startswith("ESPN scoreboard ")]
+        return bool(queries) and all(re.match(r"ESPN scoreboard [0-9-]+ network:", line) for line in queries)
+    return all(_CONNECTION_ERROR.search(reason) for reason in reasons)
 
 
 def seconds_until(clock_time: str, now: datetime) -> float:
@@ -52,7 +83,7 @@ def unresolved_hosts(
 def wait_until_resolvable(
     hosts: Sequence[str],
     *,
-    delays: Sequence[int] = DEFAULT_DELAYS,
+    delays: Sequence[float] = DEFAULT_DELAYS,
     resolver: Callable[..., object] = socket.getaddrinfo,
     sleeper: Callable[[float], None] = time.sleep,
     max_wait: float = 0.0,

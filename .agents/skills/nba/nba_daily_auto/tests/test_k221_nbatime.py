@@ -201,3 +201,15 @@ def test_orchestrator_elapsed_is_not_affected_by_dst_change(monkeypatch, tmp_pat
     budget = schedule.ORCHESTRATOR_BUDGET_WARN * schedule.RUN_TIMEOUT
     assert _refresh(monkeypatch, [1000.0, 1000.0 + budget], tmp_path) == []
     assert len(_refresh(monkeypatch, [1000.0, 1000.0 + budget + 1], tmp_path)) == 1
+
+
+def test_new_base_seconds_survive_orchestrator_log_truncation(monkeypatch, tmp_path):
+    timing = 'NBA_NEW_BASE_REFRESH MEM_CHI 12.34s / 45s 程序完成=True'
+    output = timing + '\n' + 'x' * 2500
+    monkeypatch.setattr(schedule, '_run', lambda command: subprocess.CompletedProcess(command, 0, output, ''))
+    log = _Log()
+    schedule._run_orchestrator_refresh('2026-12-29', tmp_path, refreshable_tags={'MEM_CHI'},
+                                       schedule_tags={'MEM_CHI'}, log=log)
+    entry, = [details for step, _, details in log.steps if step == 'orchestrator']
+    assert timing not in entry['stdout_tail']
+    assert entry['new_base_refresh'] == [timing]

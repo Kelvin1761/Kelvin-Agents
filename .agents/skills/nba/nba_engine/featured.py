@@ -52,6 +52,39 @@ def probability_label(trial):
     return "大細盤精選：原有里程碑模型（按分鐘資料用 MS4／MS3／MS2，缺資料時用 MS 或 C）"
 
 
+def fallback_reason(code):
+    reason = str(code or "")
+    if reason.startswith("package:"):
+        reason = reason[len("package:"):]
+    explanations = {"history_incomplete": "歷史數據未齊", "no_package_features": "封存包缺少新底資料",
+                    "below_15_minutes": "球員預計上陣少於 15 分鐘", "history_lt5": "球員歷史少於五場",
+                    "game_missing_features": "有盤口球員缺少特徵或盤口超出模型範圍",
+                    "not_m3": "呢條盤口未用 M3", "model_unavailable": "新底模型檔不可用",
+                    "prior_unavailable": "往季資料檔不可用", "unsupported_season_type": "新底未支援呢類賽事",
+                    "error": "新底資料抽取失敗"}
+    category, sep, detail = reason.partition(":")
+    text = explanations.get(category, category or "封存未有原因")
+    return f"{text}（{detail}）" if sep else text
+
+
+def base_disclosure(official, legs):
+    """Use the selected leg for the card, and every scoreable leg for a whole-game outage."""
+    picks = official.get("featured") or official.get("featured_backfill") or []
+    chosen = picks[:1] or legs
+    sources = {row.get("official_source") for row in chosen}
+    source = "new_base" if "new_base" in sources else "legacy" if sources == {"legacy"} else "unknown"
+    reasons = {row.get("official_reason") for row in chosen if row.get("official_source") == "legacy"}
+    if "game_missing_features" in reasons:
+        # Other players' legs often carry the underlying player-level cause.
+        reasons.update(row.get("official_reason") for row in legs)
+        reasons.discard(None)
+        if len(reasons) > 1:
+            reasons.discard("game_missing_features")
+    return {"source": source, "reason": "、".join(sorted({fallback_reason(r) for r in reasons})),
+            "all_legacy": source == "legacy" and bool(legs) and
+                          all(row.get("official_source") == "legacy" for row in legs)}
+
+
 def official_card_fields(payload):
     """正式卡嘅選擇。冇正式新欄嘅舊封存照用原有資料。"""
     return payload.get("featured_official", payload)
@@ -104,6 +137,20 @@ def game_pick(odds: dict, legs: list, prob: str = "p_final") -> dict | None:
 def daily_top(picks: list[dict], limit: int = DAILY_LIMIT) -> list[dict]:
     from .slips.selection import featured_day
     return featured_day(picks, limit)
+
+
+def published_baseline(picks, published_at, selected_tags):
+    """Apply the daily cap at each publication; only bets already issued hold a place."""
+    batches = {}
+    for pick in picks:
+        batches.setdefault(published_at[pick["game_tag"]], []).append(pick)
+    locked, available, admitted = {}, [], []
+    for at in sorted(batches):
+        available.extend(batches[at])
+        remaining = [p for p in available if p["game_tag"] not in locked]
+        admitted = [*locked.values(), *daily_top(remaining, DAILY_LIMIT - len(locked))]
+        locked = {p["game_tag"]: p for p in admitted if p["game_tag"] in selected_tags}
+    return daily_top(admitted)
 
 
 def v2_day(picks: list[dict], sidecars: dict, floors: dict | None = None, rule: str = V2_RULE) -> tuple[list[dict], list[dict], list[dict]]:

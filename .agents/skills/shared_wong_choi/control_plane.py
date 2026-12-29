@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from shared_wong_choi import network_readiness
     from shared_wong_choi.adapters import create_adapter
     from shared_wong_choi.contracts import (
         TERMINAL_STATES,
@@ -31,9 +32,14 @@ if __package__ in (None, ""):
         RunRequest,
         RunState,
     )
-    from shared_wong_choi.control import RetryPolicy, RunManifest, manifest_path, run_lock_path, single_run_lock
+    from shared_wong_choi.control import (
+        AU_MIDDAY, AU_MIDDAY_END, FORCE_ATTEMPT_CEILING, RetryPolicy, RunManifest,
+        last_exit_code, manifest_path, resumable_midday, run_lock_path, single_run_lock,
+    )
     from shared_wong_choi.operational import operational_event
+    from shared_wong_choi.schedule_policy import due_runs
 else:
+    from . import network_readiness
     from .adapters import create_adapter
     from .contracts import (
         TERMINAL_STATES,
@@ -44,8 +50,12 @@ else:
         RunRequest,
         RunState,
     )
-    from .control import RetryPolicy, RunManifest, manifest_path, run_lock_path, single_run_lock
+    from .control import (
+        AU_MIDDAY, AU_MIDDAY_END, FORCE_ATTEMPT_CEILING, RetryPolicy, RunManifest,
+        last_exit_code, manifest_path, resumable_midday, run_lock_path, single_run_lock,
+    )
     from .operational import operational_event
+    from .schedule_policy import due_runs
 
 
 SYDNEY = ZoneInfo("Australia/Sydney")
@@ -166,19 +176,6 @@ def infer_target_date(
     return local_day
 
 
-def _last_exit_code(manifest: RunManifest) -> int | None:
-    operations = manifest.payload.get("operations") or []
-    if not operations:
-        return None
-    value = operations[-1].get("detail", {}).get("exit_code")
-    return value if isinstance(value, int) else None
-
-
-#: `--force` 最多可以行到第幾個 attempt。純粹係防止一個爛狀態令我哋無限
-#: 行落去；正常一日唔會用到幾個。
-FORCE_ATTEMPT_CEILING = 20
-
-
 def _boot_time() -> datetime | None:
     """今次開機時間（macOS）；讀唔到就當唔知，維持舊行為。"""
     try:
@@ -200,7 +197,7 @@ def _was_interrupted(manifest: RunManifest) -> bool:
         return False
     last = (manifest.payload.get("operations") or [{}])[-1]
     return (last.get("status") in ("adapter_exception:SchedulerTerminated", "interrupted")
-            or _last_exit_code(manifest) in (143, -15))
+            or last_exit_code(manifest.payload) in (143, -15))
 
 
 def _close_orphan(path: Path, state_root: Path, request: RunRequest) -> RunManifest:
@@ -264,7 +261,7 @@ def _next_request(
             existing = _close_orphan(path, state_root, candidate)
         if candidate.identity.attempt >= FORCE_ATTEMPT_CEILING:
             return candidate
-        exit_code = _last_exit_code(existing)
+        exit_code = last_exit_code(existing.payload)
         following = replace(candidate, identity=replace(candidate.identity, attempt=candidate.identity.attempt + 1))
         interrupted = _was_interrupted(existing)
         temporary = (existing.state is RunState.PARTIAL and exit_code is not None
@@ -272,6 +269,13 @@ def _next_request(
         # 暫時失敗／被中斷之後已經有下一次，就睇下一次：否則「逾時、逾時、中斷」會停喺中間，
         # 睇唔到最尾嗰個中斷。成功、撞鎖（skipped_locked）同真失敗唔准越過。
         if (interrupted or temporary) and manifest_path(state_root / "runs", following.identity).exists():
+            candidate = following
+            continue
+        if ((candidate.identity.domain.value, candidate.identity.mode, candidate.identity.scheduled_slot) == AU_MIDDAY
+                and request.metadata.get("date_inferred") and retry.max_attempts > 1
+                and resumable_midday(existing.payload)
+                and existing.payload.get("target_date") == candidate.identity.target_date.isoformat()
+                and existing.payload.get("attempt") == candidate.identity.attempt):
             candidate = following
             continue
         if interrupted:
@@ -327,6 +331,29 @@ def _next_request(
         return candidate
 
 
+def _network_retry_deadline(identity: RunIdentity, now: datetime) -> datetime | None:
+    # One minute of readiness polling at most. For calendar slots never let that
+    # extra wait carry a dispatch into another slot. Unscheduled/manual requests
+    # have no calendar deadline.
+    slot = identity.scheduled_slot
+    if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", slot):
+        return None
+    start = datetime.combine(identity.target_date, time.fromisoformat(slot), SYDNEY)
+    if (identity.domain.value, identity.mode, slot) == AU_MIDDAY:
+        return datetime.combine(identity.target_date, AU_MIDDAY_END, SYDNEY)
+    if identity.domain is Domain.HKJC and identity.mode == "lineup":
+        return start.replace(minute=start.minute // 30 * 30) + timedelta(minutes=30)
+    if identity.domain is Domain.NBA and identity.mode == "pregame" and slot in NBA_FINAL_REFRESH_SLOTS:
+        following = next((value for value in NBA_FINAL_REFRESH_SLOTS if value > slot), NBA_ROLE_SLOTS["warmup"])
+        return datetime.combine(identity.target_date, time.fromisoformat(following), SYDNEY)
+    # With a wait budget of at most 60 seconds, only the next calendar minute
+    # can introduce a competing slot. Per-event cutoffs stay with the domain.
+    next_minute = now.replace(second=0, microsecond=0) + timedelta(minutes=1)
+    if any(run.mode == identity.mode for run in due_runs(next_minute, identity.domain)):
+        return next_minute
+    return None
+
+
 def execute_with_retry(adapter, request: RunRequest, retry: RetryPolicy) -> OperationResult:
     current = request
     while True:
@@ -344,6 +371,25 @@ def execute_with_retry(adapter, request: RunRequest, retry: RetryPolicy) -> Oper
             )
         ):
             return result
+        hosts = network_readiness.ONLINE_HOSTS
+        wait_for_network = result.detail.get("network_failure") in ("outage", "connection")
+        payload = result.detail.get("source_payload") or {}
+        if (not wait_for_network and not result.detail.get("stderr_tail") and isinstance(payload, dict)
+                and not any(payload.get(key) for key in ("error", "errors", "reason", "steps"))):
+            # A silent exit has no cause to attribute. Defer retry only while both independent probes fail.
+            wait_for_network = network_readiness.unresolved_hosts(hosts) == list(hosts)
+        if wait_for_network:
+            now = datetime.now(SYDNEY)
+            deadline = _network_retry_deadline(current.identity, now)
+            budget = network_readiness.RETRY_WAIT_SECONDS
+            if deadline is not None:
+                budget = min(budget, (deadline - now).total_seconds())
+            if budget <= 0:
+                return result
+            ready, _, _ = network_readiness.wait_until_resolvable(
+                hosts, delays=(min(15, budget),), max_wait=budget)
+            if not ready or (deadline and datetime.now(SYDNEY) >= deadline):
+                return result
         current = replace(
             current,
             identity=replace(
@@ -461,6 +507,10 @@ def main(
         "force": args.force,
         "scheduler_args": tuple(scheduler_args) + (("--warmup-retry-deadline",) if args.warmup_lock_retry else ()),
     }
+    if ((domain.value, mode, slot) == AU_MIDDAY and not (args.dry_run or args.force)
+            and args.target_date is None and clock.astimezone(SYDNEY).time() >= AU_MIDDAY_END):
+        print(json.dumps({"status": "midday_window_closed", "target_date": target.isoformat(), "scheduled_slot": slot}))
+        return 75
     request = RunRequest(identity, operation, dry_run=args.dry_run, metadata=metadata)
     state_root = args.state_root.expanduser().resolve()
     retry = RetryPolicy(max_attempts=args.max_attempts)

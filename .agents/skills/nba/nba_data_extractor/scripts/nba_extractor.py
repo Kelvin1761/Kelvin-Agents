@@ -27,7 +27,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 NBA_SKILL_DIR = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(NBA_SKILL_DIR))
+sys.path[:0] = [str(NBA_SKILL_DIR), str(NBA_SKILL_DIR.parent)]
+from shared_racing.scripts.ledger_io import atomic_write_text, locked
 from nba_schedule import (SYDNEY, TEAM_ALIASES, canonical_team_abbr, canonical_game_tag, event_sydney_date,
                           history_cutoff_day)  # K221：歷史截止日唯一定義喺 nba_schedule
 from nba_data_contract import NBA_STATISTICS_CONTRACT, TRACKING_UNAVAILABLE, stat_source
@@ -548,7 +549,7 @@ def key_defenders_for_team(defender_data, team_abbr, *, limit=8):
 
 
 def extract_single_game(game_info, adv_stats, defender_data, team_dvp, team_stats,
-                        data_sources=None, opportunity_sources=None, team_context=None):
+                        data_sources=None, opportunity_sources=None, team_context=None, *, defer_new_base=False):
     """
     針對單場比賽提取雙方所有球員的深度數據。
     這是核心函數，輸出一個完整的 JSON 數據包。
@@ -727,13 +728,7 @@ def extract_single_game(game_info, adv_stats, defender_data, team_dvp, team_stat
     # EXP-20261224-47 新底（試上線）：兩隊名單球員嘅賽前 102 欄；出錯只會令新底退舊底，唔准中斷提取
     from nba_engine import new_base
     if new_base.enabled():
-        try:
-            import nba_new_base_features
-            package["new_base"] = nba_new_base_features.game_context(
-                target_season, history_date_to(game_info.get('date')), history_cutoff_day(game_info.get('date')),
-                game_info, package["players"])
-        except Exception as exc:
-            package["new_base"] = {"status": "error", "error": f"{type(exc).__name__}: {exc}"}
+        _set_new_base(package, game_info, defer=defer_new_base)
     package["meta"]["stat_source"] = stat_source(package)
     return apply_availability(package, availability_maps)
 
@@ -741,7 +736,36 @@ def extract_single_game(game_info, adv_stats, defender_data, team_dvp, team_stat
 # ==========================================
 # 主程式
 # ==========================================
-def _write_verified_package(path, package):
+def _set_new_base(package, game, *, defer=False):
+    try:
+        import nba_new_base_features
+        # Unsupported types can record their reason immediately without historical I/O.
+        if defer and int((game.get("season") or {}).get("type") or 0) in nba_new_base_features.PLAYABLE:
+            return
+        package["new_base"] = nba_new_base_features.game_context(
+            package["meta"]["roster_season"], history_date_to(game["date"]),
+            history_cutoff_day(game["date"]), game, package["players"])
+    except Exception as exc:
+        package["new_base"] = {"status": "error", "error": f"{type(exc).__name__}: {exc}"}
+
+
+def _refresh_new_base(path, game):
+    from datetime import timezone
+    raw = Path(path).read_bytes()
+    package = json.loads(raw)
+    meta = package["meta"]
+    tip = aware_time(meta.get("date"))
+    if (not game or not game.get("game_id") or str(meta.get("game_id")) != str(game["game_id"])
+            or tip is None or tip != aware_time(game["date"]) or tip <= datetime.now(timezone.utc)
+            or meta.get("roster_season") != nba_season_for_date(game["date"])
+            or meta.get("history_date_to") != history_date_to(game["date"])
+            or any(meta[side]["abbr"] != game[side]["abbreviation"] for side in ("home", "away"))):
+        raise ValueError("cached game does not match pre-tip ESPN game")
+    _set_new_base(package, game)
+    _write_verified_package(path, package, expected=raw)
+
+
+def _write_verified_package(path, package, *, expected=None):
     from datetime import timezone
     now = datetime.now(timezone.utc)
     tip = aware_time(package.get("meta", {}).get("date"))
@@ -749,14 +773,14 @@ def _write_verified_package(path, package):
         raise AvailabilityUnavailable("game already started; cached pregame data is protected")
     if not availability_current(package, now=now):
         package = refresh_availability(package, fetch=fetch_team_injuries, now=now)
-    temporary = path + ".availability.tmp"
-    try:
-        with open(temporary, "w", encoding="utf-8") as target:
-            json.dump(package, target, ensure_ascii=False, indent=2, allow_nan=False)
-        os.replace(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+    path = Path(path)
+    text = json.dumps(package, ensure_ascii=False, indent=2, allow_nan=False)
+    with locked(path):
+        if expected is not None and path.read_bytes() != expected:
+            raise ValueError("cached package changed during refresh")
+        if tip is not None and tip <= datetime.now(timezone.utc):
+            raise AvailabilityUnavailable("game started during extraction")
+        atomic_write_text(path, text)
 
 
 def main():
@@ -765,6 +789,8 @@ def main():
     parser.add_argument("--game", type=str, help="Game tag e.g. PHX_CHA", default=None)
     parser.add_argument("--output", type=str, help="Output path (default nba_game_data_<TAG>.json)", default=None)
     parser.add_argument("--refresh-availability", help="Refresh only verified injuries/roster in a cached game JSON")
+    parser.add_argument("--defer-new-base", action="store_true", help="Write mandatory inputs before bounded feature collection")
+    parser.add_argument("--refresh-new-base", help="Rebuild only the optional features for a cached game")
     args = parser.parse_args()
     if not args.refresh_availability and not args.game:
         parser.error("--game is required (one game per run, as the orchestrator calls it)")
@@ -772,17 +798,16 @@ def main():
     if args.refresh_availability:
         path = args.refresh_availability
         try:
-            with open(path, encoding="utf-8") as source:
-                package = json.load(source)
-            package = refresh_availability(package, fetch=fetch_team_injuries)
+            raw = Path(path).read_bytes()
+            package = refresh_availability(json.loads(raw), fetch=fetch_team_injuries)
             package.pop("official_injuries", None)   # retired (EXP-20261101-60)
+            _write_verified_package(path, package, expected=raw)
         except RosterChanged as exc:
             print(f"⏳ {exc}")
             raise SystemExit(2)
         except (OSError, ValueError, AvailabilityUnavailable) as exc:
             print(f"⛔ availability_unavailable: {exc}")
             raise SystemExit(75)
-        _write_verified_package(path, package)
         return
 
     target_date = args.date or datetime.now().strftime("%Y%m%d")
@@ -826,10 +851,15 @@ def main():
     print()
 
     # ── Step 2: 全聯盟預載 (ESPN — 只計一次) ──
-    analysis_game = next(
-        (game for game in games if args.game and canonical_game_tag(game['tag']) == canonical_game_tag(args.game)),
-        min(games, key=lambda game: game['date']) if games else None,
-    )
+    analysis_game = next((game for game in games if canonical_game_tag(game["tag"]) == canonical_game_tag(args.game)), None)
+    if args.refresh_new_base:
+        if analysis_game is None:
+            raise ValueError(f"official_game_not_found: {args.game}")
+        _refresh_new_base(args.refresh_new_base, analysis_game)
+        return
+    # The standalone extractor also supports a partial team-name filter.
+    if analysis_game is None and games:
+        analysis_game = min(games, key=lambda game: game['date'])
     stats_date = analysis_game['date'] if analysis_game else formatted_date
     statistics_season = statistics_season_for_game(stats_date, analysis_game)
     print(f"📚 歷史數據球季: {statistics_season} | 截止: {history_date_to(stats_date)}")
@@ -908,7 +938,7 @@ def main():
 
     package = extract_single_game(target_game, adv_stats, defender_data, team_dvp, team_stats,
                                   data_sources=data_sources, opportunity_sources=opportunity_sources,
-                                  team_context=team_context)
+                                  team_context=team_context, defer_new_base=args.defer_new_base)
 
     # 驗證數據品質 — 冇真實 gamelog 則 fail
     has_real_data = False
