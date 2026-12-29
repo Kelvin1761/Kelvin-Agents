@@ -1010,7 +1010,9 @@ def _filter_hkjc_horses_archive(src: Path, dest: Path, holdout_start: str) -> di
                 else:
                     runs_dropped += 1
             if kept_runs:
-                fout.write(json.dumps({**rec, "runs": kept_runs}, ensure_ascii=False) + "\n")
+                # snapshot 係抓頁嗰日嘅現況（評分、獎金、位置），遲過 holdout_start，引擎亦唔用：唔准入包。
+                kept = {k: v for k, v in rec.items() if k != "snapshot"}
+                fout.write(json.dumps({**kept, "runs": kept_runs}, ensure_ascii=False) + "\n")
                 horses_kept += 1
     return {"horses_kept": horses_kept, "runs_kept": runs_kept, "runs_dropped": runs_dropped}
 

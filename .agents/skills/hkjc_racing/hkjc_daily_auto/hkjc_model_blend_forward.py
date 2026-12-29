@@ -155,7 +155,12 @@ def collect(root, since=SINCE, today='9999-12-31'):
                     raise ValueError('ambiguous or invalid latest snapshot')
                 logic = json.loads(latest[2])
                 # 重評失敗還原 = 冇呢欄 = 用咗現有模型
-                applied = (logic.get('python_auto_model_blend') or {'applied': False})['applied']
+                blend = logic.get('python_auto_model_blend') or {'applied': False}
+                if blend.get('feature_version') or blend.get('context_sha256'):
+                    # The registered EXP-20261222-38 cohort uses the original frozen context.
+                    flags.append(None)
+                    continue
+                applied = blend['applied']
                 if type(applied) is not bool:
                     raise ValueError('missing applied flag')
                 flags.append(applied)

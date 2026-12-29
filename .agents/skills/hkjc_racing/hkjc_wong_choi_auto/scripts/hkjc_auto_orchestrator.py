@@ -14,6 +14,7 @@ import re
 import tempfile
 from collections import Counter
 from copy import deepcopy
+from functools import lru_cache
 from datetime import date, datetime
 from pathlib import Path
 
@@ -66,6 +67,12 @@ from hkjc_formline_dedupe import before_cutoff, dedupe_opponents, strength_ratin
 # Optional: horse-profile scraper for multi-season (近三季) readout enrichment.
 # Profile history supplies both runner descriptions and scoring inputs.
 _PROFILE_SCRAPER = None
+
+
+@lru_cache(maxsize=1)
+def _scoring_engine_id():
+    from engine_fingerprint import local
+    return local()
 
 
 def _get_profile_scraper():
@@ -1654,6 +1661,13 @@ class HKJCAutoOrchestrator:
                 print(f"   - {error}")
             return None
 
+        logic_data.pop('clean_tabicl_source', None)
+        market = market_history._TABLE
+        if market and market.get('version') == 2:
+            logic_data['clean_tabicl_source'] = {'engine': _scoring_engine_id(), 'market_version': 2,
+                                                 'recovered_days': market.get('recovered_days', []),
+                                                 'style_recovered_days': (draw_style._TABLE or {}).get('recovered_days', []),
+                                                 'market_through': market.get('last_date')}
         return logic_data
 
     def _emit_event(self, event_type, **payload):

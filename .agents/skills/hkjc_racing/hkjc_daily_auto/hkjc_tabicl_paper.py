@@ -22,12 +22,12 @@ sys.path.insert(0, str(SKILLS))
 sys.path.insert(0, str(SKILLS / 'hkjc_racing/hkjc_wong_choi_auto/scripts'))
 from shared_wong_choi.learning_racing_time import parse_hkjc_card
 from hkjc_racing_engine.tags import load_profiles, _entry_date
-from hkjc_tabicl_features import feature_values, lbw, num, surface
-from hkjc_auto_orchestrator import _parse_racecard_meta, _is_withdrawn_runner
+from hkjc_tabicl_features import CLEAN_VERSION, LEGACY_DELTAS, is_valid_start, card_current, feature_values, lbw, engine_values, num, surface
+from hkjc_auto_orchestrator import _parse_racecard_meta, _is_withdrawn_runner, _profile_entry_date
 
 FROZEN = HERE / 'resources/hkjc_tabicl_frozen.json'
 # 新模型訓練之後先加入引擎嘅後置加減分：送入新模型之前一律扣返。新增後置組件要加落呢度。
-UNTRAINED_DELTAS = ('model_blend_delta', 'draw_style_delta', 'trial_score_delta')
+UNTRAINED_DELTAS = LEGACY_DELTAS
 RESULT_NAMES = {'pos', 'position', 'placing', 'place', 'finish', 'result', 'results', 'win_odds', 'odds', '賽果', '名次', '獨贏賠率'}
 
 
@@ -48,7 +48,22 @@ def no_duplicates(pairs):
     return d
 
 
-def card_data(path, meeting, race):
+def card_class(text):
+    cm = re.search(r'第([一二三四五1-5])班|([一二三])級賽', text)
+    # 訓練檔班次 = 馬會往績代碼嘅數字（G1→1、3→3、新馬賽→空白）；級際賽同其他照同一口徑
+    key = (cm[1] or cm[2]) if cm else ''
+    return {'一': 1, '二': 2, '三': 3, '四': 4, '五': 5}.get(key, int(key) if key.isdigit() else float('nan'))
+
+
+def card_conditions(info):
+    sm = surface(info['場地'])
+    dm = re.fullmatch(r'(\d+)\s*(?:米|m)', info['路程'], re.I)
+    if not sm or not dm:
+        raise ValueError('unknown surface or distance')
+    return sm, float(dm[1])
+
+
+def card_data(path, meeting, race, *, clean=False):
     raw = path.read_bytes()
     start = parse_hkjc_card(raw, meeting.name, race)
     text = raw.decode('utf-8')
@@ -72,16 +87,10 @@ def card_data(path, meeting, race):
                 raise ValueError(f'duplicate card field: {key}')
             target[key] = value
     for k in ('日期', '地點', '場地', '路程', '班次'):
-        if not info.get(k):
+        if not info.get(k) and not (clean and k == '班次' and k in info):
             raise ValueError(f'missing race field: {k}')
-    sm = surface(info['場地'])
-    dm = re.fullmatch(r'(\d+)\s*(?:米|m)', info['路程'], re.I)
-    cm = re.search(r'第([一二三四五1-5])班|([一二三])級賽', info['班次'])
-    if not sm or not dm:
-        raise ValueError('unknown surface, distance or class')
-    # 訓練檔班次 = 馬會往績代碼嘅數字（G1→1、3→3、新馬賽→空白）；級際賽同其他照同一口徑
-    key = (cm[1] or cm[2]) if cm else ''
-    cls = {'一': 1, '二': 2, '三': 3, '四': 4, '五': 5}.get(key, int(key) if key.isdigit() else float('nan'))
+    sm, distance = card_conditions(info)
+    cls = card_class(info['班次'])
     horses = {n: h for n, h in horses.items()
               if not _is_withdrawn_runner({'horse_name': h.get('馬名')})}
     for n, h in horses.items():
@@ -90,7 +99,7 @@ def card_data(path, meeting, race):
                 raise ValueError(f'missing card field R{race} #{n}: {k}')
     if not horses or len({h['HKJC馬匹ID'] for h in horses.values()}) != len(horses):
         raise ValueError('empty card or duplicate horse IDs')
-    return info, horses, start.isoformat(), sm, float(dm[1]), cls
+    return info, horses, start.isoformat(), sm, distance, cls
 
 
 def positive(value):
@@ -98,27 +107,51 @@ def positive(value):
     return v if v > 0 else float('nan')
 
 
-def profile_runs(profile):
+def profile_runs(profile, *, clean=False):
     out = []
     for r in profile.get('entries') or []:
-        d = _entry_date(r)
-        try:
-            dt.date.fromisoformat(d)
-        except ValueError:
-            continue
-        pos = num(''.join(c for c in str(r.get('placing_raw') or '') if c.isdigit()))
-        out.append(dict(d=d, s=surface(r.get('venue_track')), dist=num(r.get('distance')),
+        if clean:
+            dates = [_profile_entry_date(r[k]) for k in ('date', 'race_date_full') if r.get(k)]
+            if not dates:
+                continue
+            if None in dates or len(set(dates)) > 1:
+                raise ValueError('invalid or conflicting profile date')
+            d = dates[0].isoformat()
+        else:
+            d = _entry_date(r)
+            try:
+                dt.date.fromisoformat(d)
+            except ValueError:
+                continue
+        status = r.get('placing_raw') or r.get('placing')
+        label = status if clean else r.get('placing_raw')
+        pos = num(''.join(c for c in str(label or '') if c.isdigit()))
+        out.append(dict(d=d, status=status, local=str(r.get('venue_track') or '').startswith(('沙田', '跑馬地')),
+                        s=surface(r.get('venue_track')), dist=num(r.get('distance')),
                         pos=pos, lbw=lbw(r.get('margin_raw'), pos), odds=num(r.get('_win_odds')),
                         rating=positive(r.get('rating')), wt=positive(r.get('weight_carried')),
                         draw=positive(r.get('barrier')), cls=positive(''.join(c for c in str(r.get('class_grade') or '') if c.isdigit()))))
     return sorted(out, key=lambda x: x['d'])
 
 
-def prepare(meeting, out, *, allow_paper_root=False):
+def prepare(meeting, out, *, allow_paper_root=False, clean=None):
     meeting, out = meeting.resolve(), out.resolve()
     if out == meeting or meeting in out.parents or (not allow_paper_root and (Path.home() / 'WongChoiData').resolve() in out.parents):
         raise ValueError('output must be outside the meeting and production data root')
     frozen = json.loads(FROZEN.read_text())
+    selected = frozen.get('feature_version')
+    if selected not in (None, CLEAN_VERSION):
+        raise ValueError('unknown frozen F2 feature version')
+    if clean is None:
+        clean = selected == CLEAN_VERSION
+    elif selected and not clean:
+        raise ValueError('feature version disagrees with frozen context')
+    if clean:
+        from engine_fingerprint import local
+        from hkjc_history_replay_pit import GAP_DAYS
+        engine = local()
+        if selected and frozen.get('engine') != engine:
+            raise ValueError('frozen context engine differs from prerace engine')
     columns = frozen['input_columns']
     if len(columns) != len(set(columns)) or set(columns) & RESULT_NAMES:
         raise ValueError('invalid frozen columns or result column')
@@ -152,9 +185,16 @@ def prepare(meeting, out, *, allow_paper_root=False):
     if not profiles: raise ValueError('empty or invalid profile cache')
     rows, races = [], {}
     for race in sorted(cards):
-        info, card, start, surf, distance, cls = card_data(cards[race], meeting, race)
+        info, card, start, surf, distance, cls = card_data(cards[race], meeting, race, clean=clean)
         _, card_meta = _parse_racecard_meta(cards[race].read_text(encoding='utf-8'))
         logic = json.loads(logic_paths[race].read_text(encoding='utf-8'), object_pairs_hook=no_duplicates)
+        if clean:
+            proof = logic.get('clean_tabicl_source') or {}
+            if (proof.get('engine') != engine or proof.get('market_version') != 2
+                    or set(proof.get('recovered_days', ())) != GAP_DAYS
+                    or set(proof.get('style_recovered_days', ())) != GAP_DAYS):
+                raise ValueError('clean F2 needs matching scoring engine and v2 market history')
+            market_through = dt.date.fromisoformat(proof.get('market_through') or '').isoformat()
         hs = logic.get('horses')
         if not isinstance(hs, dict) or set(hs) != {str(n) for n in card}:
             raise ValueError(f'R{race}: card/logic horses mismatch')
@@ -165,26 +205,20 @@ def prepare(meeting, out, *, allow_paper_root=False):
             entry = hs[str(n)]
             if entry.get('hkjc_horse_id') != ident: raise ValueError(f'R{race} #{n}: horse ID mismatch')
             a = entry.get('python_auto') or {}
-            if not all(k in a for k in ('ability_score_raw', 'matrix_scores', 'feature_scores', 'derived_feature_scores', 'reason_codes')):
-                raise ValueError(f'R{race} #{n}: incomplete engine fields')
-            raw = num(a['ability_score_raw'])
-            # 訓練時引擎分冇呢啲項；唔扣走混合就會自己餵自己（EXP-20261222-38）。
-            raw = round(raw - sum(float(a.get(k) or 0.0) for k in UNTRAINED_DELTAS), 4)
-            if not math.isfinite(raw): raise ValueError('invalid engine raw')
-            matrix = a['matrix_scores']
-            if not isinstance(matrix, dict) or not isinstance(a['feature_scores'], dict) or not isinstance(a['derived_feature_scores'], dict):
-                raise ValueError('invalid engine features')
-            mkeys = {c[2:] for c in columns if c.startswith('m_')}
-            if not mkeys <= matrix.keys(): raise ValueError(f'R{race} #{n}: missing matrix fields')
-            horse = {'raw': raw, 'debut': any('debut' in str(c).lower() for c in a['reason_codes']),
-                     'm': {k: num(matrix[k]) for k in mkeys},
-                     'f': {**a['feature_scores'], **a['derived_feature_scores']}}
+            horse = engine_values(a, columns, clean=clean)
+            raw = horse['raw']
             actual = num(entry.get('weight'))
             parsed = num(card_meta.get(str(n), {}).get('weight'))
             if not math.isfinite(actual) or actual != parsed:
                 raise ValueError(f'R{race} #{n}: actual weight mismatch')
             current = {'rating': num(h['評分']), 'wt': actual, 'draw': num(h['檔位']), 'cls': cls}
-            vals = feature_values(horse, current, profile_runs(profiles[ident]), info['日期'], surf, distance, info['地點'], len(card))
+            if clean:
+                current = card_current(card_meta[str(n)], cls)
+            runs = profile_runs(profiles[ident], clean=clean)
+            if clean and any(r['local'] and market_through < r['d'] < info['日期']
+                             and is_valid_start(r['status']) for r in runs):
+                raise ValueError(f'R{race} #{n}: market history predates a confirmed local start')
+            vals = feature_values(horse, current, runs, info['日期'], surf, distance, info['地點'], len(card), clean=clean)
             row = {'date': info['日期'], 'n': n, 'race': race, **vals}
             # Individual leaf scores can be absent in the historical schema; emit empty cells.
             for key in columns:
@@ -208,6 +242,9 @@ def prepare(meeting, out, *, allow_paper_root=False):
     sources = [profile_path, FROZEN, entries_path, *cards.values(), *logic_paths.values()]
     data = {'date': rows[0]['date'], 'meeting': str(meeting), 'races': races, 'prerace_sha256': digest(csvpath),
             'source_sha256': {str(p): digest(p) for p in sources}}
+    if clean:
+        data.update(feature_version=CLEAN_VERSION, engine=engine,
+                    context_sha256=training_context(frozen) if selected else None)
     with manifest.open('x', encoding='utf-8') as f:
         json.dump(data, f, ensure_ascii=False, indent=2, allow_nan=False)
         f.write('\n')
@@ -296,16 +333,31 @@ def copy_verified(source, dest, sha):
         temp.unlink(missing_ok=True)
 
 
+def training_context(frozen):
+    context = json.dumps(frozen['training_sha256'], sort_keys=True, separators=(',', ':')).encode()
+    return hashlib.sha256(context).hexdigest()
+
+
+def paper_root(root, frozen):
+    root = Path(root).resolve()
+    version = frozen.get('feature_version')
+    if version is None:
+        return root
+    if version != CLEAN_VERSION:
+        raise ValueError('unknown frozen F2 feature version')
+    return root / 'versions' / version / training_context(frozen)
+
+
 def submit(meeting, root, train_dir=DEFAULT_TRAIN, queue=None, clock=now_utc, upload_dir=None, timeout=1800):
     import colab_queue
-    root = Path(root).resolve()
+    frozen = json.loads(FROZEN.read_text())
+    root = paper_root(root, frozen)
     train_dir = Path(train_dir)
     upload_dir = Path(upload_dir) if upload_dir is not None else train_dir / 'uploads'
     archive_volume = Path('/Volumes/Kelvin Hardisk 1')
     if (archive_volume in upload_dir.parents and not os.path.ismount(archive_volume)) or not train_dir.is_dir() or not upload_dir.parent.is_dir():
         raise FileNotFoundError(f'upload archive offline or unavailable: {upload_dir}')
     paths = [train_dir / f'features_{i}.csv' for i in range(3)]
-    frozen = json.loads(FROZEN.read_text())
     for path in paths:
         if not path.is_file():
             raise FileNotFoundError(f'frozen training file unavailable (archive offline?): {path}')
@@ -330,6 +382,9 @@ def submit(meeting, root, train_dir=DEFAULT_TRAIN, queue=None, clock=now_utc, up
                         if job.get('args', {}).get('input_sha256') == key:
                             record_path = root / 'submissions' / (job['id'] + '.json')
                             if not record_path.is_file():
+                                other = job['args'].get('manifest_sha256')
+                                if isinstance(other, str) and re.fullmatch('[a-f0-9]{64}', other) and other != manifest_key:
+                                    continue
                                 raise ValueError('identical job already exists in another paper root')
                             record = json.loads(record_path.read_text())
                             if record.get('manifest_sha256') == manifest_key and state != 'failed':
@@ -400,7 +455,7 @@ def collect_lock(root):
 
 def collect(root, queue=None, clock=now_utc):
     import colab_queue
-    root = Path(root).resolve()
+    root = paper_root(root, json.loads(FROZEN.read_text()))
     q = queue or colab_queue.Queue()
     results = []
     with collect_lock(root):
@@ -481,6 +536,8 @@ def collect(root, queue=None, clock=now_utc):
                            'input_sha256': record['input_sha256'], 'manifest_sha256': record['manifest_sha256'],
                            'prediction_sha256': meta['output_sha256'], 'model_sha256': model_hash,
                            'horses': {n: {'engine': e, 'blend': m, 'tabicl_p': preds[race][n]} for n, e, m in zip(numbers, engine, blend)}}
+                    if manifest.get('feature_version'):
+                        doc.update(feature_version=manifest['feature_version'], context_sha256=manifest['context_sha256'])
                     def check_start():
                         if clock() >= start_time(data['start_utc']):
                             raise ValueError('race already started')
@@ -500,7 +557,7 @@ def collect(root, queue=None, clock=now_utc):
 
 def status(root, queue_root=None):
     import codex_delegate
-    root = Path(root)
+    root = paper_root(root, json.loads(FROZEN.read_text()))
     queue_root = Path(queue_root) if queue_root else codex_delegate.control_root() / 'colab_queue'
     result = {name: [str(p.relative_to(root)) for p in sorted((root / name).rglob('*.json'))]
               for name in ('submissions', 'seals', 'failures')}
@@ -520,6 +577,7 @@ def main():
     p = sub.add_parser('prepare')
     p.add_argument('--meeting', type=Path, required=True)
     p.add_argument('--out', type=Path, required=True)
+    p.add_argument('--clean', action='store_true', default=None, help='研究版輸入，獨立於正式 forward')
     for name in ('submit', 'collect', 'status'):
         p = sub.add_parser(name)
         p.add_argument('--root', type=Path, default=codex_delegate.control_root() / 'hkjc_tabicl_paper')
@@ -529,7 +587,7 @@ def main():
             p.add_argument('--upload-dir', type=Path)
     a = parser.parse_args()
     if a.command == 'prepare':
-        result = prepare(a.meeting, a.out)
+        result = prepare(a.meeting, a.out, clean=a.clean)
     elif a.command == 'submit':
         result = submit(a.meeting, a.root, a.train_dir, upload_dir=a.upload_dir)
     elif a.command == 'collect':

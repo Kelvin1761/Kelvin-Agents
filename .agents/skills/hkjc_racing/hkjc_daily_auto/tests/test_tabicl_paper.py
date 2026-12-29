@@ -285,6 +285,16 @@ def test_same_csv_changed_source_creates_new_submission(tmp_path, monkeypatch):
     root = tmp_path / 'WongChoiData/WongChoiControl/hkjc_model_blend'   # 正式路徑形狀（12-22 晚就係喺呢度撞上傳閘）
     clock = lambda: dt.datetime(2026, 12, 23, 8, tzinfo=dt.timezone.utc)
     first = paper.submit(meeting, root, train, q, clock)
+    # Same numeric CSV in another paper version is common on an unaffected card.
+    # A different sealed manifest must not block this root's own receipt.
+    original_job = q.jobs[first]
+    other_args = dict(original_job['args'], manifest_sha256='a' * 64)
+    q.jobs = {'other': {'id': 'other', 'args': other_args}, first: original_job}
+    assert paper.submit(meeting, root, train, q, clock) == first
+    other_args['manifest_sha256'] = original_job['args']['manifest_sha256']
+    with pytest.raises(ValueError, match='another paper root'):
+        paper.submit(meeting, root, train, q, clock)
+    del q.jobs['other']
     first_path = Path(q.jobs[first]['args']['prepare_manifest'])
     first_bytes = first_path.read_bytes()
     snapshot = tmp_path / 'HKJC_Entries/2026-12-23_snapshot.json'
@@ -361,3 +371,64 @@ def test_prepare_ignores_explicit_withdrawal(tmp_path):
         f.write('\n馬號: 3\n馬名: 退出馬 (退出)\n')
     assert set(paper.card_data(card, meeting, 1)[1]) == {1}
     assert paper.prepare(meeting, tmp_path / 'out')['races']['1']['engine_raw'] == {'1': 60.0}
+
+
+def test_clean_prepare_requires_matching_engine_and_preserves_v1(tmp_path):
+    from engine_fingerprint import local
+    from hkjc_history_replay_pit import GAP_DAYS
+    meeting, card, cache = meeting_fixture(tmp_path)
+    logic_path = meeting / 'Race_1_Logic.json'
+    logic = json.loads(logic_path.read_text())
+    auto = logic['horses']['1']['python_auto']
+    auto.update(ability_score_raw=63.5, surface_move_delta=3.5)
+    logic_path.write_text(json.dumps(logic))
+    with pytest.raises(ValueError, match='matching scoring engine'):
+        paper.prepare(meeting, tmp_path / 'missing-proof', clean=True)
+    logic['clean_tabicl_source'] = dict(engine=local(), market_version=2, market_through='2026-12-22', recovered_days=sorted(GAP_DAYS))
+    logic_path.write_text(json.dumps(logic))
+    with pytest.raises(ValueError, match='matching scoring engine'):
+        paper.prepare(meeting, tmp_path / 'old-style', clean=True)
+    logic['clean_tabicl_source']['style_recovered_days'] = sorted(GAP_DAYS)
+    logic_path.write_text(json.dumps(logic))
+    data = json.loads(cache.read_text())
+    entries = data['HK_1']['data']['entries']
+    entries.extend([{**entries[-1], 'race_date_full': '2026/12/01', 'placing_raw': 'WV'},
+                    {**entries[-1], 'race_date_full': '2026/11/12', 'placing_raw': 'UR', '_win_odds': 9}])
+    cache.write_text(json.dumps(data))
+    legacy = read_csv_after_prepare(meeting, tmp_path / 'legacy', False)
+    assert (legacy['x_n_past'], legacy['raw']) == ('3', '63.5')
+    clean = read_csv_after_prepare(meeting, tmp_path / 'clean1', True)
+    assert (clean['x_n_past'], clean['raw'], clean['x_l1_odds']) == ('2', '60.0', '9.0')
+    assert read_csv_after_prepare(meeting, tmp_path / 'clean2', True) == clean
+    logic['clean_tabicl_source']['market_through'] = '2024-07-31'
+    logic_path.write_text(json.dumps(logic))
+    with pytest.raises(ValueError, match='market history predates'):
+        paper.prepare(meeting, tmp_path / 'stale-market', clean=True)
+    logic['clean_tabicl_source']['engine'] = 'obsolete'
+    logic_path.write_text(json.dumps(logic))
+    with pytest.raises(ValueError, match='matching scoring engine'):
+        paper.prepare(meeting, tmp_path / 'stale', clean=True)
+
+
+def read_csv_after_prepare(meeting, out, clean):
+    paper.prepare(meeting, out, clean=clean)
+    return read_csv(out / 'prerace.csv')[1][0]
+
+
+def test_clean_profile_uses_matching_official_dates_including_two_digit_year():
+    valid = {'date': '21/12/23', 'placing': 2, 'distance': 1200}
+    runs = paper.profile_runs({'entries': [valid, {'date': '', 'placing': 2}]}, clean=True)
+    assert [(r['d'], r['pos']) for r in runs] == [('2023-12-21', 2.)]
+    with pytest.raises(ValueError, match='conflicting profile date'):
+        paper.profile_runs({'entries': [dict(valid, race_date_full='2023/12/20')]}, clean=True)
+
+
+def test_paper_receipts_separate_frozen_contexts_and_legacy(tmp_path):
+    legacy = {'training_sha256': {'features_0.csv':'a'}}
+    candidate = dict(legacy, feature_version=paper.CLEAN_VERSION)
+    assert paper.paper_root(tmp_path, legacy) == tmp_path
+    first = paper.paper_root(tmp_path, candidate)
+    second = paper.paper_root(tmp_path, dict(candidate, training_sha256={'features_0.csv':'b'}))
+    assert first != second and first.parent == second.parent == tmp_path/'versions'/paper.CLEAN_VERSION
+    with pytest.raises(ValueError, match='unknown frozen'):
+        paper.paper_root(tmp_path, dict(candidate, feature_version='wrong'))

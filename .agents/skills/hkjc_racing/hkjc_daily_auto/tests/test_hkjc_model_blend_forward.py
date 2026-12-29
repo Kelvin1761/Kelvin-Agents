@@ -9,12 +9,14 @@ import hkjc_model_blend_forward as model
 import hkjc_forward_tracker as tracker
 
 
-def _snapshot(meeting, applied=True, scores=None, created='2026-12-23T10:00:00+08:00'):
+def _snapshot(meeting, applied=True, scores=None, created='2026-12-23T10:00:00+08:00', version=None):
     snap = meeting / 'Prediction_Snapshots' / created.replace(':', '')
     snap.mkdir(parents=True)
     scores = scores or {'1': (11, 1), '2': (10, 0), '3': (9, 0), '4': (100, 0)}
     docs = {'Race_Start_Times.sealed.json': {'decision_at': created, 'missing': [], 'races': {'1': '2026-12-23T11:00:00+08:00'}},
             'Race_1_Logic.json': {'python_auto_model_blend': {'applied': applied, 'reason': 'test'}, 'horses': {n: {'horse_name': f'Horse{n}', 'python_auto': {'ability_score_raw': raw, 'model_blend_delta': delta}} for n, (raw, delta) in scores.items()}}}
+    if version:
+        docs['Race_1_Logic.json']['python_auto_model_blend'].update(version)
     (meeting / '12-23 Race 1 排位表.md').write_text('時間: 11:00\n')
     (snap / 'Race_1_Auto_Scoring.csv').write_text('x')
     entries = [{'name': 'Race_1_Auto_Scoring.csv', 'sha256': hashlib.sha256(b'x').hexdigest()}]
@@ -184,3 +186,12 @@ def test_safety_alarm_retries_frozen_text_and_final_can_confirm(monkeypatch, tmp
     data.clear()
     tracker._judge_model_blend(t, state, tmp_path, lambda: 'later', lambda msg: messages.append(msg), None)
     assert len(messages) == 2 and '未有歷史重跑' in state["model_blend_judgments"]["300"]["line"]
+
+
+def test_new_context_does_not_enter_original_forward(tmp_path):
+    meeting = tmp_path / '2026-12-23_HappyValley'
+    _snapshot(meeting, version={'feature_version': 'EXP-20261229-08', 'context_sha256': 'new'})
+    _result(meeting)
+    days, usage, errors = model.collect(tmp_path)
+    assert not days and not errors
+    assert usage == {'2026-12-23': [None]}
