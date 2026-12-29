@@ -109,7 +109,7 @@ def job(out, final, manifest, paths, hashes, name, kind, folds, *, schema='', se
         deps += ['lightgbm==4.6.0']
     elif kind == 'ref':
         config['trainer'] = trainer()
-        deps = ['xgboost==3.5.0']
+        deps = ['xgboost']  # 用返 EXP-47 嘅 Colab 預裝版；釘 3.5.0 會重現唔到舊線（I512）
     path = out / (name + '.py')
     raw = '\n' + (HERE/'remote.py').read_text() + (('\n' + prefix) if prefix else '') + '\nJOB = ' + repr(config) + '\n'
     if prefix:
