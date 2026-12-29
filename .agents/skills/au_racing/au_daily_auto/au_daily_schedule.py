@@ -8134,6 +8134,9 @@ def run_morning(runlog: RunLog, args, today: date) -> int:
     for folder in filled:
         if not per_race.get(folder.name):
             per_race[folder.name] = race_numbers(folder)
+        elif folder.name in already_analysed and not _has_meeting_seal(folder):
+            # 通宵做完但未封過全場：補賠率重抓時逐場重評咗幾場，唔可以淨係封嗰幾場（I272）
+            per_race[folder.name] = sorted(set(per_race[folder.name]) | set(race_numbers(folder)))
     evidence_meetings = []
     for folder in updated:
         races = [int(r) for r in per_race.get(folder.name, ()) if _race_is_future(folder, int(r))]
