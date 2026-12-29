@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT / ".agents" / "skills" / "shared_racing" / "scripts"))
 sys.path.insert(0, str(ROOT / "Horse_Racing_Dashboard" / "backend"))
 
+import pytest  # noqa: E402
 import wongchoi_roi as roi  # noqa: E402
 from services.roi_board_export import export_roi_board  # noqa: E402
 
@@ -121,27 +122,14 @@ def test_other_wong_choi_unaffected_and_dashboard_matches_board(tmp_path, monkey
 
 
 def test_repo_correction_list_is_valid():
-    # Kelvin D23 批嘅 14 注：逐注鎖死，改任何一注（連對調盈虧）都要重新核實
+    # Kelvin D23 批嘅更正：逐注鎖死，改任何一注（連對調盈虧）都要重新核實。
+    # D28 換入齊全賽果並重算每日原帳之後，已計入原帳嘅 16 項拎走咗，唔准加返（會計兩次）。
     got = [(c['date'], c['venue'], c['race'], c['horse'], c['d_pnl']) for c in roi.load_corrections()]
     assert got == [
-        ('2026-10-16', 'Cranbourne', 8, 'Iced Poppy', 1.24),
-        ('2026-10-25', 'Northam', 10, 'Diamond Dancer', 1.4),
-        ('2026-10-30', 'Pakenham', 8, "Panda's Spectrum", -1),
-        ('2026-10-30', 'Pakenham', 8, 'Shidan', -1),
-        ('2026-11-13', 'Pakenham', 7, 'Some People Callme', 1.75),
-        ('2026-11-27', 'Sunshine Coast', 6, 'Russian Escape', -1),
-        ('2026-12-09', 'Launceston', 7, 'Magnaprime', -1),
-        ('2026-12-10', 'Pinjarra', 7, 'Setagaya', -1),
-        ('2026-12-11', 'Canterbury', 8, 'Celtic Sin', -1),
-        ('2026-12-12', 'Toowoomba', 6, 'Shedrivesabentley', 1.2),
-        ('2026-12-12', 'Toowoomba', 7, 'Brilliant Disguise', -1),
         ('2026-09-21', 'Narromine', 2, 'Wootton Please', -1),
         ('2026-10-17', 'Caulfield', 9, 'Half Yours', -1),
         ('2026-12-08', 'Cairns', 2, 'Vouchers', -1),
-        ('2026-11-20', 'Gold Coast', 7, 'Blazing Harry', 0.9375),
-        ('2026-11-22', 'Bunbury', 8, 'Hoya Destroyer', 0.8855),
         ('2026-10-02', 'Sunshine Coast', 8, "Don'tcha Think", 0.1733),
-        ('2026-12-17', 'Pinjarra', 7, 'Agent Remington', 0.7991),
         ('2026-10-08', 'Orange', 7, 'Rule Of Faith', 0.4684),
         ('2026-12-16', 'Port Lincoln', 5, 'Equine Headline', 0.3333),
         ('2026-08-24', 'Pakenham Synthetic', 9, 'Sunsets', 0.216),
@@ -153,9 +141,7 @@ def test_repo_correction_list_is_valid():
         ('2026-10-31', 'Dubbo', 9, 'Quasimoto', 0.0278),
         ('2026-11-05', 'Gosford', 6, 'Mission Strike', 0.3509),
         ('2026-11-05', 'Ipswich', 4, 'Steady On', 0.4381),
-        ('2026-11-25', 'Launceston', 7, 'Gee Gees Me Boy', 0.9375),
         ('2026-11-27', 'Cairns', 4, 'Diamond Lucy', 0.2431),
-        ('2026-12-04', 'Cranbourne', 6, 'La Belle Grande', 0.3107),
         ('2026-12-04', 'Mudgee', 8, 'Mega Pixel', 0.1736),
         ('2026-12-04', 'Port Lincoln', 1, 'Here She Is', 0.2595),
         ('2026-12-06', 'Rockhampton', 5, 'Gotta Hero', 0.519),
@@ -206,13 +192,17 @@ if (!pfSource('au').text.includes('已更正')) process.exit(2);
     assert '累計盈虧走勢（每日原帳，未計舊帳更正）' in template
 
 
+@pytest.fixture
+def group_a_11(monkeypatch):
+    monkeypatch.setattr(roi, "_CORRECTION_TOTALS", {"A": (11, 4, -1.41), "B": (3, 0, -3.0)})
+
+
 def _complete_items():
     return [_item(horse=f'Horse {i}', hits=int(i < 4), pnl=1.3975 if i < 4 else -1)
             for i in range(11)] + [_item(horse=f'B Horse {i}', group='B') for i in range(3)]
 
 
-def test_invalid_hit_payout_rejected(tmp_path):
-    import pytest
+def test_invalid_hit_payout_rejected(tmp_path, group_a_11):
     items = _complete_items()
     items[0]['d_pnl'] = -1
     items[1]['d_pnl'] += 2.3975
@@ -220,8 +210,7 @@ def test_invalid_hit_payout_rejected(tmp_path):
         roi.load_corrections(_corrections(tmp_path, items))
 
 
-def test_unverified_horses_rejected(tmp_path):
-    import pytest
+def test_unverified_horses_rejected(tmp_path, group_a_11):
     for horse in ('Thurmond', 'Reddivo'):
         items = _complete_items()
         items[0]['horse'] = horse
@@ -237,8 +226,7 @@ def test_incomplete_nonempty_list_shows_raw(tmp_path):
     assert result['cumulative'] == result['raw'] and result['warnings']
 
 
-def test_complete_list_and_payout_boundary(tmp_path):
-    import pytest
+def test_complete_list_and_payout_boundary(tmp_path, group_a_11):
     items = _complete_items()
     assert len(roi.load_corrections(_corrections(tmp_path, items))) == 14
     items[0]["d_pnl"] = 0.25
@@ -250,7 +238,7 @@ def test_complete_list_and_payout_boundary(tmp_path):
         roi.load_corrections(_corrections(tmp_path, items))
 
 
-def test_group_c_corrects_payout_only_and_is_applied_once(tmp_path, monkeypatch):
+def test_group_c_corrects_payout_only_and_is_applied_once(tmp_path, monkeypatch, group_a_11):
     monkeypatch.setattr(roi, "_C_CORRECTION_TOTAL", (1, 0.9375))
     items = _complete_items() + [{**_item(date='2026-11-03', horse='Blazing Harry', group='C'),
                                  'd_bets': 0, 'd_hits': 0, 'd_stake': 0, 'd_pnl': 0.9375}]
@@ -265,9 +253,8 @@ def test_group_c_corrects_payout_only_and_is_applied_once(tmp_path, monkeypatch)
     assert board.read_bytes() == before
 
 
-def test_group_c_rejects_invalid_amounts_and_respects_date_window(tmp_path, monkeypatch):
+def test_group_c_rejects_invalid_amounts_and_respects_date_window(tmp_path, monkeypatch, group_a_11):
     monkeypatch.setattr(roi, "_C_CORRECTION_TOTAL", (1, 0.9375))
-    import pytest
     base = _complete_items()
     item = {**_item(date='2026-11-03', horse='Blazing Harry', group='C'),
             'd_bets': 0, 'd_hits': 0, 'd_stake': 0, 'd_pnl': 0.9375}
@@ -317,8 +304,8 @@ def test_d23_additional_verified_corrections():
         ('2026-10-15', 'Cantankerous'): .2335, ('2026-10-15', 'Paramount War'): .0174,
         ('2026-10-16', 'Abstruse'): .3728, ('2026-10-24', 'Artful Girl'): .2576,
         ('2026-10-31', 'Quasimoto'): .0278, ('2026-11-05', 'Mission Strike'): .3509,
-        ('2026-11-05', 'Steady On'): .4381, ('2026-11-25', 'Gee Gees Me Boy'): .9375,
-        ('2026-11-27', 'Diamond Lucy'): .2431, ('2026-12-04', 'La Belle Grande'): .3107,
+        ('2026-11-05', 'Steady On'): .4381,
+        ('2026-11-27', 'Diamond Lucy'): .2431,
         ('2026-12-04', 'Mega Pixel'): .1736, ('2026-12-04', 'Here She Is'): .2595,
         ('2026-12-06', 'Gotta Hero'): .5190, ('2026-12-07', 'Fratianno'): .0547,
         ('2026-12-12', 'All Moonlite'): .0314, ('2026-12-26', 'Flick The Switch'): .2174,
@@ -329,7 +316,6 @@ def test_d23_additional_verified_corrections():
 
 
 def test_d23_true_withdrawal_retained():
-    import pytest
     sys.path.insert(0, str(ROOT / '.agents' / 'skills' / 'au_racing' / 'au_daily_auto'))
     from au_betting import scratch_deduction
     # Ipswich #4 ran; #7 was withdrawn. Keep #7's original deduction.

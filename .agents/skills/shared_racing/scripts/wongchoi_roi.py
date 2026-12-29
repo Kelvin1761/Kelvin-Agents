@@ -371,8 +371,8 @@ def known_days(domain: str, path: Path | None = None) -> set[str]:
 
 CORRECTIONS_PATH = HERE.parent / "resources" / "roi_corrections.json"
 CORRECTIONS_SCHEMA = "roi-corrections/v1"
-_CORRECTION_TOTALS = {"A": (11, 4, -1.41), "B": (3, 0, -3.0)}
-_C_CORRECTION_TOTAL = (25, 9.0789)
+_CORRECTION_TOTALS = {"A": (0, 0, 0.0), "B": (3, 0, -3.0)}
+_C_CORRECTION_TOTAL = (20, 5.2086)
 _CORRECTION_KEYS = ("domain", "group", "date", "venue", "race", "horse", "reason",
                     "d_bets", "d_hits", "d_stake", "d_pnl", "evidence")
 
