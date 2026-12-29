@@ -71,8 +71,8 @@ def stage_content(job, summary, here, bundle_tree):
     if not (content / "repo").exists():
         shutil.copytree(bundle_tree, content / "repo")  # worker 會喺自己份副本加凍結欄名檔
     corpus = content / "corpus"
-    if not corpus.exists():
-        corpus.symlink_to(summary["corpus"], target_is_directory=True)
+    if not corpus.exists():  # 用副本唔用連結：worker 會寫返馬匹往績檔入去
+        subprocess.run(["cp", "-cR", summary["upload_corpus"], str(corpus)], check=True)
     return content
 
 

@@ -207,3 +207,20 @@ def test_compare_allows_only_the_recorded_engine_stamps():
     assert picked == [(MEETING, 2), (MEETING, 6), (MEETING, 9)]
     with pytest.raises(ValueError):
         check_jobs.pick(keys[:2], 3)
+
+
+def test_horses_leave_the_upload_corpus_and_come_back_byte_for_byte(tmp_path):
+    corpus = tmp_path / "pack/corpus"
+    horses = corpus / "hk_dev_racing/parsed/horses.jsonl.gz"
+    horses.parent.mkdir(parents=True)
+    with gzip.open(horses, "wt", encoding="utf-8") as stream:  # 同 colab_replay 打包一樣
+        stream.writelines(json.dumps({"id": f"A{i:03d}", "名": "馬"}, ensure_ascii=False) + "\n" for i in range(300))
+    (corpus / "other.json").write_text("{}")
+    upload = mj.upload_corpus(corpus, tmp_path / "out")
+    assert [p.name for p in upload.rglob("*") if p.is_file()] == ["other.json"] and horses.is_file()
+    spec, files = mj.stage(horses, *mj.SOURCES["horses"], tmp_path / "staged", limit=2000)
+    assert len(files) > 2
+    assert worker.materialize(spec, tmp_path / "staged", tmp_path / "content").read_bytes() == horses.read_bytes()
+    (upload / "other.json").unlink()
+    with pytest.raises(mj.Refused, match="唔止"):
+        mj.upload_corpus(corpus, tmp_path / "out")

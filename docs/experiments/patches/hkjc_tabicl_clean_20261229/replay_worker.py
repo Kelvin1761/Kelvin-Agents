@@ -176,8 +176,8 @@ def main(argv=None):
         frozen.parent.mkdir(parents=True, exist_ok=True)
         frozen.write_text(json.dumps({"training_columns": config["training_columns"]}))
     work = content / "work"
-    for spec in config["files"].values():
-        materialize(spec, content, work)
+    for name, spec in config["files"].items():  # 馬匹往績入返 corpus 原位；其餘入 work
+        materialize(spec, content, content if name == "horses" else work)
     sample = None
     if a.sample_race:
         sample = (a.sample_race[0], int(a.sample_race[1]))

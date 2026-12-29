@@ -15,6 +15,7 @@ import os
 import re
 import shlex
 import shutil
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -65,6 +66,8 @@ SOURCES = {
     "pit_clean": ("pit_clean.csv.gz", "history/pit_rows_dev.csv.gz"),
     "pit_original": ("pit_original.csv.gz", "original/pit_rows_dev.csv.gz"),
     "run_style": ("run_style_complete.json", "auxiliary/run_style_complete.json"),
+    # 解壓後 26MB，超過隊列文字掃描上限：由 corpus 抽出嚟拆件，worker 放返原位（路徑由 content 計）。
+    "horses": ("horses.jsonl.gz", "corpus/hk_dev_racing/parsed/horses.jsonl.gz"),
 }
 
 
@@ -72,8 +75,9 @@ class Refused(ValueError):
     """A gate refused an input; the coordinator decides what happens next."""
 
 
-def source_paths():
+def source_paths(corpus):
     return dict(
+        horses=corpus / "hk_dev_racing/parsed/horses.jsonl.gz",
         base=r.ROOT / "results/base.jsonl",
         market=r.OUT / "history/market_complete.json",
         pit_clean=r.OUT / "history/pit_rows_dev.csv.gz",
@@ -129,10 +133,11 @@ def stage(src, name, target, dest, limit=None):
             spec["name"] = name
             shutil.copyfile(src, build / name)
         else:
-            if src.name.endswith(".csv.gz"):
+            if src.name.endswith((".csv.gz", ".jsonl.gz")):
                 header, level = gzip_level(src)
-                spec.update(repeat_header=True, gzip=dict(header=worker.b32(header), level=level))
-                opener, ext = gzip.open, ".csv"
+                csv = src.name.endswith(".csv.gz")
+                spec.update(repeat_header=csv, gzip=dict(header=worker.b32(header), level=level))
+                opener, ext = gzip.open, ".csv" if csv else ".jsonl"
             elif src.suffix == ".jsonl":
                 opener, ext = open, ".jsonl"
             else:
@@ -209,6 +214,20 @@ def pack_gate(corpus):
     if absent:
         raise Refused("HKJC 包唔齊：" + "、".join(absent))
     return manifest, checked
+
+
+def upload_corpus(corpus, out):
+    """Copy-on-write copy of the verified pack without the horses file, which goes up in scanned parts."""
+    dest = out / "upload/corpus"
+    names = lambda root: {str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()}  # noqa: E731
+    skip = "hk_dev_racing/parsed/horses.jsonl.gz"
+    if not dest.exists():
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["cp", "-cR", str(corpus), str(dest)], check=True)
+        (dest / skip).unlink()
+    if names(dest) != names(corpus) - {skip}:
+        raise Refused(f"{dest}: 同原包差嘅唔止馬匹往績檔")
+    return dest
 
 
 def _blob(data):
@@ -297,7 +316,8 @@ def make(a):
     if list(seasons) != [2020, 2021, 2022, 2023]:
         raise Refused(f"dev 季數唔係四季：{list(seasons)}")
     columns = json.loads(r.FROZEN.read_text())["training_columns"]
-    sources = source_paths()
+    sources = source_paths(corpus)
+    upload = upload_corpus(corpus, out)
     specs, files = {}, {}
     for key, src in sources.items():
         specs[key], files[key] = stage(src, *SOURCES[key], out / "inputs" / key)
@@ -318,7 +338,7 @@ def make(a):
     jobs = []
     for group, label in GROUPS.items():
         pit = "pit_clean" if group == "formal" else "pit_original"
-        keys_used = ["base", "market", pit] + (["run_style"] if group == "formal" else [])
+        keys_used = ["base", "market", "horses", pit] + (["run_style"] if group == "formal" else [])
         for year, keys in seasons.items():
             ident = f"hkclean-{group}-{year}"
             since, until = bounds(year)
@@ -342,7 +362,7 @@ def make(a):
             names = [p.name for p in inputs]
             if len(names) != len(set(names)):
                 raise Refused(f"{ident}: 上傳檔名重複")
-            args = job_args(script, inputs, corpus, a.repo_commit, [config["replay_output"], config["complete_output"]], a.timeout)
+            args = job_args(script, inputs, upload, a.repo_commit, [config["replay_output"], config["complete_output"]], a.timeout)
             title = f"EXP-20261229-08 香港乾淨回放 {label} {year}/{(year + 1) % 100:02d}"
             cwd = Path.cwd()
             try:
@@ -370,6 +390,7 @@ def make(a):
         engine=engine,
         sanitized=sanitized,
         corpus=str(corpus),
+        upload_corpus=str(upload),
         pack_files_checked=checked,
         script=dict(path=str(script), sha256=r.digest(script)),
         sources={k: dict(path=str(p), sha256=r.digest(p)) for k, p in sources.items()},
