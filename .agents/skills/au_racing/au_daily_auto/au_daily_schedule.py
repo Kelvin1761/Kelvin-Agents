@@ -3513,6 +3513,49 @@ def meeting_is_complete(have: list, scored: list, expected: int) -> bool:
     return expected > 0 and len(have) >= expected and len(scored) >= expected
 
 
+def _analysed_this_evening(folder: Path, day: str) -> bool:
+    """今晚嘅晚更（賽日前一日中午 → 賽日中午）已經完整評過分（I241）。
+
+    用嚟分辨「晚更重試」同「22:30 第一次完整重做」：19:00 預熱有 `.prewarm_only`，唔會去到呢度；
+    前一晚或者更早嘅分析唔喺窗口，照舊完整重做。"""
+    prev = date.fromisoformat(day) - timedelta(days=1)
+    since = datetime.fromisoformat(f"{prev.isoformat()}T12:00:00").timestamp()
+    until = datetime.fromisoformat(f"{day}T12:00:00").timestamp()
+    reports = list(folder.glob("Race_*_Auto_Analysis.md"))
+    return bool(reports) and all(since <= p.stat().st_mtime < until for p in reports)
+
+
+def _races_without_odds(folder: Path) -> list[int]:
+    """一張賠率快照都冇、而賽前價仲攞得到嘅場次。"""
+    stamps = _odds_stamps(folder)
+    return [race for race in race_numbers(folder)
+            if not stamps.get(str(race)) and not odds_unobtainable(folder, race)]
+
+
+def _evening_odds_retry(runlog: RunLog, folder: Path, day: str, plan: dict) -> None:
+    """晚更重試：今晚已評好嘅場次唔再成班重做，只補欠賠率嘅場次（I241）。
+
+    經 `refresh_one_meeting`：重抓頁面影價，同時照做退出馬／場地核對（賠率齊都照做，以前成班重做會捉到），
+    有變先逐場重建。"""
+    missing = _races_without_odds(folder)
+    runlog.step("evening-retry", "start", meeting=folder.name, missing_odds_races=missing)
+    api = {day: {plan["venue"]: {"going": plan.get("going") or ""}}}
+    try:
+        refresh_one_meeting(runlog, folder, api, odds_label="evening-retry")
+    except Exception as exc:  # noqa: BLE001 — 核對失敗唔可以令今晚已評好嘅分析落 pending
+        # 原有分析唔郁；記做可重試，下一次排程再補。
+        runlog.meeting(folder.name, "refresh_deferred", detail=f"{type(exc).__name__}: {exc}",
+                       missing_races=missing)
+        return
+    if not missing:
+        return
+    remaining = _races_without_odds(folder)
+    status = ("ok" if not remaining else
+              "missing" if len(remaining) >= len(race_numbers(folder)) else "partial")
+    runlog.step("odds-snapshot", status, meeting=folder.name, label="evening-retry",
+                missing_races=remaining)
+
+
 def analyse_one_meeting(runlog: RunLog, day: str, plan: dict, *, force_reanalyse: bool = False) -> tuple:
     """抽取 + 評分一個場次。**可以續**：半份抽取下一次會補齊。
 
@@ -3543,6 +3586,9 @@ def analyse_one_meeting(runlog: RunLog, day: str, plan: dict, *, force_reanalyse
 
     if complete and not force_reanalyse:
         runlog.meeting(existing.name, "skipped_already_analysed", races=len(scored))
+        return existing, True, False
+    if complete and force_reanalyse and _analysed_this_evening(existing, day):
+        _evening_odds_retry(runlog, existing, day, plan)
         return existing, True, False
 
     if (runlog.site_refusing and existing is not None and (existing / ANALYSIS_PENDING).exists()
@@ -5812,7 +5858,8 @@ def has_new_lpos_snapshot(folder: Path) -> bool:
     return bool(lpos_races_needing_rescore(folder))
 
 
-def refresh_one_meeting(runlog: RunLog, folder: Path, api: dict) -> bool:
+def refresh_one_meeting(runlog: RunLog, folder: Path, api: dict, *,
+                        odds_label: str = "morning-refresh") -> bool:
     stored = stored_race_state(folder)
     if not stored:
         runlog.meeting(folder.name, "refresh_skipped", reason="冇 Logic.json 可以比對")
@@ -5855,13 +5902,13 @@ def refresh_one_meeting(runlog: RunLog, folder: Path, api: dict) -> bool:
     market_drift(runlog, folder, _key)
     # 每次覆核都影一個賠率時間點，唔理有冇實質變動。
     stamps_before = _odds_stamps(folder)
-    odds_races = record_odds_from_cache(runlog, folder, _key, "morning-refresh")
-    record_betfair_prices(runlog, folder, "morning-refresh")
+    odds_races = record_odds_from_cache(runlog, folder, _key, odds_label)
+    record_betfair_prices(runlog, folder, odds_label)
     # 已開跑／取消嘅場次唔會再有賽前價：唔可以當未齊，否則每次都白白重做成個鐘（2026-12-23）
     unpriced = unpriced_open_races(folder, stored, stamps_before) if odds_races < len(stored) else []
     if unpriced:
         runlog.step("odds-snapshot", "missing" if odds_races == 0 else "partial",
-                    meeting=folder.name, label="morning-refresh",
+                    meeting=folder.name, label=odds_label,
                     races=odds_races, expected=odds_races + len(unpriced), missing_races=unpriced)
         runlog.warn(f"{folder.name}: 早更仲有未開跑嘅場次冇賠率 R{unpriced}")
 
@@ -8134,6 +8181,9 @@ def run_morning(runlog: RunLog, args, today: date) -> int:
     for folder in filled:
         if not per_race.get(folder.name):
             per_race[folder.name] = race_numbers(folder)
+        elif folder.name in already_analysed and not _has_meeting_seal(folder):
+            # 通宵做完但未封過全場：補賠率重抓時逐場重評咗幾場，唔可以淨係封嗰幾場（I272）
+            per_race[folder.name] = sorted(set(per_race[folder.name]) | set(race_numbers(folder)))
     evidence_meetings = []
     for folder in updated:
         races = [int(r) for r in per_race.get(folder.name, ()) if _race_is_future(folder, int(r))]
