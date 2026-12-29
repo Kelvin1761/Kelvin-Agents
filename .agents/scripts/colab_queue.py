@@ -258,6 +258,9 @@ def run_job(queue, ident, wait_seconds, sleep=time.sleep):
     while time.monotonic() < limit:            # 過咗時限就一次都唔准再開機
         rc = queue.run_once(1, only=ident, deadline=limit)
         job = next((j for _, j in queue.items('pending') if j['id'] == ident), None)
+        if job is None and not rc and any(j['id'] == ident for _, j in queue.items('running')):
+            sleep(min(1, max(0, limit - time.monotonic())))
+            continue
         if job is None or (rc and not getattr(queue, 'usage_unavailable', False)):
             return rc
         pause = min(CAPACITY_POLL, max(1, job.get('next_try_at', 0) - time.time()) if job.get('next_try_at') else CAPACITY_POLL)
@@ -379,30 +382,72 @@ def validate_domain_csv(path, domain, cutoff, blocked):
 
 
 def check_declared_outputs(script, outputs):
-    """Only reject when the complete script is one literal write; otherwise warn."""
+    """Reject extra outputs only for a script consisting entirely of literal writes."""
+    if not outputs:
+        return
+    written = set()
+    pathlib_imported = False
+    tree = None
     try:
-        tree = ast.parse(Path(script).read_text(encoding='utf-8'))
-        expr, = tree.body
-        call = expr.value
-        op = call.func.value
-        if not (isinstance(expr, ast.Expr) and isinstance(call, ast.Call)
-                and isinstance(call.func, ast.Attribute) and call.func.attr == 'write'
-                and isinstance(op, ast.Call) and isinstance(op.func, ast.Name)
-                and op.func.id == 'open' and len(op.args) == 2
-                and all(isinstance(x, ast.Constant) and isinstance(x.value, str) for x in op.args)
-                and op.args[1].value in ('w', 'wt') and not op.keywords
-                and len(call.args) == 1 and isinstance(call.args[0], ast.Constant)
-                and isinstance(call.args[0].value, str) and not call.keywords):
-            raise ValueError
-        written = op.args[0].value
-        if not written.startswith('/content/') or '..' in Path(written).parts:
+        tree = ast.parse(Path(script).expanduser().read_text(encoding='utf-8'))
+        for node in tree.body:
+            if (isinstance(node, ast.ImportFrom) and node.level == 0 and node.module == 'pathlib'
+                    and [(a.name, a.asname) for a in node.names] == [('Path', None)]):
+                pathlib_imported = True
+                continue
+            call = node.value
+            target = call.func.value
+            if not (isinstance(node, ast.Expr) and isinstance(call, ast.Call)
+                    and isinstance(call.func, ast.Attribute) and isinstance(target, ast.Call)
+                    and isinstance(target.func, ast.Name) and not target.keywords and not call.keywords
+                    and len(call.args) == 1 and isinstance(call.args[0], ast.Constant)
+                    and all(isinstance(a, ast.Constant) for a in target.args)):
+                raise ValueError
+            args = [a.value for a in target.args]
+            if target.func.id == 'open' and call.func.attr == 'write' and len(args) == 2 and args[1] in ('w', 'wt', 'wb'):
+                pass
+            elif pathlib_imported and target.func.id == 'Path' and len(args) == 1 and call.func.attr in ('write_text', 'write_bytes'):
+                pass
+            else:
+                raise ValueError
+            if not isinstance(args[0], str) or not args[0].startswith('/content/') or '..' in Path(args[0]).parts:
+                raise ValueError
+            written.add(Path(args[0]))
+        if not written:
             raise ValueError
     except (OSError, UnicodeError, SyntaxError, ValueError, AttributeError, TypeError):
-        if outputs:
-            print('提示：未能靜態核實 output，請人手核對', file=sys.stderr)
+        pending = [name for name in outputs if Path(name) not in written]
+        if pending:
+            literals = {n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)} if tree else set()
+            absent = [name for name in pending if name not in literals and Path(name).name not in literals]
+            print('提示：未能靜態核實以下 output，請核對：' + '、'.join(pending)
+                  + ('；程式冇直接列出檔名：' + '、'.join(absent) if absent else ''), file=sys.stderr)
         return
-    if any(remote != written for remote in outputs):
-        raise ValueError('output includes a file the script does not write')
+    extra = [name for name in outputs if Path(name) not in written]
+    if extra:
+        raise ValueError('output includes a file the script does not write: ' + ', '.join(extra))
+
+
+def check_admission(args, clock):
+    script = Path(args['script']).expanduser()
+    # Notebook argv, no input files or Colab client. The probe interprets only
+    # side-effect-free startup operations, never imports the submitted program.
+    with script.open('rb') as source:
+        try:
+            result = subprocess.run([sys.executable, '-I', '-S', str(Path(__file__).with_name('colab_startup.py')),
+                                     '/content/' + script.name, '-f', '/tmp/kernel.json'],
+                                    stdin=source, env={}, capture_output=True, timeout=10)
+        except subprocess.TimeoutExpired as exc:
+            raise ValueError('啟動預檢超過 10 秒（-f）') from exc
+    note = result.stderr.decode(errors='replace').strip()
+    if result.returncode:
+        raise ValueError('Colab 啟動參數 -f 預檢失敗：' + colab_job.redact(note[-500:]))
+    if note:
+        print(note, file=sys.stderr)
+    now = (clock or (lambda: datetime.now(ZoneInfo('Australia/Sydney'))))()
+    if args.get('job_category') not in PRERACE_CATEGORIES and touches_reserved(now, args['timeout']):
+        effect = 'GPU 要等空檔' if uses_gpu({'args': args}) else '研究最多用一個機位'
+        print(f"提示：而家開，時限 {args['timeout']} 秒連開收機會掂到正式評分保留時段，{effect}", file=sys.stderr)
 
 
 def validate_job(args, title, priority, est_cu, max_attempts, *, clock=None, scan_directories=True):
@@ -539,9 +584,9 @@ class Queue:
             (self.root / state).mkdir(exist_ok=True)
 
     @contextmanager
-    def lock(self):
-        with (self.root / '.lock').open('a') as f:
-            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    def lock(self, *, wait=False, name='.lock'):
+        with (self.root / name).open('a') as f:
+            fcntl.flock(f, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
             try:
                 yield
             finally:
@@ -563,6 +608,48 @@ class Queue:
                 yield
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
+
+    @contextmanager
+    def account_capacity(self):
+        """Serialize usage → claim across the account, including private scoring queues.
+        running and blocked remain authoritative. Keep only roots that still own a slot.
+        """
+        control = codex_delegate.control_root().resolve()
+        control.mkdir(parents=True, exist_ok=True)
+        registry = control / 'colab_capacity_roots.json'
+        with self.lock(wait=True, name=control / '.colab_capacity.lock'):
+            prior = json.loads(registry.read_text()) if registry.exists() else []
+            # Discover pre-upgrade claims in the standard production queue locations too.
+            roots = {self.root, control / 'colab_queue', *control.glob('*/queue'), *map(Path, prior)}
+            active, keep = {}, {str(self.root)}
+            for root in roots:
+                for path in (root / 'running').glob('*.json'):
+                    try:
+                        row = json.loads(path.read_text())
+                        if not isinstance(row.get('args'), dict) or not isinstance(row['session_name'], str):
+                            raise ValueError
+                    except FileNotFoundError:  # another queue has just verified stop and moved it
+                        continue
+                    except (ValueError, KeyError, TypeError, AttributeError):  # 讀唔到當佔住一個位，唔好拖冧其他隊列
+                        row = {'args': {'gpu': 'T4'}, 'session_name': f'unreadable:{path}'}
+                    active[row['session_name']] = row
+                    keep.add(str(root))
+                blocked = root / 'blocked.json'
+                try:
+                    incidents = json.loads(blocked.read_text())['incidents']
+                    if not all(isinstance(x, dict) and isinstance(x.get('session_name'), str) for x in incidents):
+                        raise ValueError
+                except FileNotFoundError:
+                    incidents = []
+                except (ValueError, KeyError, TypeError):
+                    incidents = [{'session_name': f'unreadable:{blocked}'}]
+                for incident in incidents:
+                    # 事故只靠雲端列表數：部機真係仲喺度，sessions() 已經數咗（run_once）
+                    active.setdefault(incident['session_name'], {'args': {'gpu': 'T4'}, **incident, 'incident': True})
+                    keep.add(str(root))
+            if sorted(keep) != prior:
+                atomic(registry, sorted(keep))
+            yield list(active.values())
 
     def items(self, state):
         result = []
@@ -646,6 +733,7 @@ class Queue:
             if expected_members is not None and [x for x in before if 'input_dir' in x] != expected_members:
                 raise ValueError('corpus changed since replay validation')
             args, est_cu = validate_job(args, title, priority, est_cu, max_attempts, clock=self.clock)
+            check_admission(args, self.clock)
             if before != hashes(args):
                 raise ValueError('input changed during validation')
             if args['repo_bundle'] and not args['repo_commit']:
@@ -806,30 +894,39 @@ class Queue:
             code, error = 1, colab_job.redact(f'{type(exc).__name__}: {exc}')
         return code, error, time.monotonic() - start, args.gpu, getattr(args, 'result_record', {})
 
-    def run_once(self, limit=2, only=None, deadline=None):
+    def run_once(self, limit=2, only=None, deadline=None, *, detached=False):
         if not 1 <= limit <= 2:
             raise ValueError('limit must be 1 or 2')
         self.usage_unavailable = False
-        with self.lock():
-            if (self.root / 'blocked.json').exists() or self.items('running'):
-                return 3
-            futures = {}
-            attempted = set()
-            waiting_gpu = set()
-            version = code_version()
-            stop_taking = min(time.monotonic() + TICK_SECONDS, deadline if deadline is not None else float('inf'))
-            result = 0
-            checked = {}
-            with ThreadPoolExecutor(max_workers=limit) as pool:
-                while True:
-                    # 跑緊期間 code 更新咗：唔好用舊規則驗新單，做完手上嘅就收手，下一轉用新版
+        self.renew = False
+        futures = {}
+        attempted = set()
+        waiting_gpu = set()
+        version = code_version()
+        if isinstance(version, int):  # 讀唔到版本：同舊版一樣今轉唔接單，唔報錯亦唔觸發換版重啟
+            print('隊列程式版本讀唔到，今轉唔接新單', flush=True)
+            return 0
+        stop_taking = min(time.monotonic() + TICK_SECONDS, deadline if deadline is not None else float('inf'))
+        result = 0
+        checked = {}
+        with ThreadPoolExecutor(max_workers=limit) as pool:
+            while True:
+                # 跑緊期間 code 更新咗：唔好用舊規則驗新單，做完手上嘅就收手，下一轉用新版
+                with self.lock(wait=True):
+                    if (self.root / 'blocked.json').exists():
+                        result = 3
                     while len(futures) < limit and not (self.root / 'blocked.json').exists() and code_version() == version and time.monotonic() < stop_taking:
+                        running = [j for _, j in self.items('running')]
+                        if any(process_start(j['pid']) != j['process_start'] for j in running):
+                            result = 3
+                            break  # recover verifies shutdown before admitting further work
                         moved = self.quarantine()
                         # 指定淨跑一張（正式單）：隔籬張單壞咗照記錄，但唔可以令呢張當失敗
                         if any(only is None or (weekly_scorecard.read(self.root / 'failed' / f'{n}.json') or {}).get('original_id') == only for n in moved):
                             result = 1
                         day = (self.clock or (lambda: datetime.now(ZoneInfo('Australia/Sydney'))))().date()
-                        pending = sorted(self.items('pending'), key=lambda x: weekly_scorecard.queue_order(x[1], day))
+                        pending = sorted(self.items('pending'), key=lambda x: (
+                            x[1]['args'].get('job_category') not in PRERACE_CATEGORIES, weekly_scorecard.queue_order(x[1], day)))
                         pending = [(p, j) for p, j in pending if j['id'] not in attempted and only in (None, j['id']) and j.get('next_try_at', 0) <= time.time()]
                         if not pending:
                             break
@@ -838,7 +935,7 @@ class Queue:
                         now = (self.clock or (lambda: datetime.now(ZoneInfo('Australia/Sydney'))))()
                         # Google 實際上只畀我哋同時開一部 T4（2026-12-24 四次拒開）：研究單唔准喺正式時段佔住，亦唔好自己撞自己
                         if uses_gpu(job) and job['args'].get('job_category') not in PRERACE_CATEGORIES and (
-                                any(uses_gpu(running) for running in futures.values()) or gpu_reserved(now, job)):
+                                any(uses_gpu(j) for j in running) or gpu_reserved(now, job)):
                             waiting_gpu.add(job['id'])
                             continue
                         if (job['args'].get('job_category') == colab_job.AU_TABICL_CATEGORY
@@ -881,168 +978,245 @@ class Queue:
                                 result = 1
                             continue
                         checked[job['id']] = (signature, before, job['args'], job['est_cu'])
-                        names = self.sessions() if futures else []
-                        if names is None:
-                            attempted.discard(job['id'])       # 有工跑緊先會問；讀唔到就等一陣再試
-                            break
-                        usage = self.usage()
-                        if usage is None and not futures:
-                            for _ in range(2):
-                                if time.monotonic() + 1 >= stop_taking:
-                                    break
-                                time.sleep(1)
-                                if time.monotonic() >= stop_taking:
-                                    break
-                                usage = self.usage()
-                                if usage is not None:
-                                    break
-                            if usage is None:
-                                self.usage_unavailable = True
-                                result = 1
-                        now = (self.clock or (lambda: datetime.now(ZoneInfo('Australia/Sydney'))))()
-                        if uses_gpu(job) and job['args'].get('job_category') not in PRERACE_CATEGORIES and gpu_reserved(now, job):
-                            waiting_gpu.add(job['id'])
-                            continue
-                        reserved_futures = sum(1 for running in futures.values() if running['session_name'] not in names)
-                        occupied = (usage['active'] if usage else 0) + reserved_futures
-                        cap = MACHINE_CAP
-                        if job['args'].get('job_category') not in PRERACE_CATEGORIES:
-                            cap -= touches_reserved(now, job['args']['timeout'])
-                        why = ('讀唔到 Colab 用量' if not usage else f"餘額 {usage['balance']:.0f} 點，少過 {MIN_BALANCE}" if usage['balance'] < MIN_BALANCE
-                               else f'冇機位（用緊 {occupied}，上限 {cap}）' if occupied >= cap else None)
-                        if why:
-                            print(f"⏳ {job['id']} 未開：{why}", flush=True)
-                            low = usage and usage['balance'] < MIN_BALANCE
-                            if futures and not low:
-                                if usage and occupied < MACHINE_CAP:       # 只係呢張掂到保留時段先得一部：後面短啲嘅單仲開得
-                                    waiting_gpu.add(job['id'])
-                                    continue
-                                attempted.discard(job['id'])   # 只係暫時：等手上嗰部完再試，唔好成批留到下一轉
+                        with self.account_capacity() as account:
+                            if (job['args'].get('job_category') not in PRERACE_CATEGORIES
+                                    and uses_gpu(job) and any(uses_gpu(j) for j in account)):
+                                waiting_gpu.add(job['id'])
+                                continue
+                            names = self.sessions() if account else []
+                            formal = job['args'].get('job_category') in PRERACE_CATEGORIES
+                            if names is None and not formal:
+                                attempted.discard(job['id'])       # 有工跑緊先會問；讀唔到就等一陣再試
                                 break
-                            if low or not usage:
-                                break                          # 逐張試都一樣，下一轉再嚟；點數唔會自己返嚟，唔好每分鐘重掃
-                            continue
-                        if code_version() != version or time.monotonic() >= stop_taking:
-                            break
-                        start = process_start(os.getpid())
-                        if not start:
-                            result = 1
-                            break
-                        try:                                   # 掃檔要幾分鐘：期間取消咗或者改咗就唔好照舊開
-                            if json.loads(path.read_text()) != json.loads(before):
-                                attempted.discard(job['id'])
+                            usage = self.usage()
+                            if usage is None and not futures:
+                                for _ in range(2):
+                                    if time.monotonic() + 1 >= stop_taking:
+                                        break
+                                    time.sleep(1)
+                                    if time.monotonic() >= stop_taking:
+                                        break
+                                    usage = self.usage()
+                                    if usage is not None:
+                                        break
+                                if usage is None:
+                                    self.usage_unavailable = True
+                                    result = 1
+                            now = (self.clock or (lambda: datetime.now(ZoneInfo('Australia/Sydney'))))()
+                            if uses_gpu(job) and job['args'].get('job_category') not in PRERACE_CATEGORIES and gpu_reserved(now, job):
+                                waiting_gpu.add(job['id'])
                                 continue
-                        except FileNotFoundError:              # 期間取消咗
-                            continue
-                        except (OSError, ValueError):          # 讀唔到唔等於取消：今轉報失敗，下轉再試
-                            result = 1
-                            continue
-                        # 上次寫完 pending 未搬去 running 就死機：嗰次未開工但已扣咗一次，唔再扣。
-                        counted = job.get('move_to') == 'running'
-                        for key in ('exit_code', 'error', 'shutdown', 'next_try_at', 'ownership', 'move_to', 'disconnected', 'outcome'):
-                            job.pop(key, None)
-                        job.update(pid=os.getpid(), process_start=start, started=time.time(), reserved_day=today(),
-                                   session_name='wcq-' + job['id'] + '-' + uuid.uuid4().hex[:8],
-                                   session_reserved=True, attempts=job['attempts'] + (not counted))
-                        serial = job.get('attempt_serial', 0) + 1
-                        job['attempt_serial'] = serial
-                        dest = self.root / 'results' / job['id'] / f'attempt-{serial}'
-                        job['session_reserved'] = False
-                        job['attempt_outputs'] = [remote + ':' + str(dest / Path(remote).name) for remote in job['args']['output']]
-                        if time.monotonic() >= stop_taking:
-                            break
-                        def allowed():
-                            current = (self.clock or (lambda: datetime.now(ZoneInfo('Australia/Sydney'))))()
-                            research = job['args'].get('job_category') not in PRERACE_CATEGORIES
-                            return (time.monotonic() < stop_taking
-                                    and (not research or (not (uses_gpu(job) and gpu_reserved(current, job))
-                                         and occupied < MACHINE_CAP - touches_reserved(current, job['args']['timeout']))))
-                        if not self.move(path, 'running', job, expected=before, allowed=allowed):
-                            continue
-                        try:
-                            if dest.resolve() != dest:
-                                raise ValueError('result directory contains a symlink')
-                            dest.mkdir(parents=True, exist_ok=False)
-                        except (OSError, ValueError) as exc:
-                            job['error'] = f'attempt directory: {exc}'
-                            self.move(self.root / 'running' / (job['id'] + '.json'), 'failed' if job['attempts'] >= job['max_attempts'] else 'pending', job)
-                            result = 1
-                            continue
-                        job['session_reserved'] = True
-                        atomic(self.root / 'running' / (job['id'] + '.json'), job)
-                        futures[pool.submit(self.execute, job)] = job
-                    if not futures:
-                        break
-                    completed, _ = wait(futures, timeout=60, return_when=FIRST_COMPLETED)
-                    attempted -= waiting_gpu           # 機位或者時段可能啱啱吉返，下一圈再睇
-                    waiting_gpu.clear()
-                    for future in completed:
-                        job = futures.pop(future)
-                        code, error, seconds, gpu, record = future.result()
-                        job['charges'].extend(split_charge(job['started'], job['started'] + seconds, seconds / 3600 * RATES[gpu], gpu))
-                        job.update(error=error, exit_code=code, outputs=record.get('outputs', []))
-                        if disconnected(record):
-                            job['disconnected'] = True      # 核實停機期間死機，帳簿又寫唔到，recover 都知係斷線
-                        capacity = capacity_failure(record, error or '')
-                        if not job['args'].get('job_category'):
-                            job['outcome'] = record.get('outcome')     # 研究單：分類先落盤，核實停機期間死機 recover 都用得
-                            if capacity:
-                                refund_capacity(job)
-                                job['outcome'] = 'capacity'
-                        path = self.root / 'running' / (job['id'] + '.json')
-                        atomic(path, job)  # Save charge before checking shutdown.
-                        status = ('unverified' if record.get('unverified') else
-                                  self.verify(job['session_name'], len(futures), owned=record.get('owned', False)))
-                        job['shutdown'] = status
-                        if status != 'stopped':
-                            self.block(status, job['session_name'], record.get('owned', False))
-                            result = 3
-                        if capacity and job['args'].get('job_category'):
-                            refund_capacity(job, CAPACITY_POLL if job['args'].get('job_category') in PRERACE_CATEGORIES else 7200)
-                        if not job['args'].get('job_category'):
-                            # 研究單：只信 colab_job 分好嘅三類，唔睇錯誤文字；冇分類（例如未開工已拋錯）就照退出碼
-                            outcome = record.get('outcome')
-                            ok = (outcome == 'ok' if outcome else record.get('execution_ok', code == 0)) and self.outputs_ok(job, record)
-                            job.pop('disconnected', None)
-                            if status != 'stopped':
-                                # 停機未核實：留喺 running，recover 核實部機停咗先用已存結果判
-                                job.update(process_start='ended', outcome='capacity' if capacity else outcome)
-                                atomic(path, job)
+                            claimed = [j for j in account if not j.get('incident')]
+                            if names is None:              # 正式單：列表讀唔到唔阻開工；未見開機證據嘅認領一律當佔位
+                                occupied = (usage['active'] if usage else 0) + sum(1 for j in claimed if not j.get('ownership'))
+                            else:                          # 已認領未喺雲端出現嘅先另計；事故部機仲喺度就已經喺列表
+                                occupied = (max(usage['active'] if usage else 0, len(names))
+                                            + sum(1 for j in claimed if j['session_name'] not in names))
+                            cap = MACHINE_CAP
+                            if job['args'].get('job_category') not in PRERACE_CATEGORIES:
+                                cap -= touches_reserved(now, job['args']['timeout'])
+                            why = ('讀唔到 Colab 用量' if not usage else f"餘額 {usage['balance']:.0f} 點，少過 {MIN_BALANCE}" if usage['balance'] < MIN_BALANCE
+                                   else f'冇機位（用緊 {occupied}，上限 {cap}）' if occupied >= cap else None)
+                            if why:
+                                print(f"⏳ {job['id']} 未開：{why}", flush=True)
+                                low = usage and usage['balance'] < MIN_BALANCE
+                                if futures and not low:
+                                    if usage and occupied < MACHINE_CAP:       # 只係呢張掂到保留時段先得一部：後面短啲嘅單仲開得
+                                        waiting_gpu.add(job['id'])
+                                        continue
+                                    attempted.discard(job['id'])   # 只係暫時：等手上嗰部完再試，唔好成批留到下一轉
+                                    break
+                                if low or not usage:
+                                    break                          # 逐張試都一樣，下一轉再嚟；點數唔會自己返嚟，唔好每分鐘重掃
                                 continue
-                            target, forgiven = research_target(job, ok, outcome == 'infra' and not capacity, capacity)
-                            self.move(path, target, job)
-                            if code and target != 'done' and not forgiven and not (capacity and target == 'pending') and result != 3:
+                            if code_version() != version or time.monotonic() >= stop_taking:
+                                break
+                            start = process_start(os.getpid())
+                            if not start:
                                 result = 1
-                            continue
-                        outputs_ok = self.outputs_ok(job, record)
-                        execution_ok = record.get('execution_ok', code == 0) and outputs_ok
-                        lost = not execution_ok and disconnected(record)
-                        if lost and status == 'stopped':
-                            lost = forgive_disconnect(job)
-                        if status == 'stopped':
-                            job.pop('disconnected', None)
-                        if execution_ok and status == 'stopped':
-                            target = 'done'
-                        elif status != 'stopped':
-                            target = 'failed'
-                        elif (capacity and job['capacity_retries'] < 20) or (not capacity and job['attempts'] < job['max_attempts']):
-                            target = 'pending'
-                        else:
-                            target = 'failed'
-                        if lost and status != 'stopped':
-                            # 停機未核實就留喺 running：recover 確認部機停咗先排返隊。放入 failed 會俾下游當真失敗。
-                            job.update(process_start='ended', disconnected=True)     # 工作已完，下一轉 recover 先會處理；唔靠帳簿一定寫到
-                            atomic(path, job)
-                            continue
-                        self.move(path, target, job)
-                        if code and not execution_ok and not lost and (not capacity or job['capacity_retries'] >= 20) and result != 3:
-                            result = 1
-                    if completed and self.after_job:
-                        try:
-                            self.after_job()
-                        except Exception as exc:  # noqa: BLE001 - 判結果壞咗唔可以停隊列
-                            print(f'after_job failed: {type(exc).__name__}: {exc}')
+                                break
+                            try:                                   # 掃檔要幾分鐘：期間取消咗或者改咗就唔好照舊開
+                                if json.loads(path.read_text()) != json.loads(before):
+                                    attempted.discard(job['id'])
+                                    continue
+                            except FileNotFoundError:              # 期間取消咗
+                                continue
+                            except (OSError, ValueError):          # 讀唔到唔等於取消：今轉報失敗，下轉再試
+                                result = 1
+                                continue
+                            # 上次寫完 pending 未搬去 running 就死機：嗰次未開工但已扣咗一次，唔再扣。
+                            counted = job.get('move_to') == 'running'
+                            for key in ('exit_code', 'error', 'shutdown', 'next_try_at', 'ownership', 'move_to', 'disconnected', 'outcome'):
+                                job.pop(key, None)
+                            job.update(pid=os.getpid(), process_start=start, started=time.time(), reserved_day=today(),
+                                       session_name='wcq-' + job['id'] + '-' + uuid.uuid4().hex[:8],
+                                       session_reserved=True, attempts=job['attempts'] + (not counted))
+                            serial = job.get('attempt_serial', 0) + 1
+                            job['attempt_serial'] = serial
+                            dest = self.root / 'results' / job['id'] / f'attempt-{serial}'
+                            job['session_reserved'] = False
+                            job['attempt_outputs'] = [remote + ':' + str(dest / Path(remote).name) for remote in job['args']['output']]
+                            if time.monotonic() >= stop_taking:
+                                break
+                            def allowed():
+                                current = (self.clock or (lambda: datetime.now(ZoneInfo('Australia/Sydney'))))()
+                                research = job['args'].get('job_category') not in PRERACE_CATEGORIES
+                                return (code_version() == version and time.monotonic() < stop_taking
+                                        and (not research or (not (uses_gpu(job) and gpu_reserved(current, job))
+                                             and occupied < MACHINE_CAP - touches_reserved(current, job['args']['timeout']))))
+                            if not self.move(path, 'running', job, expected=before, allowed=allowed):
+                                continue
+                            try:
+                                if dest.resolve() != dest:
+                                    raise ValueError('result directory contains a symlink')
+                                dest.mkdir(parents=True, exist_ok=False)
+                            except (OSError, ValueError) as exc:
+                                job['error'] = f'attempt directory: {exc}'
+                                self.move(self.root / 'running' / (job['id'] + '.json'), 'failed' if job['attempts'] >= job['max_attempts'] else 'pending', job)
+                                result = 1
+                                continue
+                            if detached:
+                                try:
+                                    child = self.start_worker(job)
+                                except Exception:
+                                    # A child still waiting for the handoff reads EOF. Recovery checks its PID.
+                                    if job['pid'] == os.getpid():
+                                        job['process_start'] = 'ended'
+                                        atomic(self.root / 'running' / path.name, job)
+                                    raise
+                                futures[child] = job
+                                continue
+                            job['session_reserved'] = True
+                            atomic(self.root / 'running' / (job['id'] + '.json'), job)
+                            futures[pool.submit(self.execute, job)] = job
+                if not futures:
+                    self.renew = detached and (time.monotonic() >= stop_taking or code_version() != version)
+                    break
+                if detached:
+                    # Workers own execution, result collection and verified shutdown. A new
+                    # dispatcher can take the other slot while these processes drain.
+                    end = time.monotonic() + 60
+                    while not (completed := [child for child in futures if child.poll() is not None]):
+                        if time.monotonic() >= stop_taking or code_version() != version:
+                            self.renew = True
+                            return result
+                        if time.monotonic() >= end:
+                            break
+                        time.sleep(1)
+                else:
+                    completed, _ = wait(futures, timeout=60, return_when=FIRST_COMPLETED)
+                attempted -= waiting_gpu           # 機位或者時段可能啱啱吉返，下一圈再睇
+                waiting_gpu.clear()
+                for future in completed:
+                    job = futures.pop(future)
+                    if detached:
+                        result = max(result, future.returncode if future.returncode in (0, 1, 3) else 1)
+                    else:
+                        with self.lock(wait=True):
+                            result = max(result, self.finish_attempt(job, future.result()))
+                if completed and self.after_job:
+                    try:
+                        self.after_job()
+                    except Exception as exc:  # noqa: BLE001 - 判結果壞咗唔可以停隊列
+                        print(f'after_job failed: {type(exc).__name__}: {exc}')
+        return result
+
+    def finish_attempt(self, job, execution):
+        """Caller holds the admission lock through stop verification and the terminal move."""
+        result = 0
+        code, error, seconds, gpu, record = execution
+        job['charges'].extend(split_charge(job['started'], job['started'] + seconds, seconds / 3600 * RATES[gpu], gpu))
+        job.update(error=error, exit_code=code, outputs=record.get('outputs', []))
+        if disconnected(record):
+            job['disconnected'] = True      # 核實停機期間死機，帳簿又寫唔到，recover 都知係斷線
+        capacity = capacity_failure(record, error or '')
+        if not job['args'].get('job_category'):
+            job['outcome'] = record.get('outcome')     # 研究單：分類先落盤，核實停機期間死機 recover 都用得
+            if capacity:
+                refund_capacity(job)
+                job['outcome'] = 'capacity'
+        path = self.root / 'running' / (job['id'] + '.json')
+        atomic(path, job)  # Save charge before checking shutdown.
+        status = ('unverified' if record.get('unverified') else
+                  self.verify(job['session_name'], len(self.items('running')) - 1, owned=record.get('owned', False)))
+        job['shutdown'] = status
+        if status != 'stopped':
+            self.block(status, job['session_name'], record.get('owned', False))
+            result = 3
+        if capacity and job['args'].get('job_category'):
+            refund_capacity(job, CAPACITY_POLL if job['args'].get('job_category') in PRERACE_CATEGORIES else 7200)
+        if not job['args'].get('job_category'):
+            # 研究單：只信 colab_job 分好嘅三類，唔睇錯誤文字；冇分類（例如未開工已拋錯）就照退出碼
+            outcome = record.get('outcome')
+            ok = (outcome == 'ok' if outcome else record.get('execution_ok', code == 0)) and self.outputs_ok(job, record)
+            job.pop('disconnected', None)
+            if status != 'stopped':
+                # 停機未核實：留喺 running，recover 核實部機停咗先用已存結果判
+                job.update(process_start='ended', outcome='capacity' if capacity else outcome)
+                atomic(path, job)
+                return result
+            target, forgiven = research_target(job, ok, outcome == 'infra' and not capacity, capacity)
+            self.move(path, target, job)
+            if code and target != 'done' and not forgiven and not (capacity and target == 'pending') and result != 3:
+                result = 1
             return result
+        outputs_ok = self.outputs_ok(job, record)
+        execution_ok = record.get('execution_ok', code == 0) and outputs_ok
+        lost = not execution_ok and disconnected(record)
+        if lost and status == 'stopped':
+            lost = forgive_disconnect(job)
+        if status == 'stopped':
+            job.pop('disconnected', None)
+        if execution_ok and status == 'stopped':
+            target = 'done'
+        elif status != 'stopped':
+            target = 'failed'
+        elif (capacity and job['capacity_retries'] < 20) or (not capacity and job['attempts'] < job['max_attempts']):
+            target = 'pending'
+        else:
+            target = 'failed'
+        if lost and status != 'stopped':
+            # 停機未核實就留喺 running：recover 確認部機停咗先排返隊。放入 failed 會俾下游當真失敗。
+            job.update(process_start='ended', disconnected=True)     # 工作已完，下一轉 recover 先會處理；唔靠帳簿一定寫到
+            atomic(path, job)
+            return result
+        self.move(path, target, job)
+        if code and not execution_ok and not lost and (not capacity or job['capacity_retries'] >= 20) and result != 3:
+            result = 1
+        return result
+
+    def start_worker(self, job):
+        """The child cannot open a session until its PID and attempt are durable."""
+        # 記錄唔放 results/：嗰度有檔 colab_followup.register 會當結果已出、拒收判官
+        folder = self.root / 'workers'
+        folder.mkdir(exist_ok=True)
+        with (folder / f"{job['id']}-attempt-{job['attempt_serial']}.log").open('xb') as log:
+            child = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), 'work',
+                                      str(self.root), job['id'], job['session_name']],
+                                     stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        with child.stdin:
+            start = process_start(child.pid)
+            if not start:
+                raise RuntimeError('worker exited before handoff')
+            # worker 收到 go 先標 session_reserved：未接手就死＝未開過機，recover 唔扣預算
+            ownership = dict(pid=child.pid, process_start=start, session_reserved=False)
+            atomic(self.root / 'running' / (job['id'] + '.json'), {**job, **ownership})
+            job.update(ownership)
+            child.stdin.write(b'go\n')
+        return child
+
+    def work(self, ident, session):
+        if sys.stdin.buffer.readline() != b'go\n' or not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', ident):
+            return 1
+        job = json.loads((self.root / 'running' / (ident + '.json')).read_text())
+        if (job['id'], job['session_name'], job['pid'], job['process_start']) != (
+                ident, session, os.getpid(), process_start(os.getpid())):
+            return 1
+        job['session_reserved'] = True
+        atomic(self.root / 'running' / (ident + '.json'), job)
+        execution = self.execute(job)
+        with self.lock(wait=True):
+            return self.finish_attempt(job, execution)
 
     def outputs_ok(self, job, record):
         try:
@@ -1060,23 +1234,26 @@ class Queue:
         except (OSError, ValueError, KeyError, TypeError):
             return False
 
-    def recover(self, unblock=False):
-        with self.lock():
+    def recover(self, unblock=False, *, wait=False):
+        with self.lock(wait=wait):
             blocked = self.root / 'blocked.json'
             manually_cleared = set()
             if unblock and blocked.exists():
                 b = json.loads(blocked.read_text())
-                reserved_sessions = set()
+                reserved_sessions, live_sessions = set(), set()
                 for state in ('running', 'failed'):
                     for _, j in self.items(state):
-                        if not (j.get('session_reserved') and j.get('session_name')):
-                            continue
                         if state == 'running' and j.get('pid') and process_start(j['pid']) == j.get('process_start'):
+                            live_sessions.add(j.get('session_name'))
+                            continue
+                        if not (j.get('session_reserved') and j.get('session_name')):
                             continue
                         if state == 'failed' and j.get('shutdown') == 'stopped':
                             continue
                         reserved_sessions.add(j['session_name'])
                 for incident in b['incidents']:
+                    if incident['session_name'] in live_sessions:
+                        return 3  # contradictory incident: the live owner must finish its own session
                     inc_owned = bool(incident.get('owned', False)) or incident['session_name'] in reserved_sessions
                     status = self.verify(incident['session_name'], len(self.items('running')), owned=inc_owned)
                     if status != 'stopped':
@@ -1172,7 +1349,35 @@ def notify(text):
 HEARTBEAT = 600
 
 
-def tick(q, send=notify):
+def followup_if_orphaned(root, parent, send=notify):
+    """派單程序已經換版離開：冇人會即刻判呢張，worker 自己判（colab_followup 有自己嘅鎖）。
+    派單程序仲喺度就留畀佢 after_job，免得 worker 判緊時仲霸住佢嘅機位計數。"""
+    if os.getppid() == parent:
+        return False
+    try:
+        import colab_followup
+        if Path(root).resolve() != colab_followup.queue_root():
+            return False                   # 私人正式隊列冇判官
+        colab_followup.run(Path(root).resolve(), send)
+        return True
+    except Exception as exc:  # noqa: BLE001 - 判結果壞咗唔影響隊列
+        print(f'followup failed: {type(exc).__name__}: {exc}', flush=True)
+        return False
+
+
+def tick(q, send=notify, *, detached=None):
+    # In-process runners are injectable (e.g. offline replay) and cannot be
+    # serialized into a worker. The standard dispatcher always hands jobs off.
+    if detached is None:
+        detached = q.runner is subprocess.run and q.job_runner is colab_job.run_job
+    try:
+        with q.lock(name='.tick.lock'):
+            return _tick(q, send, detached)
+    except BlockingIOError:
+        return 0  # another tick owns latest.json and notification delivery
+
+
+def _tick(q, send, detached):
     """排程入口：有工就自動跑，冇工即走。
 
     latest.json 嘅 state 用健康檢查識嘅字：ok／running／dormant（等緊）／blocked／failed。
@@ -1201,8 +1406,8 @@ def tick(q, send=notify):
 
     broken = []
 
-    def snapshot():
-        with q.lock():
+    def snapshot(wait=False):
+        with q.lock(wait=wait):
             broken.extend(q.quarantine())
             return {**{s: {j['id']: j for _, j in q.items(s)} for s in STATES}, 'cu': q.total()}
 
@@ -1221,14 +1426,13 @@ def tick(q, send=notify):
             thread = threading.Thread(target=beat, daemon=True)
             thread.start()
             try:                                   # unblock 會先核實機已停；核實唔到就照舊封住
-                rc = q.recover(unblock=True) or q.run_once()
+                rc = q.recover(unblock=True, wait=True) or (q.run_once(detached=True) if detached else q.run_once())
             finally:
                 stop.set()
                 thread.join()
-            after = snapshot()
-        doc['work_started'] = max((j.get('started', 0) for i, j in after['done'].items()
-                                   if i not in before['done'] and isinstance(j.get('started'), (int, float))
-                                   and not isinstance(j.get('started'), bool)), default=None)
+            after = snapshot(wait=True)
+        doc['work_started'] = max((j['started'] for state in ('running', 'done') for j in after[state].values()
+                                   if type(j.get('started')) in (int, float) and j['started'] >= doc['started']), default=None)
         lines = [f"✅ {j['title']}" for i, j in after['done'].items() if i not in doc['reported']]
         failed = [j for i, j in after['failed'].items() if i not in doc['reported']]
         lines += [f"❌ {j['title']}：{str(j.get('error') or '輸出未齊')[:160]}" for j in failed]
@@ -1255,6 +1459,9 @@ def tick(q, send=notify):
                 return finish('failed', 1, ('usage', '有工排隊，但讀唔到 Colab 額度，可能要重新登入。'))
             if usage['balance'] < MIN_BALANCE:
                 return finish('dormant', 0, ('balance', f"有工排隊，但 Colab 只剩 {usage['balance']:.0f} 點（少過 {MIN_BALANCE} 唔開工）。"))
+        if after['running'] and not rc:
+            doc['running'] = len(after['running'])
+            return finish('running', 0)
         return finish('ok' if not rc else 'failed', rc)
     except BlockingIOError:                        # 有人手 run 揸住鎖
         return finish('dormant', 0)
@@ -1276,12 +1483,20 @@ def main(argv=None):
     run.add_argument('--limit', type=int, default=2)
     recover = sub.add_parser('recover')
     recover.add_argument('--unblock', action='store_true')
+    work = sub.add_parser('work', help=argparse.SUPPRESS)
+    for key in ('root', 'id', 'session'):
+        work.add_argument(key)
     sub.add_parser('tick')
     sub.add_parser('list')
     sub.add_parser('stats')
     a = p.parse_args(argv)
-    q = Queue()
+    q = Queue(a.root if a.command == 'work' else None)
     try:
+        if a.command == 'work':
+            parent = os.getppid()
+            rc = q.work(a.id, a.session)
+            followup_if_orphaned(q.root, parent)
+            return rc
         if a.command == 'add':
             print(q.add(json.loads(Path(a.job_json).read_text()), a.title, a.priority, a.est_cu, a.max_attempts, a.id))
         elif a.command == 'tick':
@@ -1297,6 +1512,8 @@ def main(argv=None):
             except Exception as exc:  # noqa: BLE001
                 print(f'next steps baseline failed: {type(exc).__name__}: {exc}')
             rc = tick(q)
+            if not rc and getattr(q, 'renew', False):
+                return 75  # fresh wrapper handles daily dispatch and the usual follow-up
             try:                                       # 跑完自動判結果；判決壞咗唔影響隊列
                 import colab_followup
                 colab_followup.run(q.root, notify)

@@ -249,7 +249,7 @@ def test_queue_lock_held_returns_quietly(env):
 
 def test_wrapper_runs_supply_after_tick_and_keeps_queue_exit_code():
     text = (Path(rs.__file__).parents[1] / 'skills/central_wong_choi/scripts/run_colab_queue.sh').read_text()
-    assert 'exec ' not in text
+    assert text.count('exec ') == 1 and 'if (( queue_status == 75 )); then exec /bin/zsh' in text
     assert text.index('colab_queue.py" tick || queue_status=$?') < text.index('research_supply.py" || true') < text.index('exit $queue_status')
 
 
@@ -523,3 +523,136 @@ def test_supplier_lock_prevents_concurrent_preparation(env):
         assert env.run() == '隊列行緊（鎖住），下一轉再試'
     assert not env.rounds()
     assert env.run().startswith('開咗')
+
+
+@pytest.mark.parametrize('domain', ('au', 'hkjc', 'nba', 'tennis'))
+def test_topic_sources_only_make_drafts(env, domain):
+    learning = env.control / 'learning'
+    folder = learning / 'dimension_checks' / f'{domain}_daily' / 'r1'
+    folder.mkdir(parents=True)
+    (learning / 'hypotheses.jsonl').write_text(json.dumps(dict(id='H1', domain=domain, state='watching', title='研究問題', born='2026-12-26')) + '\n')
+    (folder / 'pace.json').write_text(json.dumps(dict(job='dim-1', dimension='pace', round='r1', status='candidate',
+                                                      passed=['unused'], checks={'unused': {'passes': True}})))
+    (learning / 'gap_report.json').write_text(json.dumps({'domains': {domain: {'old_rejects': [{'id': 'EXP-1', 'text': '舊判決'}]}}}))
+    for _ in range(2):
+        env.run()
+        backlog = json.loads((learning / 'colab_backlog.json').read_text())
+        assert len(backlog['needs_input']) == 3
+        assert not backlog['items'] and not env.jobs()
+
+
+@pytest.mark.parametrize('domain', ('hkjc', 'au', 'nba', 'tennis'))
+def test_sealed_dimension_draft_and_changed_input(env, domain):
+    learning = env.control / 'learning'
+    d = learning / 'dimension_checks' / f'{domain}_daily' / 'r'
+    d.mkdir(parents=True)
+    table = env.csv('fixture.csv', domain)
+    sha = rs.followup.digest(table)
+    cfg = dict(platform=domain, round='r', engine='v', order={'pace': '步速'}, table=str(table.parent),
+               files={table.name: sha})
+    (d / '_round.json').write_text(json.dumps({'cfg': json.dumps(cfg)}))
+    (d / 'pace.json').write_text(json.dumps(dict(job='d1', engine='v', round='r', dimension='pace',
+                                  checks={'shape': {'passes': True}}, passed=['shape'], status='candidate')))
+    path = learning / 'colab_backlog.json'
+    for _ in range(2):
+        env.run()
+        backlog = json.loads(path.read_text())
+        row, = backlog['items']
+        assert row['input_sha256'] == {str(table): sha} and row['kind'] == 'confirm' and row['state'] == 'draft'
+        assert not backlog['needs_input'] and not env.jobs() and not env.rounds()
+    table.write_text('changed')
+    env.run()
+    backlog = json.loads(path.read_text())
+    assert not backlog['items'] and '不符' in backlog['needs_input'][0]['reason']
+    cfg['platform'] = 'tennis' if domain == 'nba' else 'nba'
+    (d / '_round.json').write_text(json.dumps({'cfg': json.dumps(cfg)}))
+    env.run()
+    assert '矛盾' in json.loads(path.read_text())['needs_input'][0]['reason']
+
+
+def test_supplemented_draft_preserves_manual_work(env):
+    learning = env.control / 'learning'
+    learning.mkdir(parents=True)
+    path = learning / 'colab_backlog.json'
+    h = dict(id='H1', state='watching', domain='nba', title='線索')
+    (learning / 'hypotheses.jsonl').write_text(json.dumps(h))
+    env.run()
+    data = json.loads(path.read_text())
+    row, = data['needs_input']
+    csv = env.csv('nba.0.csv')
+    row.update(input=[str(csv)], input_sha256={str(csv): rs.followup.digest(csv)}, note='人手補封印')
+    data['items'].append({'id': 'manual', 'state': 'idea'})
+    path.write_text(json.dumps(data))
+    env.run()
+    updated = json.loads(path.read_text())
+    assert not updated['needs_input']
+    assert updated['items'][0] == data['items'][0]
+    saved, = updated['items'][1:]
+    assert saved['id'] == row['id'] and saved['state'] == 'draft' and saved['note'] == row['note']
+    assert not env.jobs()
+
+
+def test_damaged_round_seal_only_defers_its_draft(env):
+    env.register('ready', 'rest')
+    learning = env.control / 'learning'
+    d = learning / 'dimension_checks' / 'nba_daily' / 'r'
+    d.mkdir(parents=True)
+    (d / '_round.json').write_text('{')
+    (d / 'pace.json').write_text(json.dumps(dict(job='d1', round='r', dimension='pace', status='candidate',
+                                                 passed=['shape'], checks={'shape': {'passes': True}})))
+    assert env.run().startswith('開咗') and len(env.jobs()) == 1
+    (row,) = json.loads((learning / 'colab_backlog.json').read_text())['needs_input']
+    assert row['source'] == 'dimension' and '封印' in row['reason']
+
+
+def test_draft_preview_does_not_write_any_files(env):
+    learning = env.control / 'learning'
+    learning.mkdir(parents=True)
+    (learning / 'hypotheses.jsonl').write_text(json.dumps(dict(id='H1', title='q', domain='nba', state='watching')))
+    before = list(learning.iterdir())
+    assert '待補 1' in rs.preview(env.control)
+    assert list(learning.iterdir()) == before
+
+
+def test_promoted_topic_wins_over_older_needs_input_row(env):
+    learning = env.control / 'learning'
+    learning.mkdir(parents=True)
+    (learning / 'hypotheses.jsonl').write_text(json.dumps(dict(id='H1', title='q', domain='nba', state='watching')))
+    env.run()
+    path = learning / 'colab_backlog.json'
+    before = json.loads(path.read_text())
+    row, = before['needs_input']
+    env.register(row['id'], 'rest')
+    manual = env.items[0]
+    path.write_text(json.dumps({**before, 'items': [manual]}))
+    assert env.run().startswith('開咗')
+    assert json.loads(path.read_text())['items'] == [manual]
+    assert not json.loads(path.read_text())['needs_input']
+
+
+def test_bad_startup_cannot_freeze_a_round_ahead_of_valid_topic(env):
+    env.register('bad', 'rest')
+    bad = env.tables / 'bad_cli.py'
+    bad.write_text('import argparse\nargparse.ArgumentParser().parse_args()')
+    env.items[0]['script'] = str(bad)
+    env.register('good', 'usage')
+    assert env.run().startswith('開咗')
+    (r,) = env.rounds()
+    assert [t['item'] for t in r['topics']] == ['good'] and '-f' in str(r['dropped'])
+
+
+def test_missing_source_seal_cannot_be_replaced_by_its_own_old_draft(env):
+    learning = env.control / 'learning'
+    learning.mkdir(parents=True)
+    csv = env.csv('nba.0.csv')
+    row = dict(id='H-f', domain='nba', state='watching', title='q')
+    source = learning / 'hypotheses.jsonl'
+    source.write_text(json.dumps(dict(row, input=[str(csv)], input_sha256={str(csv): rs.followup.digest(csv)})))
+    env.run()
+    path = learning / 'colab_backlog.json'
+    assert len(json.loads(path.read_text())['items']) == 1
+    source.write_text(json.dumps(row))
+    for _ in range(2):
+        env.run()
+        backlog = json.loads(path.read_text())
+        assert not backlog['items'] and len(backlog['needs_input']) == 1

@@ -20,13 +20,12 @@ SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 import colab_followup as followup  # noqa: E402
 import colab_queue as queue  # noqa: E402
+import research_topics  # noqa: E402
+from research_topics import fingerprint  # noqa: E402
 SEED = SCRIPTS.parent / 'skills/shared_wong_choi/resources/research_supply_opened_seed.json'
 FIELDS = ('id', 'domain', 'dimension', 'question', 'script', 'input', 'judge', 'registered')
 OUTPUT, TIMEOUT, PRIORITY, MAX_ATTEMPTS = '/content/confirm.json', 14000, 5, 2
 EST_CU = (TIMEOUT + 600) / 3600 * queue.RATES['none']
-def fingerprint(shas):
-    """輸入資料指紋：只睇 CSV 內容（sha256 排序），同種子帳一樣。"""
-    return hashlib.sha256(json.dumps(sorted(shas)).encode()).hexdigest()
 def rounds(home):
     return [(p, json.loads(p.read_text(encoding='utf-8'))) for p in sorted(home.glob('*/round.json'))]
 def opened_keys(home):
@@ -53,8 +52,8 @@ def candidates(control, home, reasons):
         if (any(not isinstance(item.get(f), str) or not item[f] for f in FIELDS if f != 'input') or not isinstance(item.get('input'), list) or not item['input'] or any(not isinstance(p, str) or not p for p in item['input']) or item['domain'] not in ('au', 'nba', 'tennis', 'hkjc')):
             reasons.append(f"{item.get('id')}：登記欄位唔齊（要 {'、'.join(FIELDS)}）")
             continue
-        registered = item.get('input_sha256')
-        if isinstance(registered, dict) and set(registered) == set(item['input']) and all(isinstance(v, str) for v in registered.values()):
+        registered = research_topics.input_seal(item)
+        if registered:
             key = (item['domain'], item['dimension'], item['question'], fingerprint(registered.values()))
             if key in done:
                 continue
@@ -93,7 +92,8 @@ def valid(item, domain):
     names = [Path(p).name for p in [item['script'], *item['input']]]
     if len(names) != len(set(names)):
         raise ValueError('上傳檔案名稱重複')
-    queue.validate_job(args, item['id'], PRIORITY, EST_CU, MAX_ATTEMPTS)
+    normalized, _ = queue.validate_job(args, item['id'], PRIORITY, EST_CU, MAX_ATTEMPTS)
+    queue.check_admission(normalized, None)
     if before != queue.hashes(args):
         raise ValueError('input changed during validation')
 
@@ -222,6 +222,7 @@ def prepare_round(q, path):
         args = queue.with_defaults(job_args(topic, r['domain']))
         before = queue.hashes(args)
         args, cost = queue.validate_job(args, topic['title'], PRIORITY, EST_CU, MAX_ATTEMPTS, clock=q.clock)
+        queue.check_admission(args, q.clock)
         if before != queue.hashes(args) or {h['path']: h['sha256'] for h in before} != topic['sha256']:
             raise ValueError('凍結副本指紋唔符，唔開')
         prepared[topic['job']] = (args, cost, before)
@@ -242,6 +243,7 @@ def run(control, now, send=queue.notify):
     try:
         with (q.root / '.supply.lock').open('a') as supply:
             fcntl.flock(supply, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            research_topics.refresh(control, opened_keys(home))
             pending = [(p, r) for p, r in rounds(home) if not r.get('opened')]
             for p, r in rounds(home):
                 if r.get('opened') and r.get('notified') is False:
@@ -289,6 +291,9 @@ def preview(control):
         picks = batches[0] if batches else []
         lines.append(f"會開 {picks[0][0]['domain']} 一輪 {len(picks)} 題：" + '、'.join(i['id'] for i, _, _ in picks)
                      if picks else '冇未開嘅已登記題目（或者同旺財上一輪未判完）')
+    drafts, missing = research_topics.refresh(control, opened_keys(home), write=False)
+    if drafts or missing:
+        lines.append(f'確認草稿 {drafts}；待補 {missing}')
     return '；'.join(lines + reasons)
 
 
