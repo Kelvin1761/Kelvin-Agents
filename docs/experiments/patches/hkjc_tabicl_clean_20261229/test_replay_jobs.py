@@ -224,3 +224,15 @@ def test_horses_leave_the_upload_corpus_and_come_back_byte_for_byte(tmp_path):
     (upload / "other.json").unlink()
     with pytest.raises(mj.Refused, match="唔止"):
         mj.upload_corpus(corpus, tmp_path / "out")
+
+
+def test_strip_snapshot_changes_nothing_else_and_can_be_staged(tmp_path):
+    src = tmp_path / "horses.jsonl.gz"
+    rows = [{"horse_id": f"A{i}", "snapshot": {"到達日期": "05/11/2026"}, "runs": [{"date": "01/01/2022"}]} for i in range(200)]
+    with gzip.open(src, "wt", encoding="utf-8") as stream:
+        stream.writelines(json.dumps(x, ensure_ascii=False) + "\n" for x in rows)
+    dest = mj.strip_snapshot(src, tmp_path / "out/horses.jsonl.gz")
+    kept = [json.loads(x) for x in gzip.decompress(dest.read_bytes()).decode().splitlines()]
+    assert kept == [{k: v for k, v in x.items() if k != "snapshot"} for x in rows]
+    spec, files = mj.stage(dest, *mj.SOURCES["horses"], tmp_path / "staged", limit=2000)
+    assert worker.materialize(spec, tmp_path / "staged", tmp_path / "content").read_bytes() == dest.read_bytes()

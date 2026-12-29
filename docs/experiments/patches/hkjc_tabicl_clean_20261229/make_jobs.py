@@ -216,6 +216,20 @@ def pack_gate(corpus):
     return manifest, checked
 
 
+def strip_snapshot(src, dest):
+    """Horse histories without `snapshot`: page-day status dated after dev that the replay never reads."""
+    import io
+
+    raw = io.BytesIO()
+    with gzip.open(src, "rt", encoding="utf-8") as rows, gzip.GzipFile(fileobj=raw, mode="wb", filename="", mtime=0) as out:
+        for line in rows:
+            row = json.loads(line)
+            row.pop("snapshot", None)
+            out.write((json.dumps(row, ensure_ascii=False) + "\n").encode())
+        out.flush()  # worker 重壓時收檔前一樣 flush 一次
+    return write_once(dest, raw.getvalue())
+
+
 def upload_corpus(corpus, out):
     """Copy-on-write copy of the verified pack without the horses file, which goes up in scanned parts."""
     dest = out / "upload/corpus"
@@ -317,6 +331,7 @@ def make(a):
         raise Refused(f"dev 季數唔係四季：{list(seasons)}")
     columns = json.loads(r.FROZEN.read_text())["training_columns"]
     sources = source_paths(corpus)
+    sources["horses"] = strip_snapshot(sources["horses"], out / "derived/horses.jsonl.gz")
     upload = upload_corpus(corpus, out)
     specs, files = {}, {}
     for key, src in sources.items():
