@@ -415,6 +415,7 @@ def _official_slip(folder: Path, which: str, problems: list[str]) -> dict | None
         try:
             (folder / SLIP_ATTEMPT).touch(exist_ok=False)
             api.seal(path, slip)
+            _seal_prices(folder, slip, problems)
             return slip
         except api.AlreadySealed:
             pass                              # 同一刻另一個程序封咗：用佢嗰份
@@ -426,6 +427,45 @@ def _official_slip(folder: Path, which: str, problems: list[str]) -> dict | None
     except Exception as exc:  # noqa: BLE001
         problems.append(f"{folder.name}：封存檔讀唔到（{type(exc).__name__}: {exc}），呢場唔出單、結算會掛住")
         return None
+
+
+def _sydney_iso(value) -> str:
+    """封存單入面嘅時間（快照 key 冇時區 = 悉尼；開跑時間可能係 epoch）→ 有時區 ISO。"""
+    from datetime import datetime  # noqa: PLC0415
+    from zoneinfo import ZoneInfo  # noqa: PLC0415
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return datetime.fromtimestamp(value, ZoneInfo("Australia/Sydney")).isoformat()
+    parsed = datetime.fromisoformat(str(value).split("|")[0].replace("Z", "+00:00"))
+    return (parsed if parsed.tzinfo else parsed.replace(tzinfo=ZoneInfo("Australia/Sydney"))).isoformat()
+
+
+def _seal_prices(folder: Path, slip: dict, problems: list[str]) -> None:
+    """I429：第一次正式封單嗰刻，將每注實際位賠抄入四旺財共用嘅落注價封存。只抄唔揀；失敗只出聲。"""
+    try:
+        skills = str(Path(__file__).resolve().parents[2])
+        if skills not in sys.path:
+            sys.path.append(skills)
+        from shared_wong_choi import bet_price_seal  # noqa: PLC0415
+        bets = []
+        for race in slip["races"]:
+            candidates = [{"number": n, "name": name, "place_odds": odds, "role": role}
+                          for role, rows in (("top2", race["picks"]), ("watch", race["watch"]))
+                          for n, name, odds in rows]
+            for num, name, odds in race["bets"]:
+                bets.append({
+                    "bet_id": f"{slip['meeting']}|R{race['race']}|#{num}", "price": odds,
+                    "source": "sportsbet_place", "quoted_at": _sydney_iso(race["captured"]),
+                    "start": None if race["start"] is None else _sydney_iso(race["start"]),
+                    "selection": f"#{num} {name}", "side": "place",
+                    "ref": {"meeting": slip["meeting"], "race": race["race"], "number": num,
+                            "folder": str(folder), "snapshot": race["captured"]},
+                    "model_version": slip["strategy"], "prob": None,
+                    "second_quote": {"missing": "AU 出單只有 Sportsbet 位賠快照，冇同線第二莊報價"},
+                    "candidates": candidates})
+        if bets:
+            bet_price_seal.seal("au", slip["day"], bets)
+    except Exception as exc:  # noqa: BLE001 —— 診斷用，唔准阻出單
+        problems.append(f"{folder.name}：落注價封存失敗（{type(exc).__name__}: {exc}），注單照出、只影響收市價診斷")
 
 
 def bet_list(day: str, which: str = "first", *, exclude_meetings: set[str] | None = None,

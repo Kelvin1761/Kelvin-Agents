@@ -91,6 +91,11 @@ class SealTestCase(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         self.addCleanup(self._tmp.cleanup)
+        self._seal_tmp = tempfile.TemporaryDirectory()        # I429 落注價封存：唔准寫真資料根
+        self.addCleanup(self._seal_tmp.cleanup)
+        patcher = mock.patch.dict(os.environ, {"WC_BET_PRICE_SEAL_ROOT": self._seal_tmp.name})
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def issue(self, problems=None):
         return B.bet_list(DAY, "last", seal=True, problems=problems)
@@ -201,6 +206,31 @@ class IssueTests(SealTestCase):
         self.assertTrue(data["sealed"])
         self.assertEqual(data["pending"], [])
         self.assertEqual((data["stake"], data["ret"], data["hits"]), (2.0, 2.5, 1))
+
+    def test_first_issue_seals_bet_prices_once(self):
+        from shared_wong_choi import bet_price_seal
+        folder = meeting(self.root)
+        self.issue()
+        self.issue()                                   # 同日再出：用封存單，落注價唔會再寫
+        seals, _ = bet_price_seal.load("au", DAY)
+        self.assertEqual(sorted(seals), [f"{folder.name}|R1|#4", f"{folder.name}|R1|#7"])
+        row = seals[f"{folder.name}|R1|#4"]
+        self.assertEqual((row["price"], row["source"], row["side"]), (2.5, "sportsbet_place", "place"))
+        self.assertEqual(row["quoted_at"], syd(10, 5).isoformat())
+        self.assertEqual(row["start"], syd(12, 1).isoformat())
+        self.assertEqual(row["model_version"], B.STRATEGY_VERSION)
+        self.assertIn("missing", row["second_quote"])
+        self.assertEqual({c["number"] for c in row["candidates"]}, {4, 7})
+
+    def test_bet_price_seal_failure_never_blocks_issue(self):
+        from shared_wong_choi import bet_price_seal
+        folder = meeting(self.root)
+        problems = []
+        with mock.patch.object(bet_price_seal, "seal", side_effect=OSError("寫唔到")):
+            text = self.issue(problems)
+        self.assertIn("R1 ①#4 Alpha @2.5", text)
+        self.assertTrue((folder / B.SLIP_NAME).exists())
+        self.assertTrue(any("落注價封存失敗" in p and "注單照出" in p for p in problems))
 
     def test_preview_never_seals(self):
         folder = meeting(self.root)

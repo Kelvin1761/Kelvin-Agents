@@ -1684,6 +1684,73 @@ FEATURED_READ_ATTEMPTS = 3
 FEATURED_READ_RETRY_SECONDS = 0.5
 
 
+def _seal_featured_prices(target_date: str, snapshot: Path, records: list[dict], log: Any) -> None:
+    """I429：正式精選卡出嗰刻封存每注實際價、來源、報價時間，連同線 Ladbrokes 價、模型版本、機率同當日候選。
+
+    只抄唔揀（紀錄同張卡讀同一份首次發佈紀錄）；一注只封一次；失敗只記 log，唔阻出卡。"""
+    try:
+        from services.nba_tracking import _with_ladbrokes_single
+        from shared_wong_choi import bet_price_seal
+        day_records = [r for r in records if r.get("day") == target_date]
+        candidates = [{"game_tag": r.get("game_tag"), "player": r["legs"][0].get("player"),
+                       "market": r["legs"][0].get("market"), "side": r["legs"][0].get("side"),
+                       "ou_line": r["legs"][0].get("ou_line"), "price": r.get("odds"), "rule": r.get("rule"),
+                       "p_model": r.get("p_model"), "p_fair": r.get("p_fair"), "edge": r.get("edge")}
+                      for r in day_records]
+        bets = []
+        for record in day_records:
+            leg = record["legs"][0]
+            folder = snapshot.parent / record["snapshot_id"]
+            odds = json.loads((folder / f"Sportsbet_Odds_{record['game_tag']}.json").read_text(encoding="utf-8"))
+            quoted = market_ledger._aware(odds.get("extraction_time"), naive_tz=market_ledger.SYDNEY)
+            if quoted is None:
+                raise ValueError(f"{record['game_tag']}：Sportsbet 報價冇擷取時間")
+            lad = _with_ladbrokes_single([record], [folder])[0]
+            second = ({"source": "ladbrokes", "price": lad["ladbrokes_price"], "line": leg["ou_line"],
+                       "quoted_at": lad["ladbrokes_captured_at"]} if lad.get("ladbrokes_price")
+                      else {"missing": "同場快照冇同線同邊 Ladbrokes 單注價"})
+            bets.append({
+                "bet_id": record["id"], "price": record["odds"], "source": "sportsbet",
+                "quoted_at": quoted.isoformat(), "start": record.get("start_time_utc"),
+                "line": leg["ou_line"], "side": leg["side"],
+                "selection": f"{leg.get('player')} {leg.get('market')} {leg['side']} {leg['ou_line']:g}",
+                "ref": {"game_tag": record["game_tag"], "player": leg.get("player"), "market": leg.get("market"),
+                        "snapshot_id": record["snapshot_id"], "published_at": record.get("published_at"),
+                        "p_fair": record.get("p_fair")},
+                "model_version": str(record.get("rule") or "unknown") + "/" + str(record.get("official_source") or "unknown"),
+                "prob": record.get("p_model"), "second_quote": second, "candidates": candidates})
+        if bets:
+            result = bet_price_seal.seal("nba", target_date, bets)
+            log.step("bet_price_seal", "ok", written=result["written"], kept=result["kept"])
+    except Exception as exc:  # noqa: BLE001 — 診斷用，唔准阻出卡
+        log.step("bet_price_seal", "failed", error=f"{type(exc).__name__}: {exc}")
+
+
+def _note_featured_changes(target_date: str, folder: Path, rows: list[dict], log: Any) -> None:
+    """I429：精選原盤停盤或者轉線，喺落注價封存另寫一行連原因（只喺狀態啱啱轉嗰次寫）。失敗只記 log。"""
+    try:
+        from shared_wong_choi import bet_price_seal
+        state = featured_availability.read(folder)
+        reasons = {"withdrawn": "Sportsbet 收咗精選原盤（同場同項目其他球員仲有盤）",
+                   "line_moved": "Sportsbet 原線原邊冇咗，球員仲有其他線（轉線）"}
+        seen = {(n["bet_id"], n["kind"], datetime.fromisoformat(n["at"]))
+                for n in bet_price_seal.load("nba", target_date)[1]}
+        noted = 0
+        for record in rows:
+            entry = state.get(record.get("game_tag")) or {}
+            checks = entry.get("checks") or []
+            status = checks[-1].get("status") if checks else None
+            if status not in reasons or (len(checks) > 1 and checks[-2].get("status") == status):
+                continue
+            if (record["id"], status, datetime.fromisoformat(checks[-1]["at"])) in seen:
+                continue
+            bet_price_seal.note("nba", target_date, record["id"], status, reasons[status], at=checks[-1].get("at"))
+            noted += 1
+        log.step("bet_price_seal_notes", "ok", noted=noted)
+    except Exception as exc:  # noqa: BLE001 — 診斷用，唔准阻 refresh
+        log.step("bet_price_seal_notes", "failed", error=f"{type(exc).__name__}: {exc}")
+
+
 def _send_featured_card(target_date: str, snapshot: Path, log: Any) -> None:
     """EXP-20261110-01 大細盤精選紙上盤 card; a failure never blocks the betting card."""
     if target_date < FEATURED_START_DATE:
@@ -1692,12 +1759,15 @@ def _send_featured_card(target_date: str, snapshot: Path, log: Any) -> None:
         manifest = snapshot_manifest(snapshot)
         tags = set(manifest.get("game_tags") or [])
         bases = {}
+        records: list[dict] = []
         def read_picks(path: Path, *, published=False) -> tuple[list[dict], list[str]]:
             for attempt in range(FEATURED_READ_ATTEMPTS):
                 errors: list[str] = []
                 if published:
                     bases.clear()
-                    rows = featured_card.published_picks(PROJECT_ROOT, target_date, manifest, errors=errors, bases=bases)
+                    records.clear()
+                    rows = featured_card.published_picks(PROJECT_ROOT, target_date, manifest, errors=errors,
+                                                         bases=bases, records=records)
                 else:
                     rows = featured_card.snapshot_picks(path, errors=errors)  # legacy single-snapshot receipt
                 if not errors:
@@ -1710,6 +1780,7 @@ def _send_featured_card(target_date: str, snapshot: Path, log: Any) -> None:
         if unreadable and not picks:
             log.step("telegram_featured_card", "update_skipped_read_error", unreadable=sorted(unreadable), picks=0)
             return
+        _seal_featured_prices(target_date, snapshot, records, log)
         if (not unreadable and manifest.get("snapshot_role") == "production"
                 and manifest.get("completeness") == "complete" and not manifest.get("blocked_game_tags")
                 and tags and tags == bases.keys() and all(base["all_legacy"] for base in bases.values())):
@@ -1913,6 +1984,7 @@ def _check_featured_availability(
         newly = featured_availability.check(folder, picks, eligible_tags, now=check_now)
         log.step("featured_availability", "ok", checked=len(picks),
                  withdrawn=sorted(str(p.get("game_tag")) for p in newly))
+        _note_featured_changes(target_date, folder, rows, log)
         if not newly:
             return
         log.step("dashboard", _deploy("NBA Wong Choi featured market withdrawn", folder))

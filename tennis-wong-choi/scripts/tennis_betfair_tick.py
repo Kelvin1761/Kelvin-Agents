@@ -8,6 +8,10 @@ method). Writes only `betfair_markets`, `betfair_price_snapshots` and `betfair_r
 of closed markets, kept because TennisExplorer stopped carrying low-tier results 2026-12-16); the card,
 精選, dashboard and every replay never read them. Never sends Telegram (the 18:00 daily run sends the milestones) and never
 touches the daily run's lock or control-plane slots.
+
+I429 追加（2026-12-29）：同一班亦會為開賽前 15 分鐘內嘅精選場補一次 Sportsbet 報價（`late_sportsbet`，
+同 30 分鐘 preclose 班共用 `refresh_pre_start_markets`，只寫 preclose 表；每場最多一次），等收市價
+盡量貼近開賽。張卡、精選、重播照舊唔讀 preclose 表。
 """
 from __future__ import annotations
 
@@ -25,9 +29,11 @@ if str(PROJECT_DIR / "src") not in sys.path:
     sys.path.insert(0, str(PROJECT_DIR / "src"))
 
 try:  # package import under pytest
-    from .tennis_daily_schedule import LOG_DIR, _rotate, disk_headroom
+    from .tennis_daily_schedule import LOG_DIR, _rotate, disk_headroom, local_today
+    from .tennis_preclose_refresh import run_tick as preclose_tick
 except ImportError:  # direct script execution under launchd
-    from tennis_daily_schedule import LOG_DIR, _rotate, disk_headroom  # type: ignore
+    from tennis_daily_schedule import LOG_DIR, _rotate, disk_headroom, local_today  # type: ignore
+    from tennis_preclose_refresh import run_tick as preclose_tick  # type: ignore
 
 from tennis_wc.store.db import is_busy_error
 
@@ -68,6 +74,21 @@ def run_tick(conn, *, snapshot=None, results=None) -> dict:
     return out
 
 
+LATE_LEAD_MINUTES = 15   # 同本班間隔一樣：每場最後一個 tick（開賽前 0–15 分鐘）補一次
+
+
+def late_sportsbet(today: str, *, refresh=None) -> dict:
+    """開賽前 LATE_LEAD_MINUTES 分鐘內嘅精選場補一次 Sportsbet 價；已有就唔再抓。失敗只回報。"""
+    if os.environ.get("TENNIS_PRECLOSE_DISABLED") == "1":
+        return {"skipped": "TENNIS_PRECLOSE_DISABLED"}
+    if refresh is None:
+        from tennis_wc.sources.ingest_odds import refresh_pre_start_markets
+
+        def refresh(match_date):
+            return refresh_pre_start_markets(match_date, lead_min_minutes=0, lead_max_minutes=LATE_LEAD_MINUTES)
+    return preclose_tick(today, refresh=refresh)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.parse_args(argv)
@@ -94,6 +115,7 @@ def main(argv: list[str] | None = None) -> int:
             if not is_busy_error(exc):
                 raise
             summary = {"betfair_skipped": "database_busy"}
+        summary["sportsbet_late"] = late_sportsbet(local_today().isoformat())
         log("betfair tick " + json.dumps(summary, ensure_ascii=False, sort_keys=True))
     return 0
 
