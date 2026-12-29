@@ -12,8 +12,9 @@ against somebody else's match.
 """
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 import json
+from zoneinfo import ZoneInfo
 
 from tennis_wc.store.db import get_connection
 from tennis_wc.model.features.common import utc_now
@@ -28,6 +29,11 @@ PROVIDER_NAME = "tennisexplorer"
 MIN_PAIR_SCORE = 1.84
 # A second candidate this close to the best one makes the choice a coin flip.
 AMBIGUITY_MARGIN = 0.02
+# I439：TennisExplorer 結果頁按中歐時間分日（未用真頁核實，見交接）。原定開波時間只係估計：
+# 雨延／排後可以遲成 12 個鐘先開（原定前一日夜場），提早開好少，預 3 個鐘。
+SOURCE_TZ = ZoneInfo("Europe/Prague")
+LATE_START_SLACK = timedelta(hours=12)
+EARLY_START_SLACK = timedelta(hours=3)
 
 
 def ingest_tennisexplorer_results(
@@ -75,7 +81,7 @@ def _store_results(match_date: str, results: list[ParsedResult]) -> dict:
     with get_connection() as conn:
         fixtures = conn.execute(
             f"""
-            SELECT m.id, m.player_a_id, m.player_b_id,
+            SELECT m.id, m.player_a_id, m.player_b_id, m.start_time_utc,
                    pa.name AS player_a_name, pb.name AS player_b_name
             FROM matches m
             JOIN players pa ON pa.id = m.player_a_id
@@ -84,6 +90,7 @@ def _store_results(match_date: str, results: list[ParsedResult]) -> dict:
             """,
             tuple(window),
         ).fetchall()
+        fixtures = [f for f in fixtures if _start_fits_source_day(f["start_time_utc"], match_date)]
         if not fixtures:
             counts["unmatched"] += len(results)
             return counts
@@ -120,6 +127,23 @@ def _store_results(match_date: str, results: list[ParsedResult]) -> dict:
             )
             counts["imported"] += 1
     return counts
+
+
+def _start_fits_source_day(start_time_utc, match_date: str) -> bool:
+    """I439：TennisExplorer 個頁 = 來源時區（SOURCE_TZ）嗰日開波嘅比賽。場次開波時間（UTC）換做來源時區，
+    要喺嗰日之內（前面預 LATE_START_SLACK 俾延遲開波、後面預 EARLY_START_SLACK 俾提早開波）先可以配。
+    澳洲日子同歐洲日子跨午夜係正常，唔會被拒；冇開波時間（或者讀唔到）= 唔知，照舊靠名同歧義檢查。"""
+    if not start_time_utc:
+        return True
+    try:
+        start = datetime.fromisoformat(str(start_time_utc).replace("Z", "+00:00"))
+    except ValueError:
+        return True
+    if start.tzinfo is None:
+        return True
+    day_start = datetime.combine(date.fromisoformat(match_date), time(0), SOURCE_TZ)
+    day_end = day_start + timedelta(days=1)
+    return day_start - LATE_START_SLACK <= start < day_end + EARLY_START_SLACK
 
 
 def _best_fixture(result: ParsedResult, fixtures) -> tuple:
