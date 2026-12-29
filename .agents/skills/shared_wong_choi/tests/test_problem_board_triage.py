@@ -67,11 +67,11 @@ def test_fixed_red_flag_and_mock_telegram(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, 'racing_telegram', SimpleNamespace(send_message=lambda text, **kw: calls.append((text, kw)) or {'ok': True}))
     result = triage.run('2026-12-09', tmp_path, telegram=True)
     assert result['matched'][0]['fixed_reappeared'] is True
-    assert '修咗但仲出現' in calls[0][0]
-    assert calls[0][1] == {'audience': 'primary'}
+    assert not calls
+    assert '修咗但仲出現' in (tmp_path / 'bugs/daily/2026-12-09.md').read_text()
 
 
-def test_telegram_dedup_force_and_failed_retry(tmp_path, monkeypatch):
+def test_concurrent_and_forced_runs_stay_quiet(tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     calls = []
     def send(text, **kwargs):
@@ -81,16 +81,9 @@ def test_telegram_dedup_force_and_failed_retry(tmp_path, monkeypatch):
     day = '2026-01-02'
     with ThreadPoolExecutor(max_workers=4) as pool:
         list(pool.map(lambda _: triage.run(day, tmp_path, telegram=True), range(4)))
-    assert len(calls) == 1
     triage.run(day, tmp_path, telegram=True, force_telegram=True)
-    assert len(calls) == 2
-    monkeypatch.setitem(sys.modules, 'racing_telegram', SimpleNamespace(send_message=lambda *a, **k: {'ok': False}))
-    with pytest.raises(RuntimeError):
-        triage.run('2026-01-03', tmp_path, telegram=True)
-    assert '2026-01-03' not in json.loads((tmp_path / 'bugs/telegram_state.json').read_text())['sent_dates']
-    monkeypatch.setitem(sys.modules, 'racing_telegram', SimpleNamespace(send_message=send))
-    triage.run('2026-01-03', tmp_path, telegram=True)
-    assert len(calls) == 3
+    assert not calls
+    assert day in json.loads((tmp_path / 'bugs/telegram_state.json').read_text())['sent_domains']
 
 
 def test_heartbeat_today_failure_and_historical_rerun(tmp_path, monkeypatch):
@@ -262,18 +255,14 @@ def test_lookback_telegram_resends_only_for_new_domain(tmp_path, monkeypatch):
     calls = fake_telegram(monkeypatch)
     write_review(tmp_path, 'au', '2026-12-09', [finding('試閘負名次')])
     triage.run(None, tmp_path, telegram=True)
-    assert len(calls) == 1 and calls[0][1] == {'audience': 'primary'}
     triage.run(None, tmp_path, telegram=True)
-    assert len(calls) == 1  # 冇新 domain
     write_review(tmp_path, 'tennis', '2026-12-09', [finding('某網球異常')])
     triage.run(None, tmp_path, telegram=True)
-    assert len(calls) == 2
-    assert '某網球異常' in calls[1][0] and '新到調查檔：tennis' in calls[1][0]
-    assert '試閘負名次' not in calls[1][0].split('新到調查檔：tennis', 1)[0]
+    assert '某網球異常' in (tmp_path / 'bugs/daily/2026-12-09.md').read_text()
     state = json.loads((tmp_path / 'bugs/telegram_state.json').read_text())
     assert state['sent_domains']['2026-12-09'] == ['au', 'tennis']
     triage.run(None, tmp_path, telegram=True)
-    assert len(calls) == 2
+    assert not calls
 
 
 def test_lookback_multiple_days_single_message_and_none_when_empty(tmp_path, monkeypatch):
@@ -284,9 +273,8 @@ def test_lookback_multiple_days_single_message_and_none_when_empty(tmp_path, mon
     write_review(tmp_path, 'au', '2026-12-08', [finding('試閘負名次')])
     write_review(tmp_path, 'hkjc', '2026-12-09', [finding('某異常')])
     triage.run(None, tmp_path, telegram=True)
-    assert len(calls) == 1
-    assert '每日問題板 2026-12-08' in calls[0][0] and '每日問題板 2026-12-09' in calls[0][0]
-    assert '每日問題板 2026-12-10' not in calls[0][0]
+    assert not calls
+    assert all((tmp_path / f'bugs/daily/2026-12-{day}.json').exists() for day in ('08', '09', '10'))
 
 
 def test_lookback_ignores_legacy_run_date_sent_dates(tmp_path, monkeypatch):
@@ -296,9 +284,10 @@ def test_lookback_ignores_legacy_run_date_sent_dates(tmp_path, monkeypatch):
     triage.atomic_json(tmp_path / 'bugs/telegram_state.json', {'sent_dates': ['2026-12-09']})
     write_review(tmp_path, 'au', '2026-12-09', [finding('試閘負名次')])
     triage.run(None, tmp_path, telegram=True)
-    assert len(calls) == 1 and '每日問題板 2026-12-09' in calls[0][0]
+    assert not calls
     triage.run(None, tmp_path, telegram=True)
-    assert len(calls) == 1
+    assert not calls
+    assert json.loads((tmp_path / 'bugs/telegram_state.json').read_text())['sent_domains']['2026-12-09'] == ['au']
 
 
 def test_lookback_heartbeat_is_sydney_today(tmp_path, monkeypatch):
@@ -322,7 +311,7 @@ def test_lookback_bad_json_day_does_not_stop_others(tmp_path, monkeypatch):
     out = triage.run(None, tmp_path, telegram=True)
     assert list(out.errors) == ['2026-12-08']
     assert (tmp_path / 'bugs/daily/2026-12-09.json').exists()
-    assert len(calls) == 1 and '某異常' in calls[0][0]
+    assert not calls and '某異常' in (tmp_path / 'bugs/daily/2026-12-09.md').read_text()
     assert json.loads((tmp_path / 'bugs/last_run.json').read_text())['status'] == 'failed'
     with pytest.raises(json.JSONDecodeError):
         triage.run('2026-12-08', tmp_path)
@@ -383,7 +372,7 @@ def test_late_domain_candidates_survive_truncation(tmp_path, monkeypatch):
     triage.run(None, tmp_path, telegram=True)
     write_review(tmp_path, 'nba', '2026-12-09', [finding('籃球遲到異常')])
     triage.run(None, tmp_path, telegram=True)
-    assert len(calls) == 2 and '籃球遲到異常' in calls[1][0]
+    assert not calls and '籃球遲到異常' in (tmp_path / 'bugs/daily/2026-12-09.json').read_text()
 
 
 def test_new_domain_candidate_ranked_beyond_10_still_shown(tmp_path, monkeypatch):
@@ -395,7 +384,8 @@ def test_new_domain_candidate_ranked_beyond_10_still_shown(tmp_path, monkeypatch
     write_review(tmp_path, 'nba', '2026-12-09', [finding('籃球遲到異常')])
     write_review(tmp_path, 'hkjc', '2026-12-09', [finding(f'賽馬異常{chr(65 + i)}{i}') for i in range(12)])
     triage.run(None, tmp_path, telegram=True)
-    msg = calls[-1][0]
+    assert not calls
+    msg = (tmp_path / 'bugs/daily/2026-12-09.json').read_text()
     assert '籃球遲到異常' in msg and '賽馬異常' in msg
     assert len(json.loads((tmp_path / 'bugs/daily/2026-12-09.json').read_text())['candidates']) > 10
 
@@ -406,7 +396,7 @@ def test_force_single_day_keeps_new_domain_candidate(tmp_path, monkeypatch):
     write_review(tmp_path, 'au', '2026-12-09', [finding(f'賽馬異常{chr(65 + i)}{i}') for i in range(12)])
     write_review(tmp_path, 'tennis', '2026-12-09', [finding('網球遲到異常')])
     triage.run('2026-12-09', tmp_path, telegram=True, force_telegram=True)
-    assert '網球遲到異常' in calls[0][0] and '新到調查檔：tennis' in calls[0][0]
+    assert not calls and '網球遲到異常' in (tmp_path / 'bugs/daily/2026-12-09.json').read_text()
 
 
 def test_new_empty_domain_does_not_imply_old_candidates_are_new(tmp_path, monkeypatch):
@@ -416,11 +406,9 @@ def test_new_empty_domain_does_not_imply_old_candidates_are_new(tmp_path, monkey
     triage.run(None, tmp_path, telegram=True)
     write_review(tmp_path, 'tennis', '2026-12-09', [])
     triage.run(None, tmp_path, telegram=True)
-    msg = calls[-1][0]
-    assert '新到調查檔：tennis' in msg
-    assert '新到調查檔無未分類候選：tennis' in msg
-    assert '澳洲新候選' in msg
-    assert '可能無賽事，未核實' in msg
+    assert not calls
+    daily = json.loads((tmp_path / 'bugs/daily/2026-12-09.json').read_text())
+    assert 'tennis' not in daily['missing_domains'] and daily['candidates'][0]['example'] == '澳洲新候選'
 
 
 def test_first_single_day_send_keeps_every_domain_candidate(tmp_path, monkeypatch):
@@ -429,7 +417,7 @@ def test_first_single_day_send_keeps_every_domain_candidate(tmp_path, monkeypatc
     write_review(tmp_path, 'au', '2026-12-09', [finding(f'賽馬異常{chr(65 + i)}{i}') for i in range(12)])
     write_review(tmp_path, 'tennis', '2026-12-09', [finding('網球遲到異常')])
     triage.run('2026-12-09', tmp_path, telegram=True)
-    assert '網球遲到異常' in calls[0][0]
+    assert not calls and '網球遲到異常' in (tmp_path / 'bugs/daily/2026-12-09.json').read_text()
 
 def test_commit_date_converted_to_sydney(monkeypatch):
     def fake(iso):
@@ -555,3 +543,15 @@ def test_registry_syncs_changed_seed_regex_and_keeps_counts(tmp_path):
     assert got['AU-FORMLINE-TRIAL']['regex'] != '(?:試閘)'
     assert got['AU-FORMLINE-TRIAL']['count'] == 278 and got['AU-FORMLINE-TRIAL']['status'] == 'fixed'
     assert json.loads(path.read_text())['bugs'][0]['regex'] == got['AU-FORMLINE-TRIAL']['regex']
+
+
+def test_first_candidate_and_reappeared_followed_up_without_message(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(PATH.parents[1]))
+    from shared_wong_choi import board_intake
+    freeze_today(monkeypatch, '2026-12-10')
+    calls = fake_telegram(monkeypatch)
+    write_review(tmp_path, 'au', '2026-12-07', [finding('新故障')])
+    triage.run(None, tmp_path, telegram=True)
+    assert not calls
+    items = board_intake.collect(tmp_path, triage._sydney_now())['items']
+    assert any(i['title'] == '新故障' for i in items)

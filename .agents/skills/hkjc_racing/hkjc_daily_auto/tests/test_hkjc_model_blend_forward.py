@@ -122,7 +122,7 @@ def test_freeze_and_notification_once(monkeypatch, tmp_path):
     assert state['model_blend_judgments']['300'] == frozen
     assert state['model_blend_judgments']['700']['verdict'] == '未分到，維持現狀'
     assert '未有歷史重跑' in messages[-1]
-    assert len(messages) == 3
+    assert len(messages) == 2   # 300 場續跑只留收據，700 場欠歷史證據仍須核對
 
 
 def test_restored_run_counts_as_not_applied_and_matches_formal_review(tmp_path):

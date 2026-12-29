@@ -54,7 +54,7 @@ def test_no_backfill_and_empty_card(tmp_path):
     assert ep.outcome_rows(c, root=tmp_path) == []
 
 
-def test_milestone_freezes_once_and_does_not_retry_notification(tmp_path, monkeypatch):
+def test_milestone_freezes_once_and_retries_only_pending_notification(tmp_path, monkeypatch):
     monkeypatch.delenv("WC_TELEGRAM_DISABLE", raising=False)
     from contextlib import nullcontext
     from tennis_wc.publish import telegram
@@ -64,8 +64,8 @@ def test_milestone_freezes_once_and_does_not_retry_notification(tmp_path, monkey
     monkeypatch.setattr(db, 'get_connection', lambda: nullcontext(None))
     monkeypatch.setattr(ep, 'outcome_rows', lambda conn: [])
     calls = []
-    verdict = {'verdict': 'REJECT', 'evaluable': 1540, 'missing_rate': 0.2,
-               'overall': {'mean': 0.0, 'ci_low': -0.1, 'ci_high': 0.1}}
+    verdict = {'verdict': 'PASS', 'evaluable': 1540, 'missing_rate': 0.2,
+               'overall': {'mean': -0.05, 'ci_low': -0.1, 'ci_high': -0.01}}
     monkeypatch.setattr(earliest_price_eval, 'evaluate', lambda rows: calls.append(1) or verdict)
     sent = []
     def flaky_send(msg, audience):
@@ -73,23 +73,23 @@ def test_milestone_freezes_once_and_does_not_retry_notification(tmp_path, monkey
         sent.append((msg, audience))
         return len(sent) > 1
     monkeypatch.setattr(telegram, 'notify', flaky_send)
-    assert telegram.earliest_price_milestone(tmp_path) == 'REJECT'
+    assert telegram.earliest_price_milestone(tmp_path) == 'PASS'
     state = json.loads((tmp_path / telegram.FORWARD_STATE).read_text())
     assert 'sent_at' not in state['earliest_price:1540']
     assert '通知失敗' in telegram._earliest_price_note(1, 2, state)
-    verdict['verdict'] = 'KEEP'
-    assert telegram.earliest_price_milestone(tmp_path) == 'REJECT'
+    verdict['verdict'] = 'REJECT'
+    assert telegram.earliest_price_milestone(tmp_path) == 'PASS'
     assert telegram.earliest_price_milestone(tmp_path) is None
     assert calls == [1]
     assert len(sent) == 2 and sent[0] == sent[1] and sent[0][1] == 'primary'
 
     # 舊 state：發失敗嘅由凍結檔砌返訊息重發一次；發成功嘅唔郁。
     path = tmp_path / telegram.FORWARD_STATE
-    path.write_text(json.dumps({'earliest_price:1540': {'verdict': 'REJECT', 'sent_at': 'x', 'notify_failed': True}}))
-    assert telegram.earliest_price_milestone(tmp_path) == 'REJECT'
+    path.write_text(json.dumps({'earliest_price:1540': {'verdict': 'PASS', 'sent_at': 'x', 'notify_failed': True}}))
+    assert telegram.earliest_price_milestone(tmp_path) == 'PASS'
     assert telegram.earliest_price_milestone(tmp_path) is None
     assert len(sent) == 3 and sent[2] == sent[0] and 'notify_failed' not in path.read_text()
-    path.write_text(json.dumps({'earliest_price:1540': {'verdict': 'REJECT', 'sent_at': 'x'}}))
+    path.write_text(json.dumps({'earliest_price:1540': {'verdict': 'PASS', 'sent_at': 'x'}}))
     assert telegram.earliest_price_milestone(tmp_path) is None and len(sent) == 3 and calls == [1]
 
 
@@ -191,9 +191,25 @@ def test_corrupt_verdict_rejudged_and_atomic(tmp_path, monkeypatch, caplog):
     assert {dst.name for _, dst in calls} == {'earliest-price-verdict.json', telegram.FORWARD_STATE}
     assert 'corrupt' in caplog.text.lower()
     state = json.loads((tmp_path / telegram.FORWARD_STATE).read_text())
-    assert state['earliest_price:1540']['notification_pending'] is True
+    assert state['earliest_price:1540']['notification_pending'] is False
+    assert state['earliest_price:1540']['suppressed_at']
 
 
 def test_forward_board_note_displays_notification_failure():
     from tennis_wc.publish import telegram
     assert '通知失敗' in telegram._earliest_price_note(1, 2, {'earliest_price:1540': {'notify_failed': True}})
+
+
+def test_legacy_pending_conflicting_evidence_alerts_once_and_retries(tmp_path, monkeypatch):
+    from tennis_wc.publish import telegram
+    path = tmp_path / telegram.FORWARD_STATE
+    path.write_text(json.dumps({'earliest_price:1540': {'verdict': 'PASS', 'notify_failed': True}}))
+    before = path.read_bytes()
+    sent = []
+    monkeypatch.setattr(telegram, 'notify', lambda msg, audience: sent.append(msg) or len(sent) > 1)
+    telegram.earliest_price_milestone(tmp_path)
+    (tmp_path / 'earliest-price-verdict.json').write_text('{"verdict":"REJECT"}')
+    for _ in range(2):
+        telegram.earliest_price_milestone(tmp_path)
+    assert len(sent) == 2 and all('證據' in m and len(m.splitlines()) <= 5 for m in sent)
+    assert path.read_bytes() == before

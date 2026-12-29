@@ -404,14 +404,14 @@ def test_shadow_profile_with_rollback_gate_decision_is_decided(tmp_path):
     assert got["status"] == "ready"
 
 
-def test_rollback_gate_first_enough_still_notifies_once(tmp_path):
+def test_rollback_gate_retain_is_recorded_silently(tmp_path):
     key = "race_shape_legacy_unbounded"
     ledger_path = _ledger(tmp_path / "l.json", {key: {"active_races": 137, "races": 140,
                                                       "rollback_gate": {"status": "retain_experimental_live"}}}, [])
     state, sent = {}, []
     tracker.remind(state, root=tmp_path, ledger_path=ledger_path, notify=lambda m: sent.append(m) or True)
-    assert any("rollback gate 有判決" in m and "retain_experimental_live" in m for m in sent)
-    assert any("維持試上線（gate 判定）" in m and "決定留／退" not in m for m in sent)
+    assert not sent
+    assert state[tracker.STATE_KEY]["notified"][key] == "decided"
     n = len(sent)
     tracker.remind(state, root=tmp_path, ledger_path=ledger_path, notify=lambda m: sent.append(m) or True)
     assert len(sent) == n                                    # 只提一次
@@ -1153,8 +1153,8 @@ def test_foreign_standard_freezes_and_notifies_once(tmp_path, monkeypatch):
     notify = lambda message: messages.append(message) or True
     tracker.remind(state, root=tmp_path, ledger_path=None, notify=notify)
     tracker.remind(state, root=tmp_path, ledger_path=None, notify=notify)
-    assert len(messages) == 1
-    assert '保留試上線' in messages[0]
+    assert not messages
+    assert '保留試上線' in state[tracker.STATE_KEY]['judged'][test.key]['line']
 
 
 def test_foreign_field_scores_and_nonfinishers(tmp_path, monkeypatch):
@@ -1206,8 +1206,8 @@ def test_foreign_postrace_freezes_at_60_before_weekly(tmp_path, monkeypatch):
                         python='python3', out_dir=tmp_path, stamp=lambda: 'weekly')
     tracker.remind(state, root=tmp_path, ledger_path=None, notify=notify)
     assert state[tracker.STATE_KEY]['judged'][test.key]['count'] == 60
-    assert len(messages) == 1
-    assert '60 匹次' in messages[0]
+    assert not messages
+    assert '60 匹次' in state[tracker.STATE_KEY]['judged'][test.key]['line']
 
 
 def test_foreign_legacy_ready_marker_and_board_unit(tmp_path, monkeypatch):
@@ -1933,3 +1933,121 @@ def test_live_nights_meeting_root_listing_failure_requires_retry(tmp_path, monke
     assert tracker._live_nights(tmp_path) == (0, 0)
     assert tracker._READ_FAILURES
     tracker._READ_FAILURES.clear()
+
+
+def test_registered_frozen_decision_after_ready_receipt(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    sha = 'a' * 64
+    family = 'family'
+    folder = tmp_path / 'learning/forward/hkjc'
+    folder.mkdir(parents=True)
+    path = folder / (family + '.verdict.json')
+    arms = {aid: {'manifest': {'family_id': family, 'family_digest': sha, 'dsl': {'N': 400, 'min_days': 30}},
+                  'manifest_sha256': sha} for aid in ('up', 'down')}
+    def blind(args):
+        return {'arm_id': args[-1], 'manifest_sha256': sha, 'outcomes_visible': False,
+                'state': 'ready', 'counts': {'races': 400, 'days': 30}}
+    monkeypatch.setitem(sys.modules, 'hkjc_registered_forward', SimpleNamespace(registered=lambda: (arms, [], None), main=blind))
+    monkeypatch.setitem(sys.modules, 'hypothesis_judge', SimpleNamespace(control_root=lambda: tmp_path))
+    import io
+    from contextlib import redirect_stdout
+    def scan(timeout):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            exec(tracker._REGISTERED_CHILD, {})
+        obj = json.loads(buf.getvalue())
+        return obj['arms'], [], obj['statuses']
+    monkeypatch.setattr(sys, 'argv', ['child', str(Path(tracker.__file__).parents[2] / 'shared_wong_choi')])
+    monkeypatch.setattr(tracker, '_registered_child', scan)
+    monkeypatch.setattr(tracker, 'FORWARD_TESTS', ())
+    monkeypatch.setenv('WC_FORWARD_BOARD_ROOT', str(tmp_path))
+    state, sent = {}, []
+    def run():
+        tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda m: sent.append(m) or True)
+    run()
+    assert len(sent) == 2
+    sent.clear()
+    path.write_text(json.dumps({'state': 'evaluated', 'family_id': family, 'family_sha256': sha,
+        'evaluations': {a: {'verdict': v, 'statistics': {'races': 400, 'days': 30, 'delta_logloss': -.01,
+                        'ci_95': [-.02, -.001]}} for a, v in [('up', 'PASS'), ('down', 'NO_PASS')]}}))
+    run()
+    run()
+    assert len(sent) == 1 and 'PASS' in sent[0] and '-0.01' in sent[0] and len(sent[0].splitlines()) <= 5
+    assert {r['verdict'] for r in json.loads((tmp_path / 'hkjc.json').read_text())['tests']
+            if r['status'] == 'decided'} == {'PASS', 'NO_PASS'}
+    valid = path.read_bytes()
+    path.write_text('{}')
+    run()
+    run()
+    path.write_bytes(valid)
+    run()
+    assert len(sent) == 3 and all('證據' in m for m in sent[-2:])
+    path.unlink()
+    run()
+    run()
+    assert len(sent) == 5 and all('證據' in m for m in sent[-2:])
+
+
+def test_mature_evaluation_without_valid_evidence_retries(tmp_path, monkeypatch):
+    test = next(t for t in tracker.FORWARD_TESTS if t.kind == 'fix1213' and not t.decided)
+    monkeypatch.setattr(tracker, 'FORWARD_TESTS', (test,))
+    monkeypatch.setattr(tracker, '_registered_tests', lambda *a, **kw: ())
+    state = {tracker.STATE_KEY: {'fix1213_progress': {test.key: {'count': test.minimum, 'error': '評估結果非有限數值'}}}}
+    calls = []
+    for _ in range(3):
+        tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda msg: calls.append(msg) or len(calls) > 1)
+    assert len(calls) == 2 and all(str(test.minimum) in m and '核對' in m and len(m.splitlines()) <= 5 for m in calls)
+
+
+def test_unready_evidence_error_goes_to_board_and_flapping_does_not_resend(tmp_path, monkeypatch):
+    # 覆核甲4：未夠數嘅讀取錯誤唔發（總板 error → board_intake）；夠數同一原因時有時冇只發一次。
+    test = next(t for t in tracker.FORWARD_TESTS if t.kind == 'fix1213' and not t.decided)
+    monkeypatch.setattr(tracker, 'FORWARD_TESTS', (test,))
+    monkeypatch.setattr(tracker, '_registered_tests', lambda *a, **kw: ())
+    monkeypatch.setenv('WC_FORWARD_BOARD_ROOT', str(tmp_path))
+    progress = {test.key: {'count': test.minimum - 1, 'error': '讀唔到快照 3 場'}}
+    state = {tracker.STATE_KEY: {'fix1213_progress': progress}}
+    sent = []
+    run = lambda: tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda m: sent.append(m) or True)  # noqa: E731
+    run()
+    assert sent == []
+    row, = json.loads((tmp_path / 'hkjc.json').read_text())['tests']
+    assert row['status'] == 'error'
+    progress[test.key] = {'count': test.minimum, 'error': '讀唔到快照 3 場'}
+    run()
+    assert len(sent) == 1
+    progress[test.key] = {'count': test.minimum}                       # 一時恢復（未判）
+    run()
+    progress[test.key] = {'count': test.minimum + 1, 'error': '讀唔到快照 4 場'}   # 同一原因再出現
+    run()
+    assert sum('證據異常' in m for m in sent) == 1
+
+
+def test_frozen_withdrawal_supersedes_pending_maturity_message(tmp_path, monkeypatch):
+    test = _test('fix1213_s')
+    monkeypatch.setattr(tracker, 'FORWARD_TESTS', (test,))
+    monkeypatch.setattr(tracker, '_registered_tests', lambda *a, **kw: ())
+    state = {tracker.STATE_KEY: {'paired_pending': {test.key: {'message': '夠數，請判決'}},
+             'judged': {test.key: {'count': 40, 'line': '40 賽日 CI [-2, -1]，建議撤回',
+                                   'verdict': 'withdraw', 'first_enough_notify': True}}}}
+    sent = []
+    for _ in range(2):
+        tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda msg: sent.append(msg) or True)
+    assert len(sent) == 1 and '建議撤回' in sent[0] and '[-2, -1]' in sent[0]
+
+
+def test_paired_maturity_receipt_does_not_hide_later_withdrawal(tmp_path, monkeypatch):
+    test = _test('fix1213_s')
+    monkeypatch.setattr(tracker, 'FORWARD_TESTS', (test,))
+    monkeypatch.setattr(tracker, '_registered_tests', lambda *a, **kw: ())
+    state = {tracker.STATE_KEY: {'fix1213_progress': {test.key: {'count': test.minimum}}}}
+    sent = []
+    def run():
+        tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda msg: sent.append(msg) or True)
+    run()
+    assert len(sent) == 1
+    state[tracker.STATE_KEY]['judged'] = {test.key: {'count': 40, 'verdict': 'withdraw',
+        'line': '40 賽日 CI [-2, -1]，建議撤回', 'first_enough_notify': True}}
+    run()
+    run()
+    assert len(sent) == 2 and '[-2, -1]' in sent[1]

@@ -475,3 +475,74 @@ def test_history_request_in_board_and_notification(tmp_path):
         tracker.check(work_dir=tmp_path, tests=(test,), push=lambda m: sent.append(m) or True)
     assert len(sent) == 1 and note in sent[0]
     assert note in (tmp_path / "forward_tests/au.json").read_text()
+
+
+@pytest.mark.parametrize('verdict,roi,lower,expected', [('FAIL', -.406, -.551, 0), ('PASS', .12, .02, 1)])
+def test_exotic_notification_uses_frozen_result(tmp_path, verdict, roi, lower, expected):
+    t = next(t for t in tracker.FORWARD_TESTS if t.key == 'exotic_shadow')
+    (tmp_path / t.status_file).write_text(json.dumps({
+        'ready': True, 'races_collected': 995, 'report': {'total': {'all': {'bets': 995, 'roi': roi}}},
+        'evaluation': {'bets': 995, 'verdict': verdict, 'lower_95': lower}}))
+    (tmp_path / tracker.STATE_FILE).write_text(json.dumps({'notified': {t.key: {'count': 995, 'minimum': t.minimum}}}))
+    calls = []
+    for _ in range(2):
+        tracker.check(work_dir=tmp_path, push=lambda text: calls.append(text) or True, tests=(t,))
+    row, = json.loads((tmp_path / 'forward_tests/au.json').read_text())['tests']
+    assert (row['status'], row.get('verdict')) == ('decided', verdict)
+    assert all(word in row['note'] for word in ('995', f'{roi:+.1%}', f'{lower:+.1%}', verdict))
+    assert len(calls) == expected and all(verdict in m and len(m.splitlines()) <= 5 for m in calls)
+
+
+def test_exotic_roi_from_frozen_days_after_total_grows(tmp_path):
+    # 覆核甲1：凍結後 total 再加注、舊 state 冇 last，ROI 都要由 frozen_report 顯示。
+    t = next(t for t in tracker.FORWARD_TESTS if t.key == 'exotic_shadow')
+    (tmp_path / t.status_file).write_text(json.dumps({
+        'ready': True, 'races_collected': 1100, 'report': {'total': {'all': {'bets': 1100, 'roi': -.3}}},
+        'frozen_report': {'bets': 995, 'roi': -.406},
+        'evaluation': {'bets': 995, 'verdict': 'FAIL', 'lower_95': -.551, 'days': ['2026-12-18']}}))
+    calls = []
+    tracker.check(work_dir=tmp_path, push=lambda m: calls.append(m) or True, tests=(t,))
+    row, = json.loads((tmp_path / 'forward_tests/au.json').read_text())['tests']
+    assert row['status'] == 'decided' and 'ROI -40.6%' in row['note'] and '-55.1%' in row['note']
+    assert calls == []
+    # 反例：frozen_report 注數唔對 → 唔准亂報 ROI
+    (tmp_path / t.status_file).write_text(json.dumps({
+        'ready': True, 'races_collected': 1100, 'report': {'total': {'all': {'bets': 1100, 'roi': -.3}}},
+        'frozen_report': {'bets': 990, 'roi': -.5},
+        'evaluation': {'bets': 995, 'verdict': 'FAIL', 'lower_95': -.551, 'days': ['2026-12-18']}}))
+    (tmp_path / tracker.STATE_FILE).unlink()
+    tracker.check(work_dir=tmp_path, push=lambda m: calls.append(m) or True, tests=(t,))
+    row, = json.loads((tmp_path / 'forward_tests/au.json').read_text())['tests']
+    assert 'ROI 未封存' in row['note'] and calls == []
+
+
+@pytest.mark.parametrize('error_day,broken', [('2026-12-27', False), ('2026-12-18', True)])
+def test_exotic_late_settlement_error_does_not_mask_frozen_fail(tmp_path, error_day, broken):
+    # 覆核甲3：凍結後新賽日結算失敗唔遮凍結 FAIL；錯誤落喺凍結日子先當證據壞。
+    t = next(t for t in tracker.FORWARD_TESTS if t.key == 'exotic_shadow')
+    (tmp_path / t.status_file).write_text(json.dumps({
+        'ready': False, 'races_collected': 995, 'errors': [f'{error_day} Randwick: OSError: x'],
+        'frozen_report': {'bets': 995, 'roi': -.406},
+        'evaluation': {'bets': 995, 'verdict': 'FAIL', 'lower_95': -.551, 'days': ['2026-12-18']}}))
+    calls = []
+    item = tracker.check(work_dir=tmp_path, push=lambda m: calls.append(m) or True, tests=(t,))[t.key]
+    row, = json.loads((tmp_path / 'forward_tests/au.json').read_text())['tests']
+    if broken:
+        assert item['error'] and row['status'] == 'error' and len(calls) == 1
+    else:
+        assert not item['error'] and row['status'] == 'decided' and row['verdict'] == 'FAIL' and calls == []
+
+
+def test_exotic_contradictory_or_missing_evidence_alerts_once(tmp_path):
+    t = next(t for t in tracker.FORWARD_TESTS if t.key == 'exotic_shadow')
+    sent = []
+    status = {'ready': True, 'races_collected': 995, 'errors': ['missing settlement']}
+    for evaluation in [None, {'verdict': 'PASS', 'bets': 995, 'lower_95': -.551}]:
+        status['evaluation'] = evaluation
+        if evaluation:
+            status['errors'] = []
+        (tmp_path / t.status_file).write_text(json.dumps(status))
+        for _ in range(2):
+            item = tracker.check(work_dir=tmp_path, tests=(t,), push=lambda m: sent.append(m) or True)[t.key]
+            assert item['error'] and not item['done']
+    assert sent and all('證據' in m and len(m.splitlines()) <= 5 for m in sent)

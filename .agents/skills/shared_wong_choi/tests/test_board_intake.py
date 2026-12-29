@@ -36,7 +36,8 @@ def test_age_and_job_exclusion(tmp_path):
     put(tmp_path, 'data_health/alert_state.json', {'open': {
         'src:au:old': '2026-12-21', 'src:au:old 有效行': '2026-12-20', 'src:au:new': '2026-12-22', 'job:au:job': '2026-12-01'}})
     out = board_intake.collect(tmp_path, NOW)
-    assert [i['title'] for i in out['items']] == ['old、old 有效行']
+    # 門檻照舊：dead／error 開咗 ≥2 日先入維修隊；new 只開咗一日 → 板上觀察（覆核甲2）
+    assert [(i['title'], i['route']) for i in out['items']] == [('old、old 有效行', 'repair'), ('new', 'watch')]
     assert out['items'][0]['first_seen'] == '2026-12-20'
     assert 'broken' in out['items'][0]['evidence']
 
@@ -97,7 +98,9 @@ def test_typed_candidates_and_missing_daily(tmp_path):
     put(tmp_path, 'reviews/au/2026-12-22.investigate.json', {'cases': [
         {'findings_kept': [{'claim': 'broken field', 'type': 'model_misuse'}]}]})
     out = board_intake.collect(tmp_path, NOW)
-    assert not out['items'] and out['watch_only']['problem_board'] == 1
+    assert [(r['title'], r['route']) for r in out['items']] == [('broken field', 'opus')]
+    board_intake.intake(tmp_path, NOW)
+    assert 'broken field' in (tmp_path / 'self_repair/opus_inbox.jsonl').read_text()
     (tmp_path / 'bugs/daily/2026-12-22.json').unlink()
     assert board_intake.collect(tmp_path, NOW)['errors']['problem_board']
 
@@ -291,8 +294,13 @@ def test_digest_uses_the_problem_title(tmp_path, monkeypatch):
     sent = []
     monkeypatch.setitem(sys.modules, 'racing_telegram', types.SimpleNamespace(
         send_message=lambda text, audience: sent.append(text) or {'ok': True, 'status': 'sent'}))
+    assert not notice_intake.daily_digest(tmp_path, NOW + timedelta(hours=6)) and not sent
+    path, = (tmp_path / 'self_repair/ready').glob('*.json')
+    record = json.loads(path.read_text())
+    put(tmp_path, 'self_repair/needs_kelvin/' + path.name, {**record, 'status': 'needs_kelvin'})
     assert notice_intake.daily_digest(tmp_path, NOW + timedelta(hours=6))
-    assert 'au・repeat：唔會再重複' in sent[0] and '📋 每日資料健康' in sent[0]
+    assert len(sent) == 1 and 'au・repeat' in sent[0] and len(sent[0].splitlines()) == 1
+    assert not notice_intake.daily_digest(tmp_path, NOW + timedelta(days=1, hours=6))
 
 
 def test_candidate_last_seen_uses_collect_identity_fallback(tmp_path):
@@ -340,3 +348,108 @@ def test_confirmed_retired_gap_closes_queued_item_without_counting_as_healed(tmp
     put(tmp_path, 'learning/gap_report.json', report)
     board_intake.intake(tmp_path, NOW + timedelta(days=1))
     assert json.loads(marker.read_text(encoding='utf-8'))['status'] == 'retired_confirmed'
+
+
+def test_manual_rebuild_hands_off_old_single_candidate_and_fixed_reappearance_once(tmp_path):
+    empty(tmp_path)
+    day = '2026-12-12'
+    put(tmp_path, 'bugs/registry.json', {'bugs': []})
+    put(tmp_path, f'bugs/intake/{day}.json', 100)
+    put(tmp_path, f'bugs/daily/{day}.json', {'matched': [
+        {'id': 'old', 'domain': 'au', 'title': '漏欄', 'status': 'fixed', 'fixed_on': '2026-12-10',
+         'fixed_reappeared': True}], 'candidates': [{'domain': 'au', 'example': '新問題', 'count': 1}]})
+    put(tmp_path, f'reviews/au/{day}.investigate.json',
+        {'cases': [{'findings_kept': [{'type': 'data_gap', 'claim': '新問題'}]}]})
+    created = board_intake.intake(tmp_path, NOW)
+    # 維修門檻照舊（覆核甲2）：「修咗但仲出現」一定入維修隊；單次新候選只喺板上觀察，唔開單。
+    assert sorted(json.loads(Path(p).read_text())['board_item']['title'] for p in created) == ['漏欄']
+    assert not (tmp_path / f'bugs/intake/{day}.json').exists()
+    assert not board_intake.intake(tmp_path, NOW)
+    assert len(notice_intake.unfinished(tmp_path / 'self_repair')) == 1
+
+
+def test_uncorroborated_candidate_has_persistent_review(tmp_path):
+    empty(tmp_path)
+    day = '2026-12-23'
+    put(tmp_path, f'bugs/daily/{day}.json', {'candidates': [{'domain': 'au', 'count': 1, 'example': '冇證據'}]})
+    for _ in range(2):
+        assert not board_intake.intake(tmp_path, NOW)
+    row, = (tmp_path / 'self_repair/opus_inbox.jsonl').read_text().splitlines()
+    item = json.loads(row)
+    assert item['status'] == 'open' and '冇證據' in item['label'] and Path(item['diagnosis_path']).is_file()
+
+
+def test_problem_review_remains_for_opus_without_24_hour_kelvin_reminder(tmp_path):
+    from shared_wong_choi import opus_inbox
+    empty(tmp_path)
+    put(tmp_path, 'bugs/daily/2026-12-23.json', {'candidates': [
+        {'domain': 'nba', 'example': '需要分析', 'count': 1}]})
+    board_intake.intake(tmp_path, NOW)
+    sent = []
+    opus_inbox.follow_up(tmp_path, NOW + timedelta(hours=24), lambda m: sent.append(m) or True)
+    assert not sent
+    assert json.loads((tmp_path / 'self_repair/opus_inbox.jsonl').read_text())['status'] == 'open'
+
+
+def test_missing_domain_during_lookback_does_not_drop_pending_handoff(tmp_path):
+    from shared_wong_choi import problem_board_triage as triage
+    empty(tmp_path)
+    day = '2026-12-12'
+    review = f'reviews/nba/{day}.investigate.json'
+    put(tmp_path, review, {'cases': [{'findings_kept': [{'type': 'data_gap', 'claim': '少咗欄位'}]}]})
+    triage.run(day, tmp_path)
+    (tmp_path / review).unlink()
+    triage.run(day, tmp_path)
+    board_intake.intake(tmp_path, NOW)
+    rows = (tmp_path / 'self_repair/opus_inbox.jsonl').read_text().splitlines()
+    assert len(rows) == 1 and '少咗欄位' in json.loads(rows[0])['label']
+
+
+def test_candidate_needs_three_hits_in_three_days_and_watch_is_visible(tmp_path):
+    # 覆核甲2：資料類候選近三日合共 <3 次 → 板上觀察（唔開單）；≥3 次先入維修隊。第四日嘅次數唔計。
+    empty(tmp_path)
+    for day, count in (('2026-12-20', 5), ('2026-12-22', 1), ('2026-12-23', 1)):
+        put(tmp_path, f'bugs/daily/{day}.json', {'candidates': [
+            {'domain': 'au', 'example': 'broken field', 'normalized': 'brokenfield', 'count': count}]})
+        put(tmp_path, f'reviews/au/{day}.investigate.json', {'cases': [
+            {'findings_kept': [{'claim': 'broken field', 'type': 'data_gap'}]}]})
+    assert not board_intake.intake(tmp_path, NOW)
+    row = json.loads((tmp_path / 'self_repair/boards.json').read_text())['boards']['problem_board']
+    assert row['open'] == 1 and row['watch_only'] == 1 and '觀察' in row['items'][0]['status_text']
+    put(tmp_path, 'bugs/daily/2026-12-21.json', {'candidates': [
+        {'domain': 'au', 'example': 'broken field', 'normalized': 'brokenfield', 'count': 1}]})
+    put(tmp_path, 'reviews/au/2026-12-21.investigate.json', {'cases': [
+        {'findings_kept': [{'claim': 'broken field', 'type': 'data_gap'}]}]})
+    assert len(board_intake.intake(tmp_path, NOW)) == 1
+
+
+def test_board_review_closes_when_gone_and_reopens_on_return(tmp_path):
+    # 覆核丙：板上冇咗嘅 Opus 覆核項目收件；再出現就重開；板讀唔到就唔郁。
+    empty(tmp_path)
+    inbox = tmp_path / 'self_repair/opus_inbox.jsonl'
+    day = 'bugs/daily/2026-12-23.json'
+    put(tmp_path, day, {'candidates': [{'domain': 'au', 'count': 1, 'example': '冇證據'}]})
+    board_intake.intake(tmp_path, NOW)
+    (tmp_path / 'bugs/registry.json').write_text('{')                   # 板讀唔到 → 唔收件
+    put(tmp_path, day, {'candidates': []})
+    board_intake.intake(tmp_path, NOW)
+    assert json.loads(inbox.read_text())['status'] == 'open'
+    put(tmp_path, 'bugs/registry.json', {'bugs': []})
+    board_intake.intake(tmp_path, NOW)
+    assert json.loads(inbox.read_text())['status'] == 'resolved'
+    put(tmp_path, day, {'candidates': [{'domain': 'au', 'count': 1, 'example': '冇證據'}]})
+    board_intake.intake(tmp_path, NOW + timedelta(days=1))
+    row, = inbox.read_text().splitlines()
+    assert json.loads(row)['status'] == 'open'
+
+
+def test_handoff_with_missing_daily_and_another_corrupt_marker(tmp_path):
+    empty(tmp_path)
+    day = '2026-12-12'
+    put(tmp_path, f'bugs/intake/{day}.json', {'matched': [{'id': 'old', 'domain': 'au',
+        'title': '漏欄', 'status': 'fixed', 'fixed_reappeared': True, 'fixed_on': '2026-12-10'}], 'candidates': []})
+    bad = tmp_path / 'bugs/intake/2026-12-23.json'
+    bad.write_text('{')
+    created = board_intake.intake(tmp_path, NOW)
+    assert len(created) == 1 and json.loads(Path(created[0]).read_text())['board_item']['identity'] == 'old'
+    assert bad.exists() and not board_intake.intake(tmp_path, NOW)

@@ -152,8 +152,12 @@ def test_forward_board_lists_max_disagree20(tmp_path, monkeypatch, conn):
     monkeypatch.setattr(F, "picks_with_results", lambda c, **kw: [])
     monkeypatch.setattr(S, "picks_with_results", lambda c, arm, **kw: [])
     monkeypatch.setattr(SF, "picks_with_results", lambda c: [])
+    (tmp_path / T.FORWARD_STATE).write_text(json.dumps({'earliest_price:1540': {
+        'verdict': 'REJECT', 'message': '1540 場，95% CI [-0.01, +0.02]，判決 REJECT。'}}))
     T.publish_forward_board(tmp_path)
     tests = json.loads((tmp_path / "board" / "tennis.json").read_text())["tests"]
+    price = next(t for t in tests if t['key'] == 'earliest_price')
+    assert price['status'] == 'decided' and price['verdict'] == 'REJECT' and '95% CI' in price['note']
     row = next(t for t in tests if t["key"] == "shadow_max_disagree20")
     assert row["experiment"] == "EXP-20261125-10" and "20pp" in row["label"]
 
@@ -212,7 +216,10 @@ def test_cap_milestone_verdict_and_freeze(conn, tmp_path, monkeypatch, upper, ex
     monkeypatch.setattr(T, "notify", lambda message, **kw: sent.append((message, kw)) or True)
     assert T.shadow_forward_milestones(tmp_path)["no_odds_cap"] == expected
     assert T.shadow_forward_milestones(tmp_path)["no_odds_cap"] is None
-    assert len(sent) == 1 and sent[0][1]["audience"] == "primary"
+    if upper < 0:
+        assert len(sent) == 1 and sent[0][1]["audience"] == "primary"
+    else:
+        assert not sent
 
 
 def test_cap_dashboard_label():
@@ -309,13 +316,13 @@ def test_live_max20_milestones_once(tmp_path, monkeypatch, conn):
     monkeypatch.setattr(T, "notify", lambda msg, audience: sent.append((msg, audience)) or True)
     assert T.shadow_forward_milestones(tmp_path)["pre_max20"] == "保留"
     assert T.shadow_forward_milestones(tmp_path)["pre_max20"] is None
-    assert any("未分到" in msg for msg, _ in sent)
+    assert not sent
     cmp.pop("verdict_note")
     cmp["live"]["settled"] = 2500
     cmp["verdict"] = "建議撤回"
     assert T.shadow_forward_milestones(tmp_path)["pre_max20"] == cmp["verdict"]
     assert T.shadow_forward_milestones(tmp_path)["pre_max20"] is None
-    assert len([m for m, a in sent if "pre_max20" in m and a == "primary"]) == 2
+    assert len([m for m, a in sent if "pre_max20" in m and a == "primary"]) == 1
 
 
 def test_live_max20_paired_comparison_excludes_pending_day(monkeypatch, conn):
@@ -551,7 +558,7 @@ def test_disabled_milestone_retries_after_enable(tmp_path, monkeypatch, conn):
     monkeypatch.setattr(db, 'get_connection', fake_conn)
     monkeypatch.setattr(S, 'live_max20_comparison', lambda _: {
         'live': {'settled': 600}, 'roi_diff': -.01, 'ci_low': -.1,
-        'ci_high': .1, 'verdict': '保留'})
+        'ci_high': -.001, 'verdict': '建議撤回'})
     monkeypatch.setenv('WC_TELEGRAM_DISABLE', '1')
     T.shadow_forward_milestones(tmp_path)
     state = json.loads((tmp_path / T.FORWARD_STATE).read_text())
@@ -613,12 +620,12 @@ def test_shadow_verdict_frozen_at_first_milestone(tmp_path, monkeypatch, conn):
     assert T.shadow_forward_milestones(tmp_path)["cap3"] == "REJECT"
     now.update(rows=rows(115, 260), ok=True)
     assert F.forward_verdict(F.performance(now["rows"])) == "CONTINUE_TO_600"
-    assert T.shadow_forward_milestones(tmp_path)["cap3"] == "REJECT"
-    assert len(sent) == 2 and sent[0] == sent[1] and T.shadow_forward_milestones(tmp_path)["cap3"] is None
+    assert T.shadow_forward_milestones(tmp_path)["cap3"] is None
+    assert not sent
     state = json.loads((tmp_path / T.FORWARD_STATE).read_text())["cap3:250"]
     assert state["settled"] == len(state["sample"]) == 250 and state["performance"]["roi"] == pytest.approx(-.16)
     shown = board()   # 終判凍結：只用凍結內容，唔再讀最新帳
-    assert (shown["verdict"], shown["status"], shown["count"]) == ("REJECT", "stop", 250)
+    assert (shown["verdict"], shown["status"], shown["count"]) == ("REJECT", "decided", 250)
     assert shown["roi"] == pytest.approx(-.16) and "260" not in shown["note"]
 
     now["rows"] = rows(455, 600)
@@ -657,7 +664,9 @@ def test_pending_frozen_verdict_that_does_not_recompute_is_never_sent(tmp_path, 
                           "performance": {"settled": 250, "ci_low": -0.1, "ci_high": 0.1}}}
     (tmp_path / T.FORWARD_STATE).write_text(json.dumps(state))
     assert T.shadow_forward_milestones(tmp_path)["cap3"] is None
-    assert not sent and json.loads((tmp_path / T.FORWARD_STATE).read_text()) == state
+    assert T.shadow_forward_milestones(tmp_path)["cap3"] is None
+    assert len(sent) == 1 and "證據無法核實" in sent[0]
+    assert json.loads((tmp_path / T.FORWARD_STATE).read_text()) == state
 
 
 def test_shadow_terminal_is_per_arm_and_bad_state_isolated(tmp_path, monkeypatch):
@@ -875,4 +884,5 @@ def test_cap3_final_keeps_legacy_comparison_and_reports_observed_state_failures(
         assert "有 2 輪狀態讀唔到，同期對照可能唔齊" in message
     else:
         assert "輪狀態讀唔到" not in message
-    assert state["cap3:250"]["message"] == message
+    assert "預先登記判決" in state["cap3:250"]["message"]
+    assert len(message.splitlines()) <= 5

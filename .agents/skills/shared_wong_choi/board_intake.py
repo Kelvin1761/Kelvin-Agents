@@ -1,7 +1,7 @@
 """將每日資料健康、問題板、改善空間、前向測試嘅問題自動交畀維修隊（K121）。
 
 每日覆盤捉到嘅資料錯漏由 problem_board_triage 匯入問題板，所以經問題板跟。長期低填充欄位、舊 REJECT 同假設
-由自學系統負責，呢度只計數。前向測試夠數只會列做「等 Kelvin」，永遠唔會自己判。
+由自學系統負責，呢度只計數。前向測試由 tracker 判決，呢度接證據異常同待人手核對項目。
 """
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 DOMAINS = ('au', 'hkjc', 'nba', 'tennis')
 SYDNEY = ZoneInfo('Australia/Sydney')
 DATA_TYPES = {'extraction_error', 'data_gap'}     # 新候選要全部係呢兩類先入維修隊
+REPEAT_DAYS, REPEAT_MIN = 3, 3                    # 新候選近三日合共 ≥3 次先入維修隊
 
 
 def _key(board, *parts):
@@ -30,7 +31,28 @@ def _candidate_identity(row):
     return row.get('normalized') or normalize(row.get('example') or '')
 
 
-def collect(control, now):
+def _health_identity(alarm):
+    if alarm.startswith('src:'):
+        _, domain, source = alarm.split(':', 2)
+        return domain, re.split(r'[\s（(]', source)[0]
+    return (alarm.split(':', 2)[1] if alarm.startswith(('runtime:', 'field:')) else 'system'), alarm
+
+
+def health_key(alarm):
+    return _key('data_health', *_health_identity(alarm))
+
+
+def health_results(control):
+    """維修隊已經有處理結果嘅日期；排緊隊／未開工唔算。"""
+    results = {}
+    for incident, item in _incidents(Path(control) / 'self_repair'):
+        if item['board'] == 'data_health' and incident.get('status') in (
+                'ready', 'saving', 'saved', 'verified', 'no_fix', 'needs_kelvin', 'needs_opus', 'regressed', 'unconfirmed'):
+            results[item['key']] = max(results.get(item['key'], ''), incident['incident_id'][:10])
+    return results
+
+
+def collect(control, now, extra_days=()):
     """Return items, per-board errors, source dates and watch-only counts; no writes."""
     root = Path(control)
     today = now.astimezone(SYDNEY).date()
@@ -49,7 +71,10 @@ def collect(control, now):
             return None
 
     def add(board, domain, identity, title, evidence, first_seen, route='repair', **extra):
-        result['items'].append({'key': _key(board, domain, identity), 'board': board, 'domain': domain,
+        # 同一個修正之後嘅復發只開一單；唔好畀上一次修正嘅 14 日冷卻期擋住。
+        episode = extra.get('fixed_on')
+        key = _key(board, domain, identity, episode) if episode else _key(board, domain, identity)
+        result['items'].append({'key': key, 'board': board, 'domain': domain,
                                 'title': title, 'identity': identity, 'evidence': evidence, 'route': route, 'first_seen': first_seen, **extra})
 
     health_path = root / 'data_health' / 'latest.json'
@@ -57,14 +82,17 @@ def collect(control, now):
     state = read(root / 'data_health' / 'alert_state.json', 'data_health')
     if health is not None and state is not None:
         result['source_dates']['data_health'] = health.get('date')
+        if state.get('date') and state['date'] != health.get('date'):
+            result['errors']['data_health'].append('latest.json and alert_state dates disagree')
         opened = state.get('open')
         rows = health.get('sources')
         broken = {}                                     # 同一供應商幾項一齊壞 = 一件事，唔好開幾張單
+        watched = {}                                    # 未到維修門檻（warn／開咗未夠兩日）：只喺板上跟，唔開單
         if not isinstance(opened, dict) or not isinstance(rows, list):
             result['errors']['data_health'].append('invalid sources or alert_state.open')
-        else:
+        elif not result['errors']['data_health']:
             for row in rows:
-                if not isinstance(row, dict) or row.get('status') not in ('dead', 'error'):
+                if not isinstance(row, dict) or row.get('status') not in ('dead', 'error', 'warn'):
                     continue
                 domain, source = row.get('domain'), row.get('source')
                 if not isinstance(domain, str) or not isinstance(source, str):
@@ -78,12 +106,33 @@ def collect(control, now):
                 except (TypeError, ValueError):
                     result['errors']['data_health'].append(f'invalid first_seen: {domain}/{source}')
                     continue
-                if age >= 2:
-                    broken.setdefault((domain, re.split(r'[\s（(]', source)[0]), []).append(
+                if age >= 0:
+                    # 維修門檻照舊：dead／error 而且開咗 ≥2 日先入維修隊（Kelvin 2026-12-29：唔准放寬）
+                    target = broken if row['status'] in ('dead', 'error') and age >= 2 else watched
+                    target.setdefault(_health_identity(f'src:{domain}:{source}'), []).append(
                         (first, source, f'{source} {row["status"]} {row.get("error") or ""}'.strip()))
+            # Telegram 唔再逐件發：其餘警報（欄位、排程、runtime 等）收落板上觀察，唔入維修隊；
+            # 實驗記錄未入 main 要人手 merge，交 Opus 收件匣。
+            for alarm, detail in (state.get('details') or {}).items():
+                if alarm.startswith('src:') or alarm not in opened:
+                    continue
+                domain, identity = _health_identity(alarm)
+                route = 'opus' if alarm == 'experiments:missing' else 'watch'
+                add('data_health', domain, identity, str(detail), f'data_health/latest.json: {alarm}', opened[alarm],
+                    route, alarm=alarm, path=str(health_path))
         for (domain, provider), group in broken.items():
             add('data_health', domain, provider, '、'.join(source for _, source, _ in group),
                 'data_health/latest.json: ' + '；'.join(text for _, _, text in group), min(first for first, _, _ in group))
+        for (domain, provider), group in watched.items():
+            if (domain, provider) not in broken:            # 同一供應商已開單就唔重複
+                add('data_health', domain, provider, '、'.join(source for _, source, _ in group),
+                    'data_health/latest.json: ' + '；'.join(text for _, _, text in group),
+                    min(first for first, _, _ in group), 'watch')
+
+    if health is None and isinstance(state, dict) and 'check:daily_run' in (state.get('open') or {}):
+        alarm = 'check:daily_run'
+        add('data_health', 'system', alarm, state['details'][alarm], 'data_health/alert_state.json',
+            state['open'][alarm], alarm=alarm)
 
     reg = read(root / 'bugs' / 'registry.json', 'problem_board')
     if reg is not None:
@@ -114,22 +163,36 @@ def collect(control, now):
                 if recent and bug.get('id') and bug.get('domain') and bug.get('title'):
                     add('problem_board', bug['domain'], bug['id'], bug['title'],
                         f'bugs/registry.json: {bug["id"]} {bug["status"]}; ' + ', '.join(sorted(recent)),
-                        bug.get('first_seen') or min(recent), bug_status=bug['status'])
+                        bug.get('first_seen') or min(recent), bug_status=bug['status'],
+                        fixed_on=fixed_on if bug['status'] == 'fixed' else None)
     # Candidate identity uses the same normalization as the daily registry.
-    from .problem_board_triage import normalize
+    from .problem_board_triage import LOOKBACK_DAYS, normalize
     candidates = {}
     daily_present = []
-    for offset in range(3):
-        day = (today - timedelta(days=offset)).isoformat()
+    days = [(today - timedelta(days=offset)).isoformat() for offset in range(LOOKBACK_DAYS + 1)]
+    for day in dict.fromkeys([*days, *extra_days]):
         path = root / 'bugs' / 'daily' / f'{day}.json'
-        if not path.exists():
-            daily_present.append(False)
-            continue
-        daily_present.append(True)
-        daily = read(path, 'problem_board')
+        present = path.exists()
+        daily_present.append(present)
+        daily = read(path, 'problem_board') if present or day in extra_days else None
+        # intake 已讀取嘅版本同稍後清 marker 嘅版本要一致。
+        if isinstance(extra_days, dict) and day in extra_days:
+            try:
+                handoff = json.loads(extra_days[day])
+            except (ValueError, UnicodeError) as exc:
+                result['errors']['problem_board'].append(f'bugs/intake/{day}.json: {exc}')
+                handoff = None
+            if isinstance(handoff, dict):
+                daily = handoff
         if daily is None:
             continue
         result['source_dates']['problem_board'] = max(day, result['source_dates'].get('problem_board', ''))
+        for bug in daily.get('matched', []):
+            if (isinstance(bug, dict) and all(bug.get(k) for k in ('id', 'domain', 'title'))
+                    and bug.get('status') == 'fixed' and bug.get('fixed_reappeared') is True
+                    and not any(i['board'] == 'problem_board' and i['identity'] == bug['id'] for i in result['items'])):
+                add('problem_board', bug['domain'], bug['id'], bug['title'],
+                    f'{path.relative_to(root)}: 修咗但仲出現', day, bug_status='fixed', fixed_on=bug.get('fixed_on'))
         rows = daily.get('candidates')
         if not isinstance(rows, list):
             result['errors']['problem_board'].append(f'{path.relative_to(root)}: invalid candidates')
@@ -143,42 +206,40 @@ def collect(control, now):
                 result['errors']['problem_board'].append(f'{path.relative_to(root)}: invalid domain')
                 continue
             ident = _candidate_identity(row)
+            try:
+                count = int(row.get('count', 0))
+                if count <= 0:
+                    raise ValueError('non-positive count')
+            except (TypeError, ValueError):
+                result['errors']['problem_board'].append(f'{path.relative_to(root)}: invalid count')
+                continue
+            entry = candidates.setdefault((domain, ident), {'count': 0, 'recent': 0, 'title': row['example'], 'first': day,
+                                                            'path': str(path), 'route': 'repair'})
+            entry['count'] += count
+            if day in days[:REPEAT_DAYS] or day in extra_days:   # 維修門檻照舊：近三日（或者交接日）合共 ≥3 次
+                entry['recent'] += count
+            entry['first'] = min(entry['first'], day)
             investigation = root / 'reviews' / domain / f'{day}.investigate.json'
-            if not investigation.exists():
-                result['watch_only']['problem_board'] += 1
-                continue
             report = read(investigation, 'problem_board')
-            if report is None:
-                continue
-            cases = report.get('cases')
-            if not isinstance(cases, list):
-                result['errors']['problem_board'].append(f'{investigation.relative_to(root)}: invalid cases')
-                continue
-            if any(not isinstance(case, dict) or not isinstance(case.get('findings_kept', []), list) for case in cases):
-                result['errors']['problem_board'].append(f'{investigation.relative_to(root)}: invalid findings')
+            cases = (report or {}).get('cases')
+            if not isinstance(cases, list) or any(
+                    not isinstance(case, dict) or not isinstance(case.get('findings_kept', []), list) for case in cases):
+                entry['route'] = 'opus'
+                if report is not None:
+                    result['errors']['problem_board'].append(f'{investigation.relative_to(root)}: invalid findings')
                 continue
             types = {finding.get('type') for case in cases
                      for finding in case.get('findings_kept', []) if isinstance(finding, dict)
                      and normalize(str(finding.get('claim') or finding.get('field') or '（無文字）')) == ident}
             if not types or not types <= DATA_TYPES:
-                result['watch_only']['problem_board'] += 1
-                continue
-            try:
-                count = int(row.get('count', 0))
-                if count < 0:
-                    raise ValueError('negative count')
-            except (TypeError, ValueError):
-                result['errors']['problem_board'].append(f'{path.relative_to(root)}: invalid count')
-                continue
-            entry = candidates.setdefault((domain, ident), {'count': 0, 'title': row['example'], 'first': day})
-            entry['count'] += count
-            entry['first'] = min(entry['first'], day)
+                entry['route'] = 'opus'
     if not any(daily_present[:2]):
         result['errors']['problem_board'].append('bugs/daily: 最近兩日都缺檔')
     for (domain, ident), entry in candidates.items():
-        if entry['count'] >= 3:
-            add('problem_board', domain, 'candidate:' + ident, entry['title'],
-                f"bugs/daily: 近三日 {entry['count']} 次；已對照調查類型", entry['first'])
+        # 未分類（冇調查／唔係純資料類）→ Opus 收件匣；資料類但次數未夠 → 板上觀察；夠次數 → 維修隊。
+        route = 'watch' if entry['route'] == 'repair' and entry['recent'] < REPEAT_MIN else entry['route']
+        add('problem_board', domain, 'candidate:' + ident, entry['title'],
+            f"bugs/daily: 回看期 {entry['count']} 次", entry['first'], route, path=entry['path'])
 
     gap = read(root / 'learning' / 'gap_report.json', 'gaps')
     if gap is not None:
@@ -254,17 +315,28 @@ def intake(control, now):
         state_path = root / 'boards-state.json'
         state = notice_intake._load(state_path, {})
         pending, handled, daily = (state.setdefault(k, {}) for k in ('pending', 'handled', 'daily'))
-        found = collect(control, now)
+        from shared_wong_choi import opus_inbox, problem_board_triage
+        markers = {p.stem: p.read_bytes() for p in (control / 'bugs/intake').glob('????-??-??.json')}
+        found = collect(control, now, extra_days=markers)
+        for item in found['items']:
+            if item['route'] == 'opus':
+                cause = ('未能確認屬純資料故障，請覆核調查檔' if item['board'] == 'problem_board'
+                         else '實驗記錄未入 origin/main，請核對 experiment_branches.missing 再 merge')
+                opus_inbox.put(control, item['key'], item['domain'] + '・' + item['title'], cause, item['path'], now)
         live = {item['key']: item for item in found['items'] if item['route'] == 'repair'}
+        review_only = {item['key'] for item in found['items'] if item['route'] == 'opus'}
+        # 板上已經冇咗（好返或者轉咗路由）嘅收件匣項目收件；嗰塊板讀唔到就唔郁（覆核丙：唔好無限累積）
+        opus_inbox.close_board_items(control, review_only,
+                                     {b for b in ('problem_board', 'data_health') if not found['errors'][b]}, now)
         # 排緊隊而板上已經冇咗（好返，或者前向測試已夠數改由 Kelvin 決定）就收單；嗰份板讀唔到就唔好當好返
         for key, entry in list(pending.items()):
-            if (key not in live and _readable(found, entry['item'])
-                    and (entry['item']['board'] != 'gaps' or _clean_since(control, entry['item'], now) is not None
+            if key in review_only or (key not in live and not _review_ticket(entry['item']) and _readable(found, entry['item'])
+                    and (entry['item']['board'] not in ('gaps', 'data_health') or _clean_since(control, entry['item'], now) is not None
                          or _retired(control, entry['item']))):      # 已確認退役：收單，但唔當修好
                 del pending[key]
         for path, item in _unfinished(root):
-            if (item['key'] not in live and _readable(found, item)
-                    and (item['board'] != 'gaps' or _clean_since(control, item, now) is not None or _retired(control, item))):
+            if item['key'] in review_only or (item['key'] not in live and not _review_ticket(item) and _readable(found, item)
+                    and (item['board'] not in ('gaps', 'data_health') or _clean_since(control, item, now) is not None or _retired(control, item))):
                 retired = item['board'] == 'gaps' and _clean_since(control, item, now) is None
                 notice_intake._atomic(notice_intake.done_marker(path),
                                       {'status': 'retired_confirmed' if retired else 'cleared_on_board'})
@@ -287,10 +359,20 @@ def intake(control, now):
         _close_bugs(control, root, state)
         notice_intake._atomic(state_path, state)
         notice_intake._atomic(root / 'boards.json', _status(root, found, pending, now))
+        if markers and not found['errors']['problem_board']:
+            with problem_board_triage.locked(control):
+                for day, version in markers.items():
+                    path = control / 'bugs/intake' / (day + '.json')
+                    if path.read_bytes() == version:
+                        path.unlink()
     return created
 
 
 ACTIVE = ('ready', 'saving', 'saved', 'needs_kelvin')
+
+
+def _review_ticket(item):
+    return item['board'] == 'problem_board' and (item.get('bug_status') == 'fixed' or item['identity'].startswith('candidate:'))
 
 
 def _readable(found, item):
@@ -384,7 +466,13 @@ def _status(root, found, pending, now):
         progress[key] = ('queued', '排緊隊', entry['item'])
     for item in found['items']:
         boards[item['board']]['open'] += 1
-        if item['route'] == 'kelvin':
+        if item['route'] == 'opus':
+            progress[item['key']] = ('working', '等 Opus 核對調查類型' if item['board'] == 'problem_board'
+                                     else '等 Opus 跟進', item)
+        elif item['route'] == 'watch':
+            boards[item['board']]['watch_only'] += 1
+            progress.setdefault(item['key'], (None, '系統觀察緊，未到入維修隊門檻', item))
+        elif item['route'] == 'kelvin':
             progress[item['key']] = ('needs_kelvin', '夠數，等你決定', item)
         else:
             progress.setdefault(item['key'], ('failed', '開過單但冇結果紀錄', item))
@@ -484,6 +572,9 @@ def _clean_since(control, item, now):
         return None
     if board == 'data_health':
         report = _load(control, 'data_health/latest.json')
+        if item.get('alarm'):
+            observed = _load(control, 'data_health/alert_state.json').get('observed', {})
+            return _parse(report['generated_at']) if observed.get(item['alarm']) == 'ok' else None
         rows = [r for r in report['sources'] if r.get('domain') == domain
                 and re.split(r'[\s（(]', str(r.get('source')))[0] == item['identity']]
         if not rows or any(r.get('status') != 'ok' for r in rows):      # 休季／警告都唔算見到好返

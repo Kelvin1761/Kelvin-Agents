@@ -37,6 +37,9 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[4] / ".agents/skills"))
+from shared_wong_choi.forward_notice import quiet_verdict, short_message
+
 STATE_KEY = "forward_tracker"
 
 
@@ -779,6 +782,8 @@ _REGISTERED_CHILD = r"""
 import json, sys
 sys.path.insert(0, sys.argv[1])
 import hkjc_registered_forward as runner
+from forward_notice import registered_judgment
+from hypothesis_judge import control_root
 arms, rejected, error = runner.registered()
 if error:
     raise SystemExit("registry error: " + str(error))
@@ -786,6 +791,9 @@ out = {"arms": {}, "rejected": [str(r) for r in rejected], "statuses": {}}
 for aid, arm in arms.items():
     dsl = arm["manifest"]["dsl"]
     out["arms"][aid] = {"manifest_sha256": arm["manifest_sha256"], "N": dsl["N"], "min_days": dsl["min_days"]}
+    judgment = registered_judgment(control_root(), "hkjc", aid, arm["manifest"])
+    if judgment:
+        out["arms"][aid]["judgment"] = judgment
     try:
         out["statuses"][aid] = runner.main(["status", "--arm", aid])
     except Exception as exc:
@@ -845,6 +853,20 @@ def _registered_tests(state: dict, *, refresh: bool = False) -> tuple[ForwardTes
                 except Exception as exc:  # one arm must not stop postrace or other arms
                     entry.update(status="unknown", count=None, days=None, reason=f"{type(exc).__name__}: {exc}")
                     print(f"⚠️ HKJC registered arm {aid}: {entry['reason']}")
+                judgment = arm.get("judgment")
+                if judgment is None and cache.get(key, {}).get("saw_frozen"):
+                    judgment = {"state": "error", "detail": "原有凍結檔缺失"}
+                if judgment is not None:
+                    entry["saw_frozen"] = True
+                if judgment and judgment.get("state") == "evaluated":
+                    ev = judgment["evaluations"][aid]
+                    stats = ev.get("statistics") or {}
+                    entry.update(status="decided", verdict=ev["verdict"], count=stats.get("races", entry["count"]),
+                                 days=stats.get("days", entry["days"]),
+                                 reason=f"判決 {ev['verdict']}；Δlog-loss {stats.get('delta_logloss', '—')}；"
+                                        f"Holm p {(ev.get('family') or {}).get('p_holm', '—')}")
+                elif judgment:
+                    entry.update(status="error", reason=judgment["detail"])
                 fresh[key] = entry
             cache.clear()
             cache.update(fresh)
@@ -855,7 +877,7 @@ def _registered_tests(state: dict, *, refresh: bool = False) -> tuple[ForwardTes
             for entry in cache.values():
                 entry.update(status="unknown", count=None, days=None, reason=f"registry: {type(exc).__name__}: {exc}")
     return tuple(ForwardTest(key, "自學登記 arm", item["id"], "registered_arm", item["minimum"],
-                             action="夠數，等待預先登記評估；唔會自動改模型")
+                             action="夠數未有凍結判決，請核對預先登記評估")
                  for key, item in cache.items())
 
 
@@ -866,13 +888,15 @@ def progress(test: ForwardTest, *, root: Path, ledger: dict, state: dict) -> dic
         status = item.get("status", "unknown")
         note = f"港日 {item.get('days') if item.get('days') is not None else '—'}/{item.get('days_minimum', 30)}"
         if item.get("reason"):
-            note += f"；暫停／錯誤：{item['reason']}"
+            note += "；" + ("" if status == "decided" else "暫停／錯誤：") + item["reason"]
         if status == "paused":
             note += "；暫停"
         if status == "expired":
             note += "；已到期未夠數"
         return {"count": item.get("count"), "minimum": test.minimum,
-                "status": {"paused": "unknown", "expired": "unknown"}.get(status, status), "note": note}
+                "status": {"paused": "unknown", "expired": "unknown"}.get(status, status), "note": note,
+                "verdict": item.get("verdict"), "first_enough_notify": status == "decided",
+                "evidence_error": status == "error"}
     if test.decided:
         return {"count": None, "minimum": test.minimum, "status": "decided", "note": test.decided}
     tracker = state.get(STATE_KEY) or {}
@@ -898,13 +922,15 @@ def progress(test: ForwardTest, *, root: Path, ledger: dict, state: dict) -> dic
         if late:
             note += f"；{late}"
         return {"count": judged.get("count"), "minimum": test.minimum, "status": "decided",
-                "note": note, "verdict": judged.get("verdict"),
+                "note": note, "verdict": judged.get("verdict") or (
+                    ("PASS" if judged["passed"] else "FAIL") if type(judged.get("passed")) is bool else None),
                 "needs_decision": judged.get("needs_decision", any(x in judged.get("line", "") for x in ("建議", "等 Kelvin", "等你"))),
                 "first_enough_notify": judged.get("first_enough_notify", False)}
     if test.kind == "model_blend":
         item = (tracker.get("model_blend_progress") or {})
         if item.get("error"):
-            return {"count": None, "minimum": test.minimum, "status": "unknown", "note": item["error"]}
+            return {"count": item.get("count"), "minimum": test.minimum, "status": "unknown",
+                    "note": item["error"], "evidence_error": True}
         frozen = tracker.get("model_blend_judgments", {})
         minimum = 700 if "300" in frozen else 300
         latest = frozen.get("700") or frozen.get("300")
@@ -949,14 +975,16 @@ def progress(test: ForwardTest, *, root: Path, ledger: dict, state: dict) -> dic
     elif test.kind in {"benter_stage2", "benter_place"}:
         item = (tracker.get("benter_progress") or {}).get(test.key, {})
         if item.get("error"):
-            return {"count": None, "minimum": test.minimum, "status": "unknown", "note": item["error"]}
+            return {"count": item.get("count"), "minimum": test.minimum, "status": "unknown",
+                    "note": item["error"], "evidence_error": test.kind != "benter_place"}
         count = item.get("count", 0)
         note = f"已核實賽日前證據；拒絕 {len(item.get('rejected_evidence', []))} 場"
     elif test.kind in {"l200c", "fix1213", "scratched_starts"}:
         field = {"fix1213": "fix1213_progress", "l200c": "l200c_progress", "scratched_starts": "scratched_starts_progress"}[test.kind]
         item = (tracker.get(field) or {}).get(test.key, {})
         if item.get("error"):
-            return {"count": None, "minimum": test.minimum, "status": "unknown", "note": item["error"]}
+            return {"count": item.get("count"), "minimum": test.minimum, "status": "unknown",
+                    "note": item["error"], "evidence_error": True}
         count = item.get("count", 0)
         note = "已核實賽前快照及賽果配對" if test.kind == "fix1213" else "已核實賽前快照、shadow 及賽果配對"
         if test.kind == "scratched_starts" and item.get("excluded"):
@@ -1166,29 +1194,56 @@ def remind(state: dict, *, root: Path, ledger_path: Path | None,
         pending = tracker.setdefault("paired_pending", {})
         if "rough_count" in item and item["status"] == "stalled":
             continue  # 粗數未核實，只喺週報顯示。
+        evidence_sent = tracker.setdefault("evidence_notified", {})
+        if item.get("evidence_error"):
+            # 未夠數嘅讀取錯誤：總板顯示 error，由 board_intake 入維修隊跟，唔叫 Kelvin（2026-12-29）。
+            # 夠數或者已判先擋住判決，要通知一次；收據唔因一時恢復而清，避免時有時冇重發。
+            blocking = ((type(item.get("count")) is int and type(item.get("minimum")) is int
+                         and item["count"] >= item["minimum"])
+                        or test.key in (tracker.get("judged") or {}))
+            reason = re.sub(r"\d+", "#", str(item.get("note") or ""))   # 同一原因（數字會變）只發一次
+            if evidence_sent.get(test.key) is True:                     # 舊收據：當已發同一原因
+                evidence_sent[test.key] = reason
+            if blocking and evidence_sent.get(test.key) != reason:
+                count = item["count"] if item["count"] is not None else "未能核實"
+                message = (f"⚠️ {test.label}（{test.experiment}）證據異常，進度 {count}/{item['minimum']}\n"
+                           f"{item['note']}\n請核對評估及凍結記錄。")
+                try:
+                    delivered = notify(short_message(message))
+                except Exception as exc:
+                    print(f"forward 通知失敗：{test.key}: {exc}")
+                    delivered = False
+                if delivered:
+                    evidence_sent[test.key] = reason
+                    if persist:
+                        persist()
+            continue
         first_decided = item["status"] == "decided" and item.get("first_enough_notify")
         if item["status"] not in {"ready", "stalled"} and not first_decided:
             continue
         marker = "decided" if first_decided else item["status"]
         paired_notification = test.kind in {"harness_ab", "sealed_delta", "foreign_hk_standard", "l200c", "fix1213", "benter_stage2", "scratched_starts", "benter_place"} and (first_decided or marker == "ready")
-        already = {marker, "ready"} if first_decided else {marker}
+        already = {marker}
         # Earlier releases used a single receipt for paired and frozen notices.
         # Opt in on new decisions only. A legacy success must not be broadcast again.
         version = None
         if (first_decided and test.kind == "harness_ab"
                 and (tracker.get("judged", {}).get(test.key) or {}).get("notice_version") == 2):
             version = _verdict_version(test, item, state)
+        if test.kind == "registered_arm" and first_decided:
+            marker = "decided:" + item["verdict"]
+            already = {marker}
         if paired_notification:
             if version is not None:
                 if tracker.get("verdict_notified", {}).get(test.key) == version:
                     continue
-            elif paired_sent.get(test.key) or (test.kind == "foreign_hk_standard" and sent.get(test.key) == "ready"):
+            elif paired_sent.get(test.key) and not (first_decided and sent.get(test.key) == "paired_ready"):
                 continue
         elif sent.get(test.key) in already:
             continue
-        if first_decided and test.kind in {"harness_ab", "sealed_delta", "foreign_hk_standard", "l200c", "fix1213", "benter_stage2", "scratched_starts", "benter_place"}:
+        if first_decided and test.kind in {"registered_arm", "harness_ab", "sealed_delta", "foreign_hk_standard", "l200c", "fix1213", "benter_stage2", "scratched_starts", "benter_place"}:
             message = (f"⏰ Forward 測試夠數喇：{test.label}（{test.experiment}）{item['count']}/{item['minimum']}\n"
-                       f"{item['note']}\n要做：{test.action}")
+                       f"{item['note']}\n請決定是否採納上述判決")
         elif first_decided:
             decision = ("建議退回，等 Kelvin 拍板" if item.get("needs_decision")
                         else "維持試上線（gate 判定）")
@@ -1205,21 +1260,24 @@ def remind(state: dict, *, root: Path, ledger_path: Path | None,
                             f"記錄：docs/experiments/{test.experiment}*.md")
         else:
             message = (f"⚠️ Forward 測試冇累積：{test.label}（{test.experiment}）\n{item['note']}")
-        # Legacy pending records are consumed once using their original message.
-        if paired_notification and version is None:
+        # 有凍結結果就用最新判決；舊待發嘅「夠數」訊息只適用喺仲未有判決嗰陣。
+        if paired_notification and not first_decided:
             message = pending.get(test.key, {}).get("message", message)
         try:
-            if notify(message):
+            quiet = first_decided and quiet_verdict(item.get("verdict"))
+            if quiet or notify(short_message(message)):
                 if paired_notification:
                     pending.pop(test.key, None)
                     paired_sent[test.key] = True
+                    sent[test.key] = "decided" if first_decided else "paired_ready"
                     if version is not None:
                         tracker.setdefault("verdict_notified", {})[test.key] = version
                 else:
                     sent[test.key] = marker
                 if persist:
                     persist()
-                messages.append(message)
+                if not quiet:
+                    messages.append(short_message(message))
             else:
                 print(f"forward 通知失敗：{test.key}")
         except Exception as exc:
@@ -1242,7 +1300,7 @@ def remind(state: dict, *, root: Path, ledger_path: Path | None,
     try:   # 共用總板（系統升級第 5 項）；壞咗都唔阻判決同推送
         fb = _forward_board()
         fb.publish("hkjc", [fb.row(t.key, t.label, t.experiment, count=i["count"], minimum=i["minimum"], unit="匹次" if t.kind in {"foreign_hk_standard", "foreign_starts"} or t.key == "fix1213_f" else "賽日" if t.key in {"fix1213_s", "benter_stage2_v2", "benter_place"} else "場",
-                                   status="ready" if i.get("needs_decision") else {"unknown": "error"}.get(i["status"], i["status"]),
+                                   status="ready" if i.get("needs_decision") and not quiet_verdict(i.get('verdict')) else {"unknown": "error"}.get(i["status"], i["status"]),
                                    note=((i["note"] or (t.action if i["status"] == "ready" else ""))
                                          + ("；" + _history(t) if t.kind == "harness_ab" and not t.decided
                                             and t.key not in (state.get(STATE_KEY, {}).get("judged") or {}) else "")),
@@ -1346,7 +1404,7 @@ def _alert_once(tracker, key, code, message, notify, persist):
     save()   # 通知之前先存好撤回狀態
     while queue:
         try:
-            sent = notify(queue[0][1])
+            sent = notify(short_message(queue[0][1]))
         except Exception as exc:  # noqa: BLE001
             print(f"forward 通知失敗：{key}: {type(exc).__name__}: {exc}")
             return
@@ -1476,7 +1534,8 @@ def _judge_model_blend(test, tracker, root, stamp, notify, persist):
     for key in ("300", "700"):
         if key in frozen and not notified.get(key):
             try:
-                if notify(f"⏰ {test.label}：{frozen[key]['line']}；不會自動改模型"):
+                if quiet_verdict(frozen[key].get("verdict"), frozen[key]["line"]) or notify(short_message(
+                        f"⏰ {test.label}：{frozen[key]['line']}\n請決定是否採納上述判決")):
                     notified[key] = True
                     if persist:
                         persist()
