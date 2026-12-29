@@ -44,7 +44,7 @@ def horse_code(horse: dict) -> str:
 def prev_log_odds(code: str, race_date: str, table: dict) -> float | None:
     runs = (table.get("horses") or {}).get(code) or []
     i = bisect_left([r[0] for r in runs], race_date)      # 嚴格早過今仗
-    if i == 0:
+    if i == 0 or runs[i - 1][1] is None:
         return None
     return math.log(float(runs[i - 1][1]))
 
