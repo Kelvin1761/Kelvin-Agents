@@ -91,6 +91,11 @@ class SealTestCase(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         self.addCleanup(self._tmp.cleanup)
+        self._seal_tmp = tempfile.TemporaryDirectory()        # I429 落注價封存：唔准寫真資料根
+        self.addCleanup(self._seal_tmp.cleanup)
+        patcher = mock.patch.dict(os.environ, {"WC_BET_PRICE_SEAL_ROOT": self._seal_tmp.name})
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def issue(self, problems=None):
         return B.bet_list(DAY, "last", seal=True, problems=problems)
@@ -201,6 +206,50 @@ class IssueTests(SealTestCase):
         self.assertTrue(data["sealed"])
         self.assertEqual(data["pending"], [])
         self.assertEqual((data["stake"], data["ret"], data["hits"]), (2.0, 2.5, 1))
+
+    def test_first_issue_seals_bet_prices_once(self):
+        from shared_wong_choi import bet_price_seal
+        folder = meeting(self.root)
+        self.issue()
+        self.issue()                                   # 同日再出：用封存單，落注價唔會再寫
+        seals, _ = bet_price_seal.load("au", DAY)
+        self.assertEqual(sorted(seals), [f"{folder.name}|R1|#4", f"{folder.name}|R1|#7"])
+        row = seals[f"{folder.name}|R1|#4"]
+        self.assertEqual((row["price"], row["source"], row["side"]), (2.5, "sportsbet_place", "place"))
+        self.assertEqual(row["quoted_at"], syd(10, 5).isoformat())
+        self.assertEqual(row["start"], syd(12, 1).isoformat())
+        self.assertEqual(row["model_version"], B.STRATEGY_VERSION)
+        self.assertIn("missing", row["second_quote"])
+        self.assertEqual({c["number"] for c in row["candidates"]}, {4, 7})
+
+    def test_bet_price_seal_failure_never_blocks_issue(self):
+        """診斷封存失敗只寫 log：唔入 problems（problems 非空會令 betting-seal failed、擋混合排名補算）。"""
+        import contextlib
+        import io
+        from shared_wong_choi import bet_price_seal
+        folder = meeting(self.root)
+        problems, err = [], io.StringIO()
+        with mock.patch.object(bet_price_seal, "seal", side_effect=OSError("寫唔到")), \
+                contextlib.redirect_stderr(err):
+            text = self.issue(problems)
+        self.assertIn("R1 ①#4 Alpha @2.5", text)
+        self.assertTrue((folder / B.SLIP_NAME).exists())
+        self.assertEqual(problems, [])
+        self.assertIn("落注價封存失敗", err.getvalue())
+
+    def test_bet_price_seal_failure_does_not_mark_betting_seal_failed(self):
+        import au_daily_schedule as S
+        import au_notify
+        from shared_wong_choi import bet_price_seal
+        meeting(self.root)
+        runlog = mock.MagicMock()
+        runlog.notify_enabled = True
+        runlog.data = {"meetings_processed": [], "races_added": []}
+        with mock.patch.object(bet_price_seal, "seal", side_effect=OSError("寫唔到")), \
+                mock.patch.object(au_notify, "push", return_value=[]):
+            S.push_betting(runlog, DAY, "update", seal=True)
+        steps = [c[0][:2] for c in runlog.step.call_args_list]
+        self.assertNotIn(("betting-seal", "failed"), steps)
 
     def test_preview_never_seals(self):
         folder = meeting(self.root)

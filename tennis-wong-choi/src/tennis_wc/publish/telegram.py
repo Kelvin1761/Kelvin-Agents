@@ -134,6 +134,40 @@ def _atomic_json(path: Path, value: dict) -> None:
             os.unlink(name)
 
 
+def _seal_prices(match_date: str, added: list[dict], pool: list, now: datetime) -> None:
+    """I429：精選凍結嗰刻，將每注實際價、來源、報價時間、模型版本、機率同成個候選池抄入四旺財共用嘅
+    落注價封存。只抄唔揀（`featured_picks` 照舊係正本）；失敗只寫 log，唔阻出卡。"""
+    if not added:
+        return
+    try:
+        skills = str(Path(__file__).resolve().parents[4] / ".agents" / "skills")
+        if skills not in sys.path:
+            sys.path.append(skills)
+        from shared_wong_choi import bet_price_seal
+        candidates = [{"prop_id": c.prop_id, "match_id": c.match_id, "market_key": c.market_key,
+                       "selection": c.selection, "odds": c.odds, "edge": c.edge, "ev": c.ev,
+                       "model_prob": c.model_prob} for c in pool]
+        bets = []
+        for row in added:
+            prop = json.loads(row["frozen_evidence_json"] or "{}").get("prop") or {}
+            bets.append({
+                "bet_id": f"tennis:{row['prop_id']}", "price": row["odds"],
+                "source": "sportsbet",          # candidates() 只收 Sportsbet 定價（mock 已剔走）
+                "quoted_at": prop.get("priced_at") or prop.get("recorded_at"),
+                "start": row["start_time_utc"], "line": prop.get("feed_line"), "side": prop.get("side"),
+                "selection": f"{row['match_label']}｜{row['feed_market_name']}｜{row['feed_selection_name']}",
+                "ref": {"prop_id": row["prop_id"], "match_id": row["match_id"], "market_key": row["market_key"],
+                        "feed_market_name": row["feed_market_name"],
+                        "feed_selection_name": row["feed_selection_name"],
+                        "market_prob_fair": prop.get("market_prob_fair"), "run_id": row["run_id"]},
+                "model_version": row["rule"], "prob": row["model_prob"],
+                "second_quote": {"missing": "網球精選係 Sportsbet 副盤；Betfair 只收獨贏盤，冇同線第二莊報價"},
+                "candidates": candidates})
+        bet_price_seal.seal("tennis", match_date, bets, sealed_at=now)
+    except Exception as exc:  # noqa: BLE001 - diagnostics must never block publishing
+        _LOG.warning("精選落注價封存 skipped: %s", exc)
+
+
 def publish_featured(match_date: str, run_label: str, *, main: bool, before_send=None,
                      send: bool = True, log_dir: Path | None = None) -> list[dict]:
     """Record 精選 for the date, then send the main card or a top-up of new picks.
@@ -151,6 +185,7 @@ def publish_featured(match_date: str, run_label: str, *, main: bool, before_send
         run_id = featured.default_run_id(run_label, now)   # 同一輪 live／shadow 共用，逐輪配對（EXP-20261130-01）
         pool = featured.candidates(conn, match_date, now, require_complete=False)
         added = featured.record(conn, match_date, run_label, now=now, run_id=run_id, pool=pool)
+        _seal_prices(match_date, added, pool, now)
         try:
             # Paper-only shadow arms (EXP-20261116-14); never sent, never block 精選.
             try:

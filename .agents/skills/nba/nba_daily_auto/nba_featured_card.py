@@ -54,8 +54,10 @@ def snapshot_picks(snapshot: Path, *, errors: list[str] | None = None) -> list[d
     return daily_top([p for p in picks if p["game_tag"] in allowed])
 
 
-def published_picks(root, day, manifest, *, errors, bases):
-    """Read the same first-publication records as the dashboard and settlement."""
+def published_picks(root, day, manifest, *, errors, bases, records=None):
+    """Read the same first-publication records as the dashboard and settlement.
+
+    records：傳入 list 就抄低當日原始紀錄（落注價封存用，I429）；張卡內容唔變。"""
     from services.nba_tracking import export_tracking
     expected = set(manifest.get("game_tags") or [])
     if (not expected or manifest.get("snapshot_role") != "production" or manifest.get("target_date") != day
@@ -72,6 +74,8 @@ def published_picks(root, day, manifest, *, errors, bases):
     for record in data["featured_records"]:
         if record["day"] != day:
             continue
+        if records is not None:
+            records.append(record)
         leg, = record["legs"]
         fields = ("game_tag", "rule", "p_model", "p_fair", "edge", "ev", "official_source", "official_reason")
         picks.append({**leg, **{key: record[key] for key in fields if key in record}, "price": record["odds"]})

@@ -1684,20 +1684,152 @@ FEATURED_READ_ATTEMPTS = 3
 FEATURED_READ_RETRY_SECONDS = 0.5
 
 
-def _send_featured_card(target_date: str, snapshot: Path, log: Any) -> None:
-    """EXP-20261110-01 大細盤精選紙上盤 card; a failure never blocks the betting card."""
+def _featured_snapshot_roots() -> list[Path]:
+    """同 export_tracking 一樣嘅 workspace／runtime／archive 三個 root（首次發佈紀錄可以喺任何一個）。"""
+    from services.nba_tracking import _tracking_roots
+    return list(_tracking_roots(PROJECT_ROOT))
+
+
+def _featured_snapshot_folder(target_date: str, snapshot: Path, snapshot_id: str) -> Path:
+    """首次發佈快照 `<當日主目錄>/_prediction_snapshots/<snapshot_id>`：先睇今次快照隔籬，再跨 root 搵。"""
+    local = snapshot.parent / snapshot_id
+    if local.is_dir():
+        return local
+    for root in _featured_snapshot_roots():
+        for day_folder in sorted(Path(root).glob(f"{target_date} NBA Analysis*")):
+            candidate = day_folder / "_prediction_snapshots" / snapshot_id
+            if candidate.is_dir():
+                return candidate
+    raise FileNotFoundError(f"搵唔到首次發佈快照 {snapshot_id}")
+
+
+def _seal_featured_prices(target_date: str, snapshot: Path, records: list[dict], log: Any, *,
+                          second_final: bool = True) -> None:
+    """I429：正式精選卡出嗰刻封存每注實際價、來源、報價時間，連同線 Ladbrokes 價、模型版本、機率同當日候選。
+
+    只抄唔揀（紀錄同張卡讀同一份首次發佈紀錄）；一注只封一次；失敗只記 log，唔阻出卡。
+    逐注隔離：一注讀唔到只漏嗰注。Ladbrokes 檔喺當日主目錄（快照唔抄）。
+    `second_final=False`（partial 出卡：Ladbrokes 背景啱啱開，未等）：搵唔到 Ladbrokes 價只封 pending，
+    之後完整 pregame 再補一次；已封咗價嘅永遠唔覆寫。"""
+    try:
+        from services.nba_tracking import _with_ladbrokes_single
+        from shared_wong_choi import bet_price_seal
+        day_records = [r for r in records if r.get("day") == target_date]
+        candidates = [{"game_tag": r.get("game_tag"), "player": (r.get("legs") or [{}])[0].get("player"),
+                       "market": (r.get("legs") or [{}])[0].get("market"),
+                       "side": (r.get("legs") or [{}])[0].get("side"),
+                       "ou_line": (r.get("legs") or [{}])[0].get("ou_line"), "price": r.get("odds"),
+                       "rule": r.get("rule"), "p_model": r.get("p_model"), "p_fair": r.get("p_fair"),
+                       "edge": r.get("edge")}
+                      for r in day_records]
+        sealed, _notes = bet_price_seal.load("nba", target_date)
+        bets, supplements, failed = [], [], []
+        already = 0
+        for record in day_records:
+            try:
+                leg = record["legs"][0]
+                lad = record if record.get("ladbrokes_price") else None
+                if lad is None:
+                    day_folders = {snapshot.parent.parent}
+                    try:
+                        day_folders.add(_featured_snapshot_folder(target_date, snapshot, record["snapshot_id"]).parent.parent)
+                    except FileNotFoundError:
+                        pass
+                    lad = _with_ladbrokes_single([record], sorted(day_folders))[0]
+                if lad.get("ladbrokes_price"):
+                    second = {"source": "ladbrokes", "price": lad["ladbrokes_price"], "line": leg["ou_line"],
+                              "quoted_at": lad["ladbrokes_captured_at"]}
+                elif second_final:
+                    second = {"missing": "當日 Ladbrokes 檔冇同線同邊單注價"}
+                else:
+                    second = {"missing": "Ladbrokes 背景抓價未完成，完整 pregame 會補一次", "pending": True}
+                if record["id"] in sealed:
+                    already += 1
+                    if (sealed[record["id"]].get("second_quote") or {}).get("pending") and (second_final or "price" in second):
+                        supplements.append((record["id"], second))
+                    continue
+                folder = _featured_snapshot_folder(target_date, snapshot, record["snapshot_id"])
+                odds = json.loads((folder / f"Sportsbet_Odds_{record['game_tag']}.json").read_text(encoding="utf-8"))
+                quoted = market_ledger._aware(odds.get("extraction_time"), naive_tz=market_ledger.SYDNEY)
+                if quoted is None:
+                    raise ValueError(f"{record['game_tag']}：Sportsbet 報價冇擷取時間")
+                bets.append({
+                    "bet_id": record["id"], "price": record["odds"], "source": "sportsbet",
+                    "quoted_at": quoted.isoformat(), "start": record.get("start_time_utc"),
+                    "line": leg["ou_line"], "side": leg["side"],
+                    "selection": f"{leg.get('player')} {leg.get('market')} {leg['side']} {leg['ou_line']:g}",
+                    "ref": {"game_tag": record["game_tag"], "player": leg.get("player"), "market": leg.get("market"),
+                            "snapshot_id": record["snapshot_id"], "published_at": record.get("published_at"),
+                            "p_fair": record.get("p_fair")},
+                    "model_version": str(record.get("rule") or "unknown") + "/" + str(record.get("official_source") or "unknown"),
+                    "prob": record.get("p_model"), "second_quote": second, "candidates": candidates})
+            except Exception as exc:  # noqa: BLE001 — 一注壞唔可以令全日漏封
+                failed.append(f"{record.get('id')}: {type(exc).__name__}: {exc}")
+        written = kept = 0
+        for bet in bets:                  # 逐注封：一注唔合格唔會拖累其他注（seal 係成批拒收）
+            try:
+                result = bet_price_seal.seal("nba", target_date, [bet])
+                written, kept = written + result["written"], kept + result["kept"]
+            except Exception as exc:  # noqa: BLE001
+                failed.append(f"{bet['bet_id']}: {type(exc).__name__}: {exc}")
+        supplemented = 0
+        for bet_id, second in supplements:
+            try:
+                supplemented += bool(bet_price_seal.supplement_second("nba", target_date, bet_id, second))
+            except Exception as exc:  # noqa: BLE001
+                failed.append(f"{bet_id}: 補第二莊 {type(exc).__name__}: {exc}")
+        if day_records:
+            status = "ok" if not failed else ("partial" if written or kept or already else "failed")
+            log.step("bet_price_seal", status, written=written, kept=kept + already,
+                     supplemented=supplemented, **({"errors": failed} if failed else {}))
+    except Exception as exc:  # noqa: BLE001 — 診斷用，唔准阻出卡
+        log.step("bet_price_seal", "failed", error=f"{type(exc).__name__}: {exc}")
+
+
+def _note_featured_changes(target_date: str, folder: Path, rows: list[dict], log: Any) -> None:
+    """I429：精選原盤停盤或者轉線，喺落注價封存另寫一行連原因（只喺狀態啱啱轉嗰次寫）。失敗只記 log。"""
+    try:
+        from shared_wong_choi import bet_price_seal
+        state = featured_availability.read(folder)
+        reasons = {"withdrawn": "Sportsbet 收咗精選原盤（同場同項目其他球員仲有盤）",
+                   "line_moved": "Sportsbet 原線原邊冇咗，球員仲有其他線（轉線）"}
+        seen = {(n["bet_id"], n["kind"], datetime.fromisoformat(n["at"]))
+                for n in bet_price_seal.load("nba", target_date)[1]}
+        noted = 0
+        for record in rows:
+            entry = state.get(record.get("game_tag")) or {}
+            checks = entry.get("checks") or []
+            status = checks[-1].get("status") if checks else None
+            if status not in reasons or (len(checks) > 1 and checks[-2].get("status") == status):
+                continue
+            if (record["id"], status, datetime.fromisoformat(checks[-1]["at"])) in seen:
+                continue
+            bet_price_seal.note("nba", target_date, record["id"], status, reasons[status], at=checks[-1].get("at"))
+            noted += 1
+        log.step("bet_price_seal_notes", "ok", noted=noted)
+    except Exception as exc:  # noqa: BLE001 — 診斷用，唔准阻 refresh
+        log.step("bet_price_seal_notes", "failed", error=f"{type(exc).__name__}: {exc}")
+
+
+def _send_featured_card(target_date: str, snapshot: Path, log: Any, *, second_final: bool = True) -> None:
+    """EXP-20261110-01 大細盤精選紙上盤 card; a failure never blocks the betting card.
+
+    `second_final=False`：Ladbrokes 背景抓價未完成（partial 出卡），落注價封存唔准永久封走第二莊。"""
     if target_date < FEATURED_START_DATE:
         return
     try:
         manifest = snapshot_manifest(snapshot)
         tags = set(manifest.get("game_tags") or [])
         bases = {}
+        records: list[dict] = []
         def read_picks(path: Path, *, published=False) -> tuple[list[dict], list[str]]:
             for attempt in range(FEATURED_READ_ATTEMPTS):
                 errors: list[str] = []
                 if published:
                     bases.clear()
-                    rows = featured_card.published_picks(PROJECT_ROOT, target_date, manifest, errors=errors, bases=bases)
+                    records.clear()
+                    rows = featured_card.published_picks(PROJECT_ROOT, target_date, manifest, errors=errors,
+                                                         bases=bases, records=records)
                 else:
                     rows = featured_card.snapshot_picks(path, errors=errors)  # legacy single-snapshot receipt
                 if not errors:
@@ -1710,6 +1842,7 @@ def _send_featured_card(target_date: str, snapshot: Path, log: Any) -> None:
         if unreadable and not picks:
             log.step("telegram_featured_card", "update_skipped_read_error", unreadable=sorted(unreadable), picks=0)
             return
+        _seal_featured_prices(target_date, snapshot, records, log, second_final=second_final)
         if (not unreadable and manifest.get("snapshot_role") == "production"
                 and manifest.get("completeness") == "complete" and not manifest.get("blocked_game_tags")
                 and tags and tags == bases.keys() and all(base["all_legacy"] for base in bases.values())):
@@ -1913,6 +2046,7 @@ def _check_featured_availability(
         newly = featured_availability.check(folder, picks, eligible_tags, now=check_now)
         log.step("featured_availability", "ok", checked=len(picks),
                  withdrawn=sorted(str(p.get("game_tag")) for p in newly))
+        _note_featured_changes(target_date, folder, rows, log)
         if not newly:
             return
         log.step("dashboard", _deploy("NBA Wong Choi featured market withdrawn", folder))
@@ -2020,6 +2154,16 @@ def _wait_side_slips(proc: Any, folder: Path, snapshot: Path, log: Any, timeout:
         log.step("side_slips", "marker_failed", error=f"{type(exc).__name__}: {exc}")
 
 
+def _side_slips_done(proc: Any) -> bool:
+    """Ladbrokes 背景鏈完咗未（冇開 = 當完）；判斷唔到當完，唔可以阻主發佈。只影響落注價封存第二莊（I429）。"""
+    if proc is None:
+        return True
+    try:
+        return proc.poll() is not None
+    except Exception:  # noqa: BLE001
+        return True
+
+
 def send_partial_betting_card(
     target_date: str, snapshot: Path, blocked_tags: list[str], log: Any
 ) -> None:
@@ -2058,13 +2202,13 @@ def send_partial_betting_card(
     except ValueError as exc:
         log.step("telegram_partial_betting_card", "blocked", reason=str(exc))
         # SGM is track-only; an unbuildable SGM card must not also withhold the featured card.
-        _send_featured_card(target_date, snapshot, log)
+        _send_featured_card(target_date, snapshot, log, second_final=False)
         return
     title, _, body = card.partition("\n")
     card = f"{title}（部分場次）\n⏳ 未開盤／未通過：{', '.join(sorted(blocked))}；稍後完整卡會再發。\n{body}"
     result = (notify_once(f"pregame-card:{target_date}:{snapshot.name}", card, audience="content")
               if SGM_TELEGRAM else {"status": "track_only"})
-    _send_featured_card(target_date, snapshot, log)
+    _send_featured_card(target_date, snapshot, log, second_final=False)   # Ladbrokes 背景啱啱開、未等
     log.step(
         "telegram_partial_betting_card",
         str(result.get("status") or "unknown"),
@@ -2441,7 +2585,7 @@ def run_pregame(
             validation_status=exported.get("validation_status"),
             recommendations=len(exported.get("recommendations") or []),
         )
-    _send_featured_card(target_date, snapshot, log)
+    _send_featured_card(target_date, snapshot, log, second_final=_side_slips_done(side_slips))
     _ou_coverage_notice(target_date, snapshot, sorted(snapshot_manifest(snapshot).get("game_tags") or []), log)
     _record_featured_shadow(target_date, folder, snapshot, log)
     _sgm_edge_step(target_date, log, snapshot=snapshot, folder=folder)
