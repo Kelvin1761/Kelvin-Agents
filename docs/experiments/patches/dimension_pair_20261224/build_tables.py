@@ -20,7 +20,7 @@ logit = lambda p: math.log(min(max(p, 1e-4), 1 - 1e-4) / (1 - min(max(p, 1e-4), 
 
 def tennis(db):
     """開賽前最後一次預測封存嘅組件（現行公式 2026-07-13 起）；賽果要各來源一致。"""
-    c = sqlite3.connect(f'file:{db}?mode=ro', uri=True)
+    c = sqlite3.connect(Path(db).resolve().as_uri() + '?mode=ro', uri=True)
     won = defaultdict(set)
     for m, w in c.execute('select match_id,winner_player_id from match_results'):
         won[m].add(w)

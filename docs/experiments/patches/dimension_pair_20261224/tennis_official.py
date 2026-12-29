@@ -30,7 +30,7 @@ from tennis_wc.model.features.ml_inputs import RAW, ROUND_ORDER, edge_values, of
 class Conn:
     """一條唯讀連線俾所有正式函數共用；每句完咗就放手，唔會阻住生產寫入。"""
     def __init__(self, path=base.DB):
-        self.raw = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=60)
+        self.raw = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True, timeout=60)
         self.raw.row_factory = sqlite3.Row
         self.raw.execute("PRAGMA query_only = ON")
         self.raw.execute("PRAGMA cache_size = -200000")
@@ -76,13 +76,13 @@ COLUMNS = [c for c in base.COLUMNS if c not in ("z_rest_days_gap", "z_form_n90_g
 FIRST, LAST = "2021-07-01", "2025-12-31"
 
 
-def population(pairs, conn):
+def population(pairs, conn, *, last=LAST):
     """只用 2021-07 至 2025 年：嗰段兩個來源都用賽事開始日、幾乎冇重疊。2026 年日期口徑混亂（EXP-20261224-35），成年唔用。
     之前 13 日內（任何來源）同一對球員交過手就剔走，唔理邊個贏：可能係同一場用另一個日子再記一次。"""
     out, dropped = [], Counter()
     for pair in pairs:
         day, a, b = pair[0]["match_date"], pair[0]["player_id"], pair[1]["player_id"]
-        if not FIRST <= day <= LAST:
+        if not FIRST <= day <= last:
             continue
         if a == b:                                                 # 身份撞咗，正式路徑一樣唔用
             dropped["same_identity"] += 1
@@ -94,7 +94,7 @@ def population(pairs, conn):
     return out, dropped
 
 
-def row_for(conn, pair):
+def row_for(conn, pair, *, ranking_reader=None):
     p, q = pair
     match_id, day = min(p["id"], q["id"]), p["match_date"]
     if hashlib.sha256(str(match_id).encode()).digest()[0] & 1:
@@ -102,7 +102,7 @@ def row_for(conn, pair):
     surface, level = (p.get("surface") or "").lower() or None, (p.get("tournament_level") or "UNKNOWN").upper()
     rnd = base.normalise_round(p["round"])
     values = [match_id, day, p["tour"].upper(), surface or "", level, p["won"],
-              *edge_values(conn, p["player_id"], q["player_id"], day, surface, level, rnd, p.get("format"))]
+              *edge_values(conn, p["player_id"], q["player_id"], day, surface, level, rnd, p.get("format"), ranking_reader=ranking_reader)]
     assert len(values) == len(COLUMNS)
     return dict(zip(COLUMNS, values))
 

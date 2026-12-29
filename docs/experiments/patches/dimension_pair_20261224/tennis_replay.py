@@ -29,7 +29,7 @@ COMPONENTS = ['serve_return_edge','recent_form_edge','opponent_rank_bucket_edge'
 
 
 def read_db(path=DB):
-    c = sqlite3.connect('file:' + str(path) + '?mode=ro', uri=True)
+    c = sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True)
     c.row_factory = sqlite3.Row
     try:
         rows = [clean_history_row(x) for x in c.execute("""SELECT * FROM player_match_history WHERE history_status='ACTIVE' AND source_provider IN ('jeff_sackmann','tennismylife_history') AND match_date >= '2020-01-01' AND match_date <= '2026-11-30' ORDER BY match_date,id""")]
