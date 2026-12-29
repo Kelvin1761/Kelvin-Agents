@@ -208,6 +208,84 @@ def test_ingest_writes_scoreline_in_the_fixture_player_order(tmp_path, monkeypat
     assert payload["player_a_games"] == 1 and payload["player_b_games"] == 12
 
 
+def _ingest_one_result_with_fixtures(tmp_path, monkeypatch, fixtures):
+    """fixtures：(match id, 澳洲日子, 開波 UTC)；同一對球員。TennisExplorer 頁 = 2026-08-06（中歐時間）。"""
+    from conftest import configure_test_db
+
+    configure_test_db(tmp_path, monkeypatch)
+    from tennis_wc.store.migrations import init_db
+    from tennis_wc.store.db import get_connection
+    from tennis_wc.sources import ingest_tennisexplorer
+    from tennis_wc.sources.providers.tennisexplorer_provider import ParsedResult
+
+    init_db()
+    conn = get_connection()
+    _seed_player(conn, 1, "Denislava Glushkova")
+    _seed_player(conn, 2, "Mirjana Jovanovic")
+    for mid, day, start in fixtures:
+        _seed_match(conn, mid, 1, 2, date=day)
+        conn.execute("UPDATE matches SET start_time_utc=? WHERE id=?", (start, mid))
+    conn.commit()
+    # 賽事名同場次嗰邊唔同都照配（唔要求逐字相同）
+    result = ParsedResult(tournament_name="ITF W15 Somewhere Else", player_a_name="Glushkova D.",
+                          player_b_name="Jovanovic M.", player_a_sets=2, player_b_sets=0,
+                          sets=[{"player_a_games": 6, "player_b_games": 0},
+                                {"player_a_games": 6, "player_b_games": 1}])
+
+    class _Stub:
+        def fetch_results_for_date(self, match_date):
+            return ([result], 0) if match_date == "2026-08-06" else ([], 0)
+
+    summary = ingest_tennisexplorer.ingest_tennisexplorer_results("2026-08-06", provider=_Stub())
+    settled = [r[0] for r in conn.execute("SELECT match_id FROM match_results ORDER BY match_id")]
+    return summary, settled
+
+
+def test_i439_cross_midnight_result_is_accepted(tmp_path, monkeypatch):
+    # 正例：中歐 08-06 22:00 開波 = 澳洲 08-07 朝早；跨日正常，要收
+    summary, settled = _ingest_one_result_with_fixtures(
+        tmp_path, monkeypatch, [(1, "2026-08-07", "2026-08-06T20:00:00Z")])
+    assert summary["imported"] == 1 and settled == [1]
+
+
+def test_i439_delayed_evening_start_is_accepted(tmp_path, monkeypatch):
+    # 正例：原定前一晚中歐 21:00，延遲到午夜後先打
+    summary, settled = _ingest_one_result_with_fixtures(
+        tmp_path, monkeypatch, [(1, "2026-08-06", "2026-08-05T19:00:00Z")])
+    assert summary["imported"] == 1 and settled == [1]
+
+
+def test_i439_postponed_to_next_day_is_still_accepted(tmp_path, monkeypatch):
+    # 正例（12-06 真頁）：原定前一日早場，改期後先打；冇同日場次可配就照收
+    summary, settled = _ingest_one_result_with_fixtures(
+        tmp_path, monkeypatch, [(1, "2026-08-05", "2026-08-05T02:00:00Z")])
+    assert summary["imported"] == 1 and settled == [1]
+
+
+def test_i439_result_never_lands_on_adjacent_day_other_match(tmp_path, monkeypatch):
+    # 反例：同一對球員翌日另一場（中歐 08-07 11:00）唔可以攞 08-06 嘅賽果
+    summary, settled = _ingest_one_result_with_fixtures(
+        tmp_path, monkeypatch, [(2, "2026-08-07", "2026-08-07T09:00:00Z")])
+    assert summary["imported"] == 0 and summary["unmatched"] == 1 and settled == []
+
+
+def test_i439_adjacent_day_match_no_longer_blocks_the_right_one(tmp_path, monkeypatch):
+    # 以前兩場都入候選 = 歧義唔收；而家翌日嗰場按開波時間剔走，賽果入返啱嗰場
+    summary, settled = _ingest_one_result_with_fixtures(
+        tmp_path, monkeypatch, [(1, "2026-08-07", "2026-08-06T20:00:00Z"),
+                                (2, "2026-08-07", "2026-08-07T09:00:00Z")])
+    assert summary["imported"] == 1 and summary["ambiguous"] == 0 and settled == [1]
+
+
+def test_i439_unknown_start_keeps_old_window():
+    from tennis_wc.sources.ingest_tennisexplorer import _start_fits_source_day
+
+    assert _start_fits_source_day(None, "2026-08-06")
+    assert _start_fits_source_day("not a time", "2026-08-06")
+    assert _start_fits_source_day("2026-08-06T10:00:00", "2026-08-06")      # 冇時區 = 唔知
+    assert not _start_fits_source_day("2026-08-04T09:00:00Z", "2026-08-06")
+
+
 def test_props_settle_from_an_imported_lower_tier_scoreline(tmp_path, monkeypatch):
     """End to end: an ITF result now grades a games prop that used to hang."""
     from conftest import configure_test_db
