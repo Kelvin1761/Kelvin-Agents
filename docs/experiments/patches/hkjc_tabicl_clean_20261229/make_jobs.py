@@ -230,7 +230,7 @@ def strip_snapshot(src, dest):
     return write_once(dest, raw.getvalue())
 
 
-NONCE = re.compile(rb'\n[ \t]*"_validation_nonce": "[^",\n]*",(?=\n)')
+NONCE = re.compile(rb'\s*"_validation_nonce": "\w*",')  # 多行同單行兩種寫法
 
 
 def drop_nonces(root):

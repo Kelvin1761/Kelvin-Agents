@@ -242,9 +242,10 @@ def test_drop_nonces_removes_only_the_random_code(tmp_path):
     path = tmp_path / "replay/2020-09-09_HappyValley/Race_5_Logic.json"
     path.parent.mkdir(parents=True)
     race = {"horses": {"1": {"_locked": True, "_validation_nonce": "SKEL_a95160919b", "horse_name": "甲"}}}
-    path.write_text(json.dumps(race, ensure_ascii=False, indent=2))
-    mj.drop_nonces(tmp_path)
-    assert json.loads(path.read_text()) == {"horses": {"1": {"_locked": True, "horse_name": "甲"}}}
-    path.write_text(json.dumps(race, ensure_ascii=False))  # 唔係預期格式：寧願停
+    for indent in (2, None):  # 真包有 92 個檔係單行
+        path.write_text(json.dumps(race, ensure_ascii=False, indent=indent))
+        mj.drop_nonces(tmp_path)
+        assert json.loads(path.read_text()) == {"horses": {"1": {"_locked": True, "horse_name": "甲"}}}
+    path.write_text(json.dumps(race, ensure_ascii=False, separators=(",", ":")))  # 唔係預期格式：寧願停
     with pytest.raises(mj.Refused, match="隨機碼"):
         mj.drop_nonces(tmp_path)
