@@ -9973,7 +9973,7 @@ function deepestOpen(node, indent) {
 //   戰術劇本 / 賽道幾何配套 / 近仗 Settled Pattern   narrative, not evidence
 const KV_DROP_ALWAYS = [/^最近正式賽果$/];
 const KV_DROP_BY_DIMENSION = [
-  [/狀態與穩定性|近績穩定性/, [/^近績序列$/, /^Last 10/, /^試閘交代$/]],
+  [/狀態與穩定性|近績穩定性/, [/^近績序列$/, /^(?:Last 10|近績字串)/, /^試閘交代$/]],
   [/速度考驗背景/, [/^試閘交代$/]],
   [/騎練訊號/, [/^Section內部權重$/, /^人馬歷史$/, /^騎師\s*\/\s*練馬師$/, /^試閘交代$/]],
   [/檔位形勢/, [/^戰術劇本/, /^賽道幾何配套$/, /^近仗 Settled Pattern$/]],

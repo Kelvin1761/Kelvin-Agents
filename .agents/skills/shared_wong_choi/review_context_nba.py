@@ -1,6 +1,6 @@
 """NBA 覆盤調查員嘅賽前背景同賽後經過（K147）。只讀已存資料，永遠唔入模型。
 
-賽前：當日 `nba_game_data_<場>.json`，要證明係開賽前寫好（抽取時間同檔案時間都早過開賽）先用，否則照報「未封存」。
+賽前背景只用揀注時嘅已核實發佈。當日目錄嘅較後賽前更新只供賽後對照。
 賽後：ESPN 比賽摘要（`nba_espn_lineups.fetch_summary`，完場後永久快取）——每節比分、球員每節得分、犯規、缺陣同賽後報導。
 報導文字係不可信資料，只畀調查員引用，唔會當指令。
 """
@@ -57,8 +57,14 @@ def load_pregame(day: str, tag: str, root: Path | None = None) -> dict[str, Any]
         return None
     meta = data["meta"]
     start = _time(meta.get("date"))
-    written = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
-    stamps = [_time(meta.get("extracted_at")), _time((meta.get("availability") or {}).get("captured_at_max")), written]
+    try:
+        written = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
+    except OSError:
+        return None
+    availability = meta.get("availability")
+    if not isinstance(availability, dict):
+        return None
+    stamps = [_time(meta.get("extracted_at")), _time(availability.get("captured_at_max")), written]
     if start is None or stamps[0] is None or any(s is not None and s >= start for s in stamps):
         return None
     return data
@@ -74,7 +80,7 @@ def _row(player: dict[str, Any], stat: str | None) -> list[str]:
     return lines
 
 
-def pregame_text(data: dict[str, Any], leg: dict[str, Any]) -> str | None:
+def pregame_text(data: dict[str, Any], leg: dict[str, Any], pick: dict) -> str | None:
     found = [(t, p) for t, mates in (data.get("players") or {}).items() for p in mates
              if p.get("name") == leg.get("player") and leg.get("team") in (None, "", t)]
     if len(found) != 1:
@@ -85,8 +91,8 @@ def pregame_text(data: dict[str, Any], leg: dict[str, Any]) -> str | None:
     rival = context.get("opponent")
     meta, stats = data.get("meta") or {}, data.get("team_stats") or {}
     refreshed = (meta.get("availability") or {}).get("captured_at_max") or "冇記錄"
-    lines = [f"# 賽前背景（開賽前寫好；數據抽取時間 {meta.get('extracted_at')}，傷停更新時間 {refreshed}）",
-             "- 注意：名單狀態同傷兵名單可能喺揀注之後先更新，唔可以話揀注嗰刻已經知。", f"## 球員：{leg.get('player')}（{team}）",
+    lines = [f"# 揀注時已知（快照 {pick['snapshot_id']}，發佈 {pick['published_at']}，數據抽取時間 {meta.get('extracted_at')}，傷停更新時間 {refreshed}）",
+             f"## 球員：{leg.get('player')}（{team}）",
              f"- 名單狀態：{player.get('status')}｜位置：{player.get('position')}", *_row(player, stat)]
     dates = (player.get("gamelog") or {}).get("l10_dates")
     lines.append(f"- 近十場日期（新至舊）：{dates}")
@@ -163,12 +169,103 @@ def postgame_text(payload: dict[str, Any], leg: dict[str, Any], event_id: str) -
     return "\n".join(lines + _story(payload, event_id)) + "\n"
 
 
-def extras(day: str, tag: str, leg: dict[str, Any], *, root: Path | None = None, get=fetch) -> tuple[str | None, str | None]:
-    """（賽前背景、比賽經過）；邊份證明唔到或者攞唔到就 None。"""
-    found = _load(game_file(day, tag, root))                         # 賽事編號只用嚟搵賽後摘要，唔使證明係賽前
-    if found is None:
+def _injury_clock(data, tag):
+    from Horse_Racing_Dashboard.backend.services.nba_published_analysis import _time as aware
+
+    injuries = data.get("injuries")
+    teams = set(tag.split("_"))
+    availability = data["meta"].get("availability")
+    if (not isinstance(availability, dict) or availability.get("status") != "verified"
+            or not isinstance(injuries, dict) or injuries.keys() != teams
+            or not all(isinstance(players, dict) for players in injuries.values())):
+        return None
+    latest = aware(availability.get("captured_at_max"))
+    if "team_captured_at" in availability:
+        clocks = availability["team_captured_at"]
+        if not isinstance(clocks, dict) or clocks.keys() != teams:
+            return None
+        times = [aware(stamp) for stamp in clocks.values()]
+        if not all(times) or max(times) != latest:
+            return None
+    return latest
+
+
+def _pick_game(day, tag, pick, root):
+    from Horse_Racing_Dashboard.backend.services.nba_tracking import _tracking_roots
+    from Horse_Racing_Dashboard.backend.services.nba_published_analysis import verified_published_reports, _time as aware
+    from Horse_Racing_Dashboard.backend.services.multisport_exporter import nba_publication_firewall, nba_report_sidecar
+
+    if __package__:
+        from .nba_start_time import trusted_game
+    else:
+        from nba_start_time import trusted_game
+
+    snapshot_id = pick.get("snapshot_id")
+    decision = aware(pick.get("published_at"))
+    sealed = aware(pick.get("snapshot_published_at") or pick.get("published_at"))
+    if not snapshot_id or not decision or not sealed or sealed > decision:
+        return None
+    roots = [root] if root is not None else _tracking_roots(REPO)
+    for base in roots:
+        for parent in (base, base / "Archive"):
+            folder = parent / f"{day} NBA Analysis"
+            for _, report, odds, stamp in verified_published_reports(
+                    folder, day, nba_publication_firewall, snapshot_id=snapshot_id, game_tag=tag):
+                if aware(stamp) != sealed:
+                    continue
+                try:
+                    raw = (report.parent / f"nba_game_data_{tag}.json").read_bytes()
+                    game = trusted_game(raw, odds.read_bytes(), tag, day)
+                    data = json.loads(raw)
+                except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                    return None
+                side = nba_report_sidecar(report).get("availability") or {}
+                if not data or data["meta"] != side.get("meta") or data.get("injuries") != side.get("injuries"):
+                    return None
+                meta = data["meta"]
+                capture = _injury_clock(data, tag)
+                extraction = _time(meta.get("extracted_at"))
+                cutoff = min(aware(game["start"]), aware(game["book_start"]))
+                # Both source clocks must precede the seal. Equality at tip is too late.
+                if (decision >= cutoff or not extraction or extraction > sealed
+                        or not capture or capture >= sealed):
+                    return None
+                return data, cutoff
+    return None
+
+
+def extras(day: str, tag: str, leg: dict[str, Any], *, pick=None, timing=None, root: Path | None = None, get=fetch):
+    """Return decision-time context separately from later injury and box-score evidence."""
+    selected = _pick_game(day, tag, pick, root) if pick and pick.get("snapshot_id") else None
+    data, cutoff = selected or (None, None)
+    latest = load_pregame(day, tag, root)
+    found = data or latest or _load(game_file(day, tag, root))
+    if not found:
         return None, None
-    data = load_pregame(day, tag, root)
-    start, event = _time(found["meta"].get("date")), str(found["meta"].get("game_id") or "")
+    meta = found["meta"]
+    start, event = _time(meta.get("date")), str(meta.get("game_id") or "")
     payload = get(event, start) if event and start else None
-    return pregame_text(data, leg) if data else None, postgame_text(payload, leg, event) if payload else None
+    after = postgame_text(payload, leg, event) if payload else None
+    before = pregame_text(data, leg, pick) if data else None
+    if before and timing is not None:
+        timing.update(snapshot_id=pick["snapshot_id"], published_at=pick["published_at"],
+                      sealed_at=pick.get("snapshot_published_at") or pick["published_at"],
+                      extracted_at=meta["extracted_at"], captured_at=meta["availability"]["captured_at_max"],
+                      tip=cutoff.isoformat())
+    if data and latest and event and str(latest["meta"].get("game_id")) == event and _time(latest["meta"].get("date")) == start:
+        later = _injury_clock(latest, tag)
+        injuries = latest.get("injuries")
+        decision = _time(pick["published_at"])
+        if later and decision < later < cutoff:
+            changes = []
+            team_clocks = latest["meta"]["availability"].get("team_captured_at") or {}
+            for team, old in sorted(data["injuries"].items()):
+                new = injuries[team]
+                if old != new and team in team_clocks and _time(team_clocks[team]) <= decision:
+                    changes.append(f"{team} 名單有差異，該隊更新時間未核實為揀注後")
+                    continue
+                for name in sorted(old.keys() | new.keys()):
+                    if old.get(name) != new.get(name):
+                        changes.append(f"{team} {name}：{old.get(name, '未列')} → {new.get(name, '未列')}")
+            after = (after or "") + f"\n## 揀注後變化（{later.isoformat()}）\n" + ("\n".join(changes) or "傷停名單相同")
+    return before, after

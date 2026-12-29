@@ -74,10 +74,10 @@ from au_racing_engine.engine_core import RacingEngine  # noqa: E402
 OLD_SEQ_LINE = "  - 近績序列解讀: `{seq}` (最新→最舊, 已跳過試閘, 0=10th)"
 
 
-def _facts_block(last10):
+def _facts_block(last10, *, sportsbet_last6=False):
     horse = {
         'num': 13, 'name': 'Hamilton Shape', 'barrier': 4, 'jockey': 'J', 'trainer': 'T',
-        'weight': 57.0, 'last10_raw': last10, 'last_finish': None, 'last_is_trial': False,
+        'weight': 57.0, 'last10_raw': last10, 'sportsbet_last6': sportsbet_last6, 'last_finish': None, 'last_is_trial': False,
         'last_field': 0, 'last_venue': '', 'last_dist': '', 'career': '11:0-1-1',
         'track_stats': '-', 'dist_stats': '-', 'trkdist_stats': '-', 'good_stats': '-',
         'soft_stats': '-', 'heavy_stats': '-', 'first_up': '-', 'second_up': '-',
@@ -117,3 +117,31 @@ def test_facts_distance_and_engine_lines_do_not_change_engine_inputs():
     assert _extract_target_distance_line(new).startswith(_extract_target_distance_line(block))
     assert '1場 (0-0-1)' in _extract_target_distance_line(new)
     assert _extract_distance_profile_line(new).startswith('≤1100m')
+
+
+def test_last6_and_archived_sequence_feed_identical_facts_and_scores():
+    for label in ('Sportsbet last6', 'Last 10'):
+        horse = {'num': 13}
+        text = f'[13] Hamilton Shape (4)\nCareer: 11:0-1-1   {label}: 0x31  Prize: $12000\n'
+        for _ in range(2):
+            facts._enrich_last10_from_formguide(text, horse)
+            assert (horse['last10_raw'], horse['decoded']) == ('0x31', [1, 3, 10])
+        facts._enrich_last10_from_formguide(text.replace('0x31', '-'), horse)
+        assert horse['last10_raw'] == '0x31'
+    assert '最多六個字元' not in _facts_block('871560x1')
+    new = _facts_block('0x31', sportsbet_last6=True)
+    old = new.replace('Sportsbet last6 字串', 'Last 10 字串')
+    assert '最多六個字元，含休賽符號' in new
+    assert _parse_horse_sections(old)['13']['last10_raw'] == _parse_horse_sections(new)['13']['last10_raw'] == '0x31'
+    assert _score_inputs(old) == _score_inputs(new)
+
+
+def test_pi_dates_and_span_use_each_metrics_own_formal_starts():
+    rows = [dict(is_trial=False, date=f'2026-12-{20-i:02d}', pi=i if i in (1, 5, 8, 10) else None,
+                 l400_pi=0 if i == 3 else None) for i in range(1, 11)]
+    rows.insert(2, dict(is_trial=True, pi=99, l400_pi=99, date='2026-12-18'))
+    trends = facts.compute_pi_trends(rows)
+    assert trends['pi_values'] == [1, 5, 8, 10]
+    assert trends['pi_coverage'] == '涵蓋最近 10 場，2026-12-19、2026-12-15、2026-12-12、2026-12-10'
+    assert trends['l400_pi_values'] == [0] and trends['l400_pi_coverage'] == '涵蓋最近 3 場，2026-12-17'
+    assert facts.compute_pi_trends([])['pi_coverage'] == ''

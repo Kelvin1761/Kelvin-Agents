@@ -89,16 +89,17 @@ def _row(day, key, p, m, y, cohorts, **extra):
 
 
 def _minutes(v) -> float | None:
-    if v in (None, ""):
-        return None
-    s = str(v)
-    try:
-        if ":" in s:
-            mm, ss = s.split(":", 1)
-            return int(mm) + int(ss) / 60
-        return float(s)
-    except ValueError:
-        return None
+    if isinstance(v, str) and ":" in v:
+        parts = v.strip().split(":")
+        if len(parts) != 2 or not all(p.isascii() and p.isdigit() for p in parts):
+            return None
+        minutes, seconds = map(int, parts)
+        if seconds >= 60:
+            return None
+        v = minutes + seconds / 60
+    value = _num_val(v)
+    return value if value is not None and value >= 0 else None
+
 
 
 # ---------------------------------------------------------------- NBA
@@ -389,7 +390,7 @@ def _build_sgm_combo(rec: dict, legs_by_key: dict, same_day_game_legs: list[dict
     return {
         "id": rec.get("id"),
         "event": rec.get("event_name") or str(tag or "").replace("_", " @ "),
-        "game_tag": tag,
+        "game_tag": tag, "snapshot_id": rec.get("snapshot_id"), "published_at": rec.get("published_at"),
         "tracking_kind": kind,
         "kind_label": kind_label,
         "odds": odds,
@@ -510,22 +511,24 @@ def nba_classify(minutes: float | None, p: float | None, m: float | None, raw: f
     return "模型判錯"
 
 
-def _nba_featured_rows(feats, by_leg):
+def _nba_featured_rows(feats):
     feat_rows = []
     for f in feats:
         leg = (f.get("legs") or [{}])[0]
-        key = _leg_key(f.get("game_tag"), leg.get("player"), MARKET_ZH.get(str(leg.get("market")), leg.get("market")),
-                       leg.get("ou_line"), leg.get("side"))
-        led = by_leg.get(key) or {}
         state = f.get("state")
         clv = f.get("clv") or {}
-        entry = {"event": f.get("event_name"), "pick": f"{leg.get('player')} {leg.get('stat') or leg.get('market')} "
+        minutes = _minutes(leg.get("minutes"))
+        entry = {"snapshot_id": f.get("snapshot_id"), "published_at": f.get("published_at"),
+                 "snapshot_published_at": f.get("snapshot_published_at") or f.get("published_at"),
+                 "game_tag": f.get("game_tag"), "team": leg.get("team"),
+                 "exp_minutes": _minutes(((leg.get("why") or {}).get("expect") or {}).get("minutes")),
+                 "event": f.get("event_name"), "pick": f"{leg.get('player')} {leg.get('stat') or leg.get('market')} "
                  f"{'大' if leg.get('side') == 'over' else '細'} {leg.get('ou_line')}", "odds": f.get("odds"),
                  "p_model": f.get("p_model"), "p_fair": f.get("p_fair"), "state": state, "profit": f.get("profit"),
                  "actual": leg.get("actual"), "clv": clv.get("pp") if isinstance(clv, dict) else None,
-                 "minutes": led.get("minutes")}
+                 "minutes": minutes}
         if state == "lost":
-            entry["miss"] = nba_classify(led.get("minutes"), f.get("p_model"), f.get("p_fair"))
+            entry["miss"] = nba_classify(minutes, f.get("p_model"), f.get("p_fair"))
         feat_rows.append(entry)
     return feat_rows
 
@@ -572,10 +575,10 @@ def nba_review(day: str, trail: int = TRAIL_DAYS, root: Path | None = None, sgm_
     sgm_legs = dict(by_leg)
     sgm_legs.update({(x["date"], *_leg_key(x["game"], x["player"], x["market"], x["line"], x["side"])): x for x in rows})
     sgm = nba_sgm_review(day, records, sgm_legs, trail_days=trail)
-    feat_rows = _nba_featured_rows(feats, by_leg)
+    feat_rows = _nba_featured_rows(feats)
     public = {}
     if official_records is not None:
-        official = _nba_featured_rows([r for r in official_records if r.get("day") == day], by_leg)
+        official = _nba_featured_rows([r for r in official_records if r.get("day") == day])
         if official != feat_rows:
             public["official_featured"] = {"featured": official, "featured_summary": _feat_summary(official)}
     misses = [dict(_leg_view(x), miss=nba_classify(x.get("minutes"), x["p_top3"], x["m_top3"], x.get("raw_close")))

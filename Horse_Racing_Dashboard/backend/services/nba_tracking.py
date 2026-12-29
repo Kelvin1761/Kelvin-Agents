@@ -138,7 +138,7 @@ def _withdrawn(sources, *, legacy=False, filename=None, on_unavailable=None, str
     return availability, availability.withdrawn(sources, filename=filename or ('Featured_Availability_Legacy.json' if legacy else availability.FILE), on_unavailable=on_unavailable, strict=strict)
 
 
-def _featured_records(day, day_picks, actuals, sources=(), *, availability_filename=None, on_unavailable=None, guard_unavailable=False, strict_availability=False, shadow_tags=()):
+def _featured_records(day, day_picks, actuals, sources=(), *, settlements=None, availability_filename=None, on_unavailable=None, guard_unavailable=False, strict_availability=False, shadow_tags=()):
     """First verified publication per game, then the same-day cap; settled from the box score.
 
     Kelvin 2026-11-17: a pick whose Sportsbet O/U market was withdrawn before tip-off could
@@ -165,6 +165,7 @@ def _featured_records(day, day_picks, actuals, sources=(), *, availability_filen
         tag = pick['game_tag']
         _, report, odds, published = next(v for k, v in meta.items() if v[0] == tag)
         row = actuals.get((tag, pick['player'], pick['market']), {})
+        exact = (settlements or {}).get(_key(tag, {**pick, 'line': pick['ou_line']}), {})
         gone = pulled.get(tag) if availability.matches(pulled.get(tag), pick) else None
         if gone or row.get('outcome') == 'void':
             state, actual = 'void', 'void'
@@ -176,13 +177,21 @@ def _featured_records(day, day_picks, actuals, sources=(), *, availability_filen
             state = 'won' if won else 'lost'
         else:
             state, actual = 'pending', None
+        settled, start = _time(exact.get('settled_at')), _time(odds.get('event_start_time'))
+        minutes = None
+        if (settled and start and settled > start and exact.get('actual') == actual
+                and exact.get('side') == pick['side'] and (state, exact.get('outcome')) in
+                {('won', 'hit'), ('lost', 'miss')}):
+            minutes = exact.get('minutes')
         profit = _slip_profit(state, pick['price'])
         why = _featured_why(report, pick)
         buffer = _featured_buffer(report, pick)
         out.append({'id': f'nba:{day}:{tag}:featured', 'day': day, 'event_name': tag.replace('_', ' @ '),
                     'game_tag': tag, 'start_time_utc': odds.get('event_start_time'), 'published_at': published,
                     'sportsbet_event_id': odds.get('sportsbet_event_id'),
-                    'snapshot_id': report.parent.name, 'odds': pick['price'], 'stake': 1,
+                    'snapshot_id': report.parent.name,
+                    **({'snapshot_published_at': pick['snapshot_published_at']} if 'snapshot_published_at' in pick else {}),
+                    'odds': pick['price'], 'stake': 1,
                     'tracking_kind': 'featured', 'rule': pick.get('rule'),
                     'edge': pick['edge'], 'p_model': pick.get('p_model'), 'p_fair': pick.get('p_fair'),
                     **({k: pick.get(k) for k in ('official_source', 'official_reason', 'ev')}
@@ -194,7 +203,7 @@ def _featured_records(day, day_picks, actuals, sources=(), *, availability_filen
                     'legs': [{'player': pick['player'], 'team': pick.get('team') or '', **leg_identity(pick), 'market': pick['market'],
                               'stat': pick.get('stat'), 'ou_line': pick['ou_line'], 'side': pick['side'],
                               'price': pick['price'], 'state': state, 'actual': actual, 'signed_buffer': buffer,
-                              'mu': pick.get('mu'), 'median': pick.get('median'),
+                              'minutes': minutes, 'mu': pick.get('mu'), 'median': pick.get('median'),
                               'p_over_model': pick.get('p_over_model'),
                               'settled_at': row.get('settled_at'), 'why': why}],
                     'settled_at': row.get('settled_at')})
@@ -884,8 +893,12 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
                 if row['row_type'] == 'no_prediction':
                     excluded.add(row.get('game_tag'))
                 elif row.get('outcome') in {'hit','miss','void'} and _verified_settlement(row):
-                    settlements.setdefault(_key(row.get('game_tag'), row), row)
-                    actuals.setdefault(_key(row.get('game_tag'), row)[:3], row)
+                    key = _key(row.get('game_tag'), row)
+                    first = settlements.setdefault(key, row)
+                    actuals.setdefault(key[:3], row)
+                    if first is not row and any(first.get(k) != row.get(k) for k in ('actual', 'outcome', 'minutes')):
+                        # Settlement still follows the first verified result. Conflicting evidence cannot supply minutes.
+                        settlements[key] = {**first, 'minutes': None}
         except FileNotFoundError:
             warnings.append(f'settlement_file_missing:{day}')
         except (OSError, ValueError, TypeError, AttributeError):
@@ -1039,7 +1052,7 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
                 if tag in featured_seen and not sidecar.get('featured'):
                     pick, at = _backfill_pick(roots, day, tag, report, sidecar, odds, published)
                     if pick:
-                        backfill_picks.append((pick, tag, report, odds, at))
+                        backfill_picks.append(({**pick, 'snapshot_published_at': published}, tag, report, odds, at))
             except (OSError, ValueError, TypeError, KeyError, AttributeError):
                 warnings.append(f'featured_backfill_unavailable:{day}:{tag}')
 
@@ -1143,11 +1156,11 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
                 warnings.append(f'publication_unavailable:{day}:{tag}')
         # 正選同補位各自讀一次收盤檔（同基準一樣）；guard_unavailable 只由 dashboard 出口打開。
         read_warning = lambda: warnings.append(f"publication_read_warning:{day}:availability")
-        featured_records.extend(_with_ladbrokes_single(_featured_records(day, day_picks, actuals, sources, on_unavailable=read_warning, guard_unavailable=guard_unavailable, shadow_tags=shadow_tags), sources))
+        featured_records.extend(_with_ladbrokes_single(_featured_records(day, day_picks, actuals, sources, settlements=settlements, on_unavailable=read_warning, guard_unavailable=guard_unavailable, shadow_tags=shadow_tags), sources))
         # 補位（EXP-20261222-42，Kelvin 2026-12-22 批）：計入正式精選同 ROI 板；tracking_kind 分開，
         # 等凍結咗嘅 v1／v2 forward 評估照舊只讀原本嗰批。
         featured_records.extend({**row, 'id': row['id'] + '-backfill', 'tracking_kind': 'featured_backfill'}
-                                for row in _with_ladbrokes_single(_featured_records(day, backfill_picks, actuals, sources, on_unavailable=read_warning, guard_unavailable=guard_unavailable, shadow_tags=shadow_tags), sources))
+                                for row in _with_ladbrokes_single(_featured_records(day, backfill_picks, actuals, sources, settlements=settlements, on_unavailable=read_warning, guard_unavailable=guard_unavailable, shadow_tags=shadow_tags), sources))
     featured_clv = None
     try:
         auto = Path(__file__).resolve().parents[3] / '.agents' / 'skills' / 'nba' / 'nba_daily_auto'

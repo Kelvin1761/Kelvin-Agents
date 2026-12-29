@@ -162,6 +162,91 @@ def _logic_horses(analysis_dir: Path, race_num: int) -> dict[int, dict]:
     return _horses_from_doc(_logic_doc(analysis_dir, race_num))
 
 
+def _comparison_field(seal, race, predictions):
+    doc = json.loads(seal.verified(f"Race_{race}_Logic.json"))
+    entries = doc["horses"]
+    if not isinstance(entries, dict) or any(not isinstance(h, dict) or str(h.get("horse_number", key)) != key
+                                            for key, h in entries.items()):
+        raise ValueError("Logic 馬號同名單索引對唔上")
+    horses = _horses_from_doc(doc)
+    field = {}
+    for row in predictions:
+        no, name = row["horse_no"], row["horse_name"]
+        horse = horses.get(no) or {}
+        if not name or horse.get("horse_name") != name or no in field:
+            raise ValueError("馬號或馬名對唔上")
+        rank = row.get("rank")
+        engine_rank = row.get("engine_rank", rank)
+        field[no] = {"name": name, "rank": rank if rank and 0 < rank < 999 else None,
+                     "engine_rank": engine_rank if engine_rank and 0 < engine_rank < 999 else None, "jockey": horse.get("jockey") or None}
+    if not field or set(field) != {n for n, h in horses.items() if not h.get("scratched")}:
+        raise ValueError("出馬名單同評分列對唔上")
+    return field
+
+
+def au_race_updates(meeting, baseline, core):
+    """Compare only independently sealed updates completed after the official baseline and before jump."""
+    directory = str(SHARED.parent / "au_racing/au_wong_choi_auto/scripts")
+    if directory not in sys.path:
+        sys.path.insert(0, directory)
+    import au_sectional_audit as audit
+    match = audit._MEETING.fullmatch(meeting.name)
+    if not match:
+        return {}
+    day, _, count = match.groups()
+    updates = {}
+    try:
+        options, jumps = audit._options(meeting, day, int(count), Counter())
+        predictions = core.official_prediction_rows(baseline, "au")
+        results_file = core.find_existing_results_file("au", meeting)
+        results = core.load_structured_results("au", results_file) if results_file else {}
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError) as exc:
+        return {"status": f"逐場對照未核實（{type(exc).__name__}）"}
+    for race, rows in predictions.items():
+        item = updates[str(race)] = {"baseline": baseline.name, "status": "未有可核實嘅逐場更新"}
+        pool = options.get(race, [])
+        base = next((s for s, scoped in pool if not scoped and s.path == baseline), None)
+        if not base:
+            continue
+        candidates = [s for s, scoped in pool if scoped and s.completed and
+                      (base.completed or base.created) < s.created <= s.completed < jumps[race]]
+        if not candidates:
+            continue
+        latest = max(s.completed for s in candidates)
+        choices = [s for s in candidates if s.completed == latest]
+        if len(choices) != 1:
+            item["status"] = "同時有多份逐場更新，未能識別"
+            continue
+        update = choices[0]
+        try:
+            old = _comparison_field(base, race, rows)
+            new = _comparison_field(update, race, core.official_prediction_rows(update.path, "au")[race])
+            scratched = core.scratched_numbers(results.get(race) or {}, rows)
+            changes = []
+            for n in sorted(old.keys() | new.keys()):
+                a, b = old.get(n), new.get(n)
+                if a and b and a["name"] != b["name"]:
+                    raise ValueError("兩版馬名唔一致")
+                if a != b:
+                    changes.append({"no": n, "before": a, "after": b,
+                                    "status": "新增" if not a else "更新" if b else "退出" if n in scratched else "逐場未列"})
+            item.update(status="已核實", update=update.path.name, completed_at=latest.isoformat(), changes=changes)
+        except (OSError, ValueError, TypeError, KeyError, RuntimeError) as exc:
+            item["status"] = f"逐場資料未核實（{type(exc).__name__}）"
+    return updates
+
+
+def render_race_update(item):
+    lines = [f"全日 {item['baseline']} → 逐場 {item.get('update', '—')}（{item['status']}）"]
+    for change in item.get("changes", []):
+        a, b = change["before"] or {}, change["after"] or {}
+        lines.append(f"#{change['no']} {a.get('name') or b['name']}（{change['status']}）："
+                     f"騎師 {a.get('jockey') or '—'} → {b.get('jockey') or '—'}，"
+                     f"正式排名 {a.get('rank') or '—'} → {b.get('rank') or '—'}，"
+                     f"引擎排名 {a.get('engine_rank') or '—'} → {b.get('engine_rank') or '—'}")
+    return "；".join(lines)
+
+
 def _au_candidates(doc, horse_no):
     """Only discard definite negatives for the exact uniquely identified horse."""
     try:
@@ -431,11 +516,14 @@ def _build(platform: str, day: str, root: Path | None = None, trail_days: int | 
         window = [d for d in window if d < day][-trail_days:]
     window_dates = set(window)
     meetings = {r["meeting"] for r in races if r["date"] == day or r["date"] in window_dates}
-    detail, recon = {}, []
+    detail, recon, updates = {}, [], {}
     for m in sorted(M.meeting_list(platform, root), key=lambda p: p.name):
         if m.name not in meetings and m.name[:10] != day:
             continue
-        got, rc = meeting_detail(platform, m, core)
+        snapshots = {}
+        got, rc = meeting_detail(platform, m, core, snapshot_out=snapshots)
+        if platform == "au" and m.name[:10] == day and m.name in snapshots:
+            updates[m.name] = au_race_updates(m, snapshots[m.name], core)
         if m.name[:10] == day:
             recon.append(rc)
         for (race, n), v in got.items():
@@ -474,6 +562,7 @@ def _build(platform: str, day: str, root: Path | None = None, trail_days: int | 
                         "available": day in wf, "params": wf.get(day)},
         "reconciliation": _reconcile(recon, races, day, join_missing, no_snapshot, excluded),
         "summary": _summary(today, by_race, day),
+        **({"race_updates": updates} if platform == "au" else {}),
         "meetings": _meetings(platform, root, day, by_race, detail),
         "cohorts": _cohorts(rows, day, window, np.random.default_rng(seed)),
         "window": {"days": [d for d in window if d < day], "n_days": len([d for d in window if d < day])},
@@ -741,6 +830,13 @@ def render_md(rv: dict) -> str:
                 rep_ = "；".join(f"{x['name']}（模型{x['rank']}→第{x['pos']}）{_short(x['text'])}" for x in r["model_top3_report"]) or "—"
                 line += f" {rep_} |"
             L.append(line)
+        L.append("")
+    if rv.get("race_updates"):
+        L += ["## 逐場更新對照（正式評估沿用全日快照）", ""]
+        for meeting, updates in rv["race_updates"].items():
+            L.append(f"### {meeting}")
+            for race, item in updates.items():
+                L.append(f"- R{race} {render_race_update(item)}" if race != "status" else item)
         L.append("")
     if rv["cohorts"]:
         L += [f"## 今晚嘅組別，同之前 {rv['window']['n_days']} 個 live 賽日比（描述，唔係判決）", "",

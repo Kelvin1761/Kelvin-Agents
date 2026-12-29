@@ -41,7 +41,7 @@ def test_seed_match_specific_types(tmp_path):
     bugs = triage.registry(tmp_path)['bugs']
     assert triage.match_bug(bugs, 'au', finding('Facts going 空', 'data_gap'))['id'] == 'AU-DATAGAP-NOISE'
     assert triage.match_bug(bugs, 'au', finding('步速圖缺地況'))['id'] == 'AU-FACTS-GOING'
-    assert triage.match_bug(bugs, 'au', finding('班次與獎金'))['id'] == 'AU-CLASS-LABEL'
+    assert triage.match_bug(bugs, 'au', finding('班次與獎金')) is None
     assert triage.match_bug(bugs, 'au', finding('強組比例'))['id'] == 'AU-STRONG-RATIO-LABEL'
     assert triage.match_bug(bugs, 'nba', finding('強組比例')) is None
 

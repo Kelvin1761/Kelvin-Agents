@@ -1274,7 +1274,7 @@ def _parse_horse_sections(text: str) -> dict:
             "jockey": (match.group(4) or "").strip() or "Unknown",
             "trainer": (match.group(5) or "").strip() or "Unknown",
             "weight": parse_float(match.group(6)),
-            "last10_raw": _capture(block, r"Last 10 字串:\s*`?([^`\n]+)`?"),
+            "last10_raw": _capture(block, r"(?:(?:Sportsbet last6|Last 10) 字串|近績字串):\s*`?([^`\n]+)`?"),
             "recent_form": _capture(block, r"近績序列解讀: `?([^`\n]+)`?"),
             "career_line": _capture(block, r"生涯: ([^\n]+)"),
             "track_line": _capture(block, r"同場: ([^\n]+)") or _capture(block, r"好地: ([^\n]+)"),
