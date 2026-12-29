@@ -640,6 +640,8 @@ class Worker:
         incident_id = self.today.isoformat() + '-' + fp[:20]
         result = {'incident_id': incident_id, 'fingerprint': fp, 'date': self.today.isoformat(),
                   'label': bundle.get('label'), 'triage': str(triage_path), 'bundle': str(bundle_path), 'bundle_at': bundle.get('at')}
+        if bundle.get('opus_id'):
+            result['opus_id'] = bundle['opus_id']
         self.root.mkdir(parents=True, exist_ok=True)
         with (self.root / 'worker.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)

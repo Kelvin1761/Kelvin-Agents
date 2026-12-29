@@ -17,6 +17,9 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[4] / ".agents/skills"))
+from shared_wong_choi.forward_notice import quiet_verdict, short_message
+
 _LOG = logging.getLogger("tennis_wc")
 NOTIFY_ENV_PATH = Path.home() / ".wongchoi_notify.env"
 FORWARD_STATE = "featured-forward-state.json"
@@ -259,7 +262,7 @@ def ml_forward_milestone(log_dir: Path) -> str | None:
     if not ml_alone.enabled():
         return None
     path = log_dir / FORWARD_STATE
-    state = load_forward_state(log_dir, strict=True)
+    state = _milestone_state(log_dir)
     for n in ml_forward.MILESTONES:
         if f"ml_alone:{n}" in state:
             continue
@@ -286,6 +289,7 @@ def forward_milestone(log_dir: Path) -> str | None:
     """新版精選、實力分同機器學習勝率各自夠數時凍結，通知失敗會重試。"""
     verdict = None
     failure = None
+    _milestone_state(log_dir)
     for monitor in (ml_forward_milestone, _k253_forward_milestone, _elo_forward_milestone):
         try:
             verdict = monitor(log_dir) or verdict
@@ -302,7 +306,7 @@ def _k253_forward_milestone(log_dir: Path) -> str | None:
     from tennis_wc.store.db import get_connection
 
     path = log_dir / FORWARD_STATE
-    state = load_forward_state(log_dir, strict=True)
+    state = _milestone_state(log_dir)
     key = featured.K253_FORWARD_KEY
     if featured.RULE not in featured.K253_RULES and key not in state:
         return None
@@ -332,7 +336,7 @@ def _elo_forward_milestone(log_dir: Path) -> str | None:
     if match.ELO_VERSION != "v2" or match.ELO_V2_SINCE is None:
         return None
     path = log_dir / FORWARD_STATE
-    state = load_forward_state(log_dir, strict=True)
+    state = _milestone_state(log_dir)
     milestones = elo_forward.MILESTONES
     missing = [n for n in milestones if f"elo_v2:{n}" not in state]
     if missing:
@@ -356,26 +360,67 @@ def _elo_forward_milestone(log_dir: Path) -> str | None:
     return sent
 
 
+def _milestone_state(log_dir: Path):
+    path = log_dir / FORWARD_STATE
+    try:
+        state = load_forward_state(log_dir, strict=True)
+    except (ValueError, OSError) as exc:
+        _evidence_notice(path, path.name, str(exc))
+        raise
+    _evidence_notice(path, path.name, None)
+    return state
+
+
+def _evidence_notice(path: Path, key: str, reason: str | None):
+    """獨立收據，破損嘅凍結檔都可以報錯，成功核對先清收據。"""
+    import fcntl
+
+    receipts = path.with_name("forward-evidence-notices.json")
+    if not reason and not receipts.exists():
+        return
+    with receipts.with_suffix(".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        saved = json.loads(receipts.read_text()) if receipts.exists() else {}
+        if reason and key not in saved:
+            detail = " ".join(reason.split())[:120]
+            if notify(f"⚠️ 網球 forward {key} 證據無法核實。\n{detail}\n請核對凍結記錄。", audience="primary"):
+                saved[key] = datetime.now().isoformat()
+                _atomic_json(receipts, saved)
+        elif not reason and key in saved:
+            del saved[key]
+            _atomic_json(receipts, saved)
+
+
 def _send_frozen(path: Path, state: dict, key: str, spec=None, *, sent_only=False) -> str | None:
     """發已凍結嘅判決訊息；失敗留低待發，下次重發同一句。舊紀錄冇待發標記，當已處理。
     有登記 spec 嘅要經共用核心驗到「有效」先發；殘缺就唔發判決、唔改 state。"""
-    item = state.get(key)
-    if not isinstance(item, dict):
+    if key not in state:
         return None
-    if not item.get("notification_pending"):
-        return None
+    item = state[key]
     if spec is not None:
         from tennis_wc.select import featured
         reading = featured.frozen_core().check(item, spec)
         if not reading.valid:
-            _LOG.warning("%s frozen verdict not sent: %s", key, reading.note())
+            _evidence_notice(path, key, reading.note())
             return None
+    if not isinstance(item, dict) or not item.get("verdict") or (item.get("notification_pending") and not item.get("message")):
+        _evidence_notice(path, key, "缺判決或待發訊息")
+        return None
+    _evidence_notice(path, key, None)
+    if not item.get("notification_pending"):
+        return None
     try:
-        if notify(item["message"], audience="primary"):
-            receipt = dict(item, notification_pending=False, sent_at=datetime.now().isoformat())
+        quiet = quiet_verdict(item["verdict"])
+        message = item["message"]
+        if "決定" not in message and "請" not in message:
+            message += "\n請決定是否採納今次判決。"
+        message = short_message(message)
+        if quiet or notify(message, audience="primary"):
+            receipt = dict(item, notification_pending=False)
+            receipt["suppressed_at" if quiet else "sent_at"] = datetime.now().isoformat()
             _atomic_json(path, {**state, key: receipt})
             state[key] = receipt
-            return item["verdict"]
+            return None if quiet and sent_only else item["verdict"]
         else:
             _LOG.warning("%s verdict notification failed; will retry frozen message", key)
     except Exception:
@@ -403,7 +448,7 @@ def shadow_forward_milestones(log_dir: Path) -> dict[str, str | None]:
     with get_connection() as conn:
         for arm in featured_shadow.ARMS.values():
             if arm.name == "pre_max20":
-                state = json.loads(state_path.read_text()) if state_path.exists() else {}
+                state = _milestone_state(log_dir)
                 milestones = (featured_shadow.LIVE_MAX20_INTERIM, featured_shadow.LIVE_MAX20_FINAL)
                 missing = [m for m in milestones if featured.max20_state_key(m) not in state]
                 cmp = featured_shadow.live_max20_comparison(conn) if missing else None
@@ -426,24 +471,14 @@ def shadow_forward_milestones(log_dir: Path) -> dict[str, str | None]:
                         _atomic_json(state_path, state)
                 result = None
                 for milestone in milestones:
-                    frozen = state.get(featured.max20_state_key(milestone))
-                    if not frozen or not frozen.get("notification_pending"):
-                        continue
-                    result = frozen["verdict"]
-                    try:
-                        if notify(frozen["message"], audience="primary"):
-                            frozen["notification_pending"] = False
-                            frozen["sent_at"] = datetime.now().isoformat()
-                            _atomic_json(state_path, state)
-                    except Exception:
-                        _LOG.exception("live_max20 verdict notification failed; will retry frozen result")
+                    result = _send_frozen(state_path, state, featured.max20_state_key(milestone)) or result
                 out[arm.name] = result
                 continue
             if arm.name == "no_odds_cap":
                 inp = featured_shadow.gate_inputs(conn, arm.name, featured.ODDS_CAP_SINCE)
                 cmp = featured.gate_comparison(inp["live"], inp["shadow"], inp["paired_days"], threshold=featured.ODDS_CAP_VERDICT)
                 key = f"{arm.name}:{featured.ODDS_CAP_VERDICT}"
-                state = json.loads(state_path.read_text()) if state_path.exists() else {}
+                state = _milestone_state(log_dir)
                 if cmp["verdict"] is not None and key not in state:
                     verdict = "建議撤回 cap3（等 Kelvin）" if cmp["ci_high"] < 0 else "保留"
                     message = (f"🎾 Tennis cap3 forward：{cmp['live_settled']} 注，{cmp['days']} 個完整配對日；"
@@ -456,7 +491,7 @@ def shadow_forward_milestones(log_dir: Path) -> dict[str, str | None]:
                 continue
             if arm.name == "no_data_gate":
                 continue  # 判法係同日整個 arm 盈虧比較，見 gate_forward_milestone
-            state = json.loads(state_path.read_text()) if state_path.exists() else {}
+            state = _milestone_state(log_dir)
             all_rows = featured_shadow.picks_with_results(conn, arm.name)
             try:
                 rows, disputed = featured_shadow.without_disputed(conn, all_rows)
@@ -515,7 +550,7 @@ def gate_forward_milestone(log_dir: Path) -> str | None:
 
     key = f"no_data_gate:{featured.GATE_FINAL_VERDICT}"
     state_path = log_dir / FORWARD_STATE
-    state = json.loads(state_path.read_text()) if state_path.exists() else {}
+    state = _milestone_state(log_dir)
     if key in state:
         return _send_frozen(state_path, state, key)
     with get_connection() as conn:
@@ -549,10 +584,12 @@ def sharp_forward_milestone(log_dir: Path) -> str | None:
     milestone = (sharp_forward.FINAL_VERDICT if settled >= sharp_forward.FINAL_VERDICT
                  else sharp_forward.FIRST_LOOK if settled >= sharp_forward.FIRST_LOOK else None)
     state_path = log_dir / FORWARD_STATE
-    state = json.loads(state_path.read_text()) if state_path.exists() else {}
+    state = _milestone_state(log_dir)
     key = f"sharp:{milestone}"
-    if milestone is None or key in state:
+    if milestone is None:
         return None
+    if key in state:
+        return _send_frozen(state_path, state, key)
     verdict = sharp_forward.verdict(perf)
     roi = f"{perf['roi']:+.1%}" if perf["roi"] is not None else "—"
     ci = f"[{perf['ci_low']:+.1%}, {perf['ci_high']:+.1%}]" if perf["ci_low"] is not None else "—"
@@ -563,10 +600,9 @@ def sharp_forward_milestone(log_dir: Path) -> str | None:
                f"ROI {roi}｜95% CI {ci}｜平均 CLV {clv}\n"
                f"預先登記判決：{verdict}\n"
                f"{sharp_forward.EXPERIMENT}。紙上測試，唔會自動落真錢，由 Kelvin 決定。")
-    if notify(message, audience="primary"):
-        state[key] = {"verdict": verdict, "settled": settled, "sent_at": datetime.now().isoformat()}
-        _atomic_json(state_path, state)
-    return verdict
+    state[key] = {"verdict": verdict, "settled": settled, "message": message, "notification_pending": True}
+    _atomic_json(state_path, state)
+    return _send_frozen(state_path, state, key)
 
 
 def earliest_price_milestone(log_dir: Path) -> str | None:
@@ -576,21 +612,25 @@ def earliest_price_milestone(log_dir: Path) -> str | None:
 
     result_path = log_dir / "earliest-price-verdict.json"
     state_path = log_dir / FORWARD_STATE
-    state = json.loads(state_path.read_text()) if state_path.exists() else {}
+    state = _milestone_state(log_dir)
     key = "earliest_price:1540"
     item = state.get(key)
     if item and "message" not in item and item.get("notify_failed"):
         # 舊紀錄冇存訊息：只可以由當時凍結嘅判決檔砌返，檔案唔啱就唔重判。
         try:
             result = json.loads(result_path.read_text())
-            if result["verdict"] == item["verdict"]:
-                item.update(message=_earliest_price_message(result), notification_pending=True)
-                _atomic_json(state_path, state)
-        except (OSError, ValueError, KeyError, TypeError):
-            _LOG.warning("earliest price failed notification cannot be rebuilt from frozen verdict")
+            if result["verdict"] != item["verdict"]:
+                raise ValueError("凍結檔同待發判決唔一致")
+            message = _earliest_price_message(result)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            _evidence_notice(state_path, key, str(exc))
+            return None
+        item.update(message=message, notification_pending=True)
+        _atomic_json(state_path, state)
     if item:
         verdict = _send_frozen(state_path, state, key)
-        if item.get("sent_at") and item.get("notification_pending") is False and item.pop("notify_failed", None):
+        item = state[key]
+        if item.get("notification_pending") is False and item.pop("notify_failed", None):
             _atomic_json(state_path, state)
         return verdict
     result = None
@@ -606,6 +646,7 @@ def earliest_price_milestone(log_dir: Path) -> str | None:
                 if field not in result["overall"]:
                     raise ValueError("missing verdict field")
         except (ValueError, UnicodeDecodeError):
+            _evidence_notice(state_path, key, "最早價凍結檔結構損壞")
             logging.getLogger(__name__).warning("corrupt earliest price verdict; re-judging")
             result = None
     if result is None:
@@ -814,10 +855,13 @@ def publish_forward_board(log_dir: Path) -> int:
     n = sum(r.get("early_id") is not None and r["early_id"] != r["decision_id"]
             and r.get("winner_a") in (0, 1) and r["card_date"][:7] > earliest_price_eval.START_MONTH
             for r in eligible)
+    frozen_price = state.get("earliest_price:1540") or {}
     rows.append(fb.row("earliest_price", "最早價走勢（未入分）", "tennis-earliest-price",
                        count=n, minimum=earliest_price_eval.MILESTONE, unit="場",
                        status=status(n, earliest_price_eval.MILESTONE, "earliest_price:1540"),
-                       note=_earliest_price_note(missing, len(eligible), state)))
+                       verdict=frozen_price.get("verdict"),
+                       note="；".join(filter(None, [frozen_price.get("message"),
+                                                  _earliest_price_note(missing, len(eligible), state)]))))
     fb.publish("tennis", rows)
     return len(rows)
 

@@ -183,12 +183,12 @@ def intake(control, now):
 _WORST = ('no_fix', 'ready', 'needs_opus', 'needs_kelvin')      # 同一事故喺幾個資料夾，後面嗰個為準
 
 
-def _incidents(root, now):
+def _incidents(root, now=None):
     found = {}
     for folder in _WORST:
         for path in (root / folder).glob('20*-*.json'):
             try:
-                recent = now.date() - datetime.fromisoformat(path.name[:10]).date() <= timedelta(days=10)
+                recent = now is None or now.date() - datetime.fromisoformat(path.name[:10]).date() <= timedelta(days=10)
             except ValueError:
                 continue
             # 要問 Kelvin 嘅唔計日數：摘要停過幾日都唔可以漏；報過嘅由 reported 去重
@@ -264,35 +264,43 @@ def daily_digest(control, now):
         if recovered != state.get('recovered', {}):
             state['recovered'] = recovered
             _atomic(state_path, state)
+        # 板同 Opus inbox 各自持久跟進。只有 worker 真係分到 needs_kelvin 先入已有嘅收據路徑。
+        def followed_elsewhere(item):
+            return str(item.get('label', '')).startswith('notice.board.') or bool(_packet(item).get('opus_id'))
+
+        fresh = {key: item for key, item in fresh.items()
+                 if item.get('status') == 'needs_kelvin' or not followed_elsewhere(item)}
+        decisions = [(key, item) for key, item in fresh.items()
+                     if item.get('status') == 'needs_kelvin' and followed_elsewhere(item)]
+        if decisions:
+            fresh = dict(decisions[:5])  # 其餘照留喺原收據帳，下份摘要再交
         groups = {kind: [i for i in fresh.values() if kinds[i['status']] == kind]
                   for kind in ('fixed', 'no_fix', 'failed', 'kelvin')}
         # 處理完再壞，診斷包會換新時間；舊結果唔可以遮住新故障（舊格式冇時間就照當已知）
         known = {str(item.get('bundle')) for item in incidents.values()
                  if not item.get('bundle_at') or _packet(item).get('at') == item['bundle_at']}
         jobs = [p for p in (root / day).glob('*.triage.json') if not p.name.startswith('notice-')
-                and _load(p, {}).get('decision') in ('opus_handle', 'unknown')
+                and _load(p, {}).get('decision') == 'unknown'
+                and not _packet({'bundle': p.with_name(p.name[:-len('.triage.json')] + '.json')}).get('opus_id')
                 and str(p.with_name(p.name[:-len('.triage.json')] + '.json')) not in known]
-        waiting = (len(jobs) + len(unfinished(root)) + sum(i.get('status') in ('ready', 'saving') for i in incidents.values())
+        waiting = (len(jobs) + sum(not p.name.startswith('notice-zboard-') for p in unfinished(root))
+                   + sum(i.get('status') in ('ready', 'saving') and not followed_elsewhere(i) for i in incidents.values())
                    + len(_load(root / 'notice-state.json', {}).get('pending', {})))
         if not fresh and not waiting:
             return False
         lines = [f"🛠️ 自動跟進（上次摘要之後）：修好上線 {len(groups['fixed'])} 件，唔使處理 {len(groups['no_fix'])} 件，"
                  f"自動修唔到 {len(groups['failed'])} 件，需要你決定 {len(groups['kelvin'])} 件；仲有 {waiting} 件處理緊。"]
-        try:
-            from shared_wong_choi import board_intake
-            lines.append(board_intake.digest_line(control))
-        except (OSError, ValueError, KeyError, ImportError):
-            pass
-
         def name(item):
             source = _packet(item).get('board_item')
             if source:
                 return f"{source['domain']}・{source['title']}"
             return str(item.get('label', '通知')).replace('notice.', '')
+        if groups['kelvin'] and not any(groups[k] for k in ('fixed', 'failed', 'no_fix')):
+            lines = []
         lines += [f"✅ {name(i)}：{str(i.get('expected_result', ''))[:160]}" for i in groups['fixed']]
         lines += [f"・唔使處理 {name(i)}：{str(i.get('reason', '未提供原因'))[:160]}" for i in groups['no_fix']]
         lines += [f"・自動修唔到 {name(i)}：{str(i.get('reason', '未提供原因'))[:160]}" for i in groups['failed']]
-        lines += [f"❓ {name(i)}：可能掂到入分，自動維修唔准郁。要唔要我開工查？答「查」或者「唔使」。" for i in groups['kelvin']]
+        lines += [f"❓ {' '.join(name(i).split())[:52]}：可能掂到入分。要唔要開工查？答「查」或者「唔使」。" for i in groups['kelvin']]
         scripts = Path(__file__).resolve().parents[1] / 'shared_racing' / 'scripts'
         if str(scripts) not in sys.path:
             sys.path.insert(0, str(scripts))

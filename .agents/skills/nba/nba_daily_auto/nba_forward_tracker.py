@@ -22,6 +22,9 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[4] / ".agents/skills"))
+from shared_wong_choi.forward_notice import REGISTERED_VERDICTS, quiet_verdict, short_message
+
 REPO = Path(__file__).resolve().parents[4]
 
 
@@ -170,25 +173,15 @@ arms, rejected, error = runner.registered()
 if error:
     raise SystemExit(error)
 out = {"arms": {}, "rejected": rejected, "statuses": {}, "judgments": {}}
-from pathlib import Path
+from forward_notice import registered_judgment
 from hypothesis_judge import control_root
 for aid, arm in arms.items():
     dsl = arm["manifest"]["dsl"]
     out["arms"][aid] = {"sha": arm["manifest_sha256"], "N": dsl["N"], "min_days": dsl["min_days"]}
     # A frozen verdict is shown on its own, whatever the blind status (e.g. witness paused).
-    family = arm["manifest"].get("family_id")
-    try:
-        verdict = Path(control_root()) / "learning" / "forward" / "nba" / (str(family) + ".verdict.json")
-        if family and verdict.is_file() and not verdict.is_symlink():
-            frozen = json.loads(verdict.read_text())
-            if not isinstance(frozen, dict) or not isinstance(frozen.get("state"), str):
-                raise ValueError("frozen verdict is not a verdict object")
-            evs = frozen.get("evaluations", {})
-            if not isinstance(evs, dict):
-                raise ValueError("frozen verdict evaluations malformed")
-            out["judgments"][aid] = frozen
-    except Exception as exc:
-        out["judgments"][aid] = {"state": "error", "detail": "frozen verdict unreadable: " + type(exc).__name__ + ": " + str(exc)}
+    frozen = registered_judgment(control_root(), "nba", aid, arm["manifest"])
+    if frozen is not None:
+        out["judgments"][aid] = frozen
     try:
         out["statuses"][aid] = runner.main(["status", "--arm", aid])
         if aid not in out["judgments"] and out["statuses"][aid].get("state") in ("ready", "expired"):
@@ -231,12 +224,8 @@ def _registered_progress(notify):
             if aid in data.get('judgments', {}):
                 state = {**state, 'judgment': data['judgments'][aid]}
             entries.append((aid, arm, state))
-            if state['state'] == 'ready':
-                try:
-                    notify(f"forward-ready:learn_{aid}_{arm['sha'][:12]}",
-                           f"🧪 NBA 自學 arm 盲期夠數：{aid}\n{counts['legs']} 腿、{counts['games']} 場、{counts['days']} 悉尼日；等待預先登記判決，不會自動改模型。")
-                except Exception as exc:
-                    print(f'NBA registered arm notification failed: {exc}')
+            if notify:
+                _registered_notice(notify, aid, arm, state)
         for rejected in data.get('rejected', []):
             print(f'NBA registered arm rejected: {rejected}')
         return entries
@@ -244,6 +233,33 @@ def _registered_progress(notify):
         print(f'NBA registered arms unavailable: {type(exc).__name__}: {exc}')
         return [('registry', {'sha': '0' * 64, 'N': 3205, 'min_days': 30},
                  {'error': f'{type(exc).__name__}: {exc}'})]
+
+
+def _registered_notice(notify, aid, arm, state):
+    key = f"forward-ready:learn_{aid}_{arm['sha'][:12]}"
+    judgment = state.get('judgment') or {}
+    valid = _good_verdict(state, aid)
+    error = state.get('judgment_error') or (judgment.get('detail') or '凍結證據不完整'
+            if judgment.get('state') in ('evaluated', 'error') and not valid else None)
+    if error:
+        notify(key + ':unverified', short_message(f"⚠️ NBA 自學 arm {aid} 證據未能核實\n{error}\n請核對凍結結果。"))
+        return
+    if not valid and state.get('state') != 'ready':
+        return
+    ev = valid['evaluations'][aid] if valid else {}
+    verdict = ev.get('verdict')
+    if quiet_verdict(verdict):
+        return
+    counts = state.get('counts') or {}
+    stats = ev.get('statistics') or {}
+    detail = (f"判決 {verdict}，Δlog-loss {stats.get('delta_logloss', '—')}，95% CI {stats.get('ci_95', '—')}。"
+              + ("請核對欠缺嘅判決證據。" if verdict == 'UNDETERMINED' else "請決定是否採納。")
+              if verdict else "未有可核實判決，請核對評估。")
+    notify(key + (':' + verdict if verdict else ''), short_message(
+        f"🧪 NBA 自學 arm {aid}\n{counts.get('legs', '—')} 腿、{counts.get('games', '—')} 場、"
+        f"{counts.get('days', '—')} 個悉尼日\n{detail}"))
+
+
 
 
 _CACHE_MAX_AGE_HOURS = 36
@@ -405,24 +421,24 @@ def _good_verdict(state, aid=None):
     if not isinstance(j, dict) or j.get('state') != 'evaluated':
         return None  # only a finished verdict replaces a cached one (pending/waiting/error never do)
     ev = j.get('evaluations')
-    if not isinstance(ev, dict) or not isinstance(ev.get(aid), dict) or ev[aid].get('verdict') not in _VERDICTS:
+    if not isinstance(ev, dict) or not isinstance(ev.get(aid), dict) or ev[aid].get('verdict') not in REGISTERED_VERDICTS:
         return None
     return j
-
-
-_VERDICTS = ('PASS', 'NO_PASS', 'UNDETERMINED')
 
 
 def _scan_and_cache(folder, notify, at):
     previous = (_read_cache(folder) or {}).get('entries', [])
     try:
-        entries = [_deep_clean(list(e)) for e in _registered_progress(notify)]
+        entries = [_deep_clean(list(e)) for e in _registered_progress(None)]
         # Same arm and same manifest SHA: a verdict that failed to read this time keeps the last good one.
         last = {(e[0], e[1].get('sha')): _good_verdict(e[2], e[0]) for e in previous if isinstance(e[1], dict)}
         for e in entries:
             if isinstance(e[1], dict) and isinstance(e[2], dict) and _good_verdict(e[2], e[0]) is None:
                 kept = last.get((e[0], e[1].get('sha')))
                 if kept is not None:
+                    failed = e[2].get('judgment') or {}
+                    if not failed or failed.get('state') in ('error', 'evaluated'):
+                        e[2]['judgment_error'] = failed.get('detail') or '原有凍結判決缺失或不完整'
                     e[2]['judgment'] = kept
         error = next((e[2]['error'] for e in entries if e[0] == 'registry' and 'error' in e[2]), None)
     except Exception as exc:
@@ -436,6 +452,11 @@ def _scan_and_cache(folder, notify, at):
         vanished = [e for e in previous if e[0] not in present and e[0] != 'registry'
                     and isinstance(e[2], dict) and isinstance(e[2].get('judgment'), dict)]
         entries += _as_error(vanished, f'今次掃描冇呢個 arm（{at}）；顯示上次判決')
+    for aid, arm, state in entries:
+        try:
+            _registered_notice(notify, aid, arm, state)
+        except Exception as exc:
+            print(f'NBA registered arm notification failed: {exc}')
     _write_cache(folder, {'at': at, 'ok': error is None, 'error': error, 'entries': entries})
 
 
@@ -695,6 +716,9 @@ def _append_registered_rows(fb, rows, registered):
                              f"；市場 A−市場 {market.get('a_minus_market_logloss')}、B−市場 {market.get('b_minus_market_logloss')}"
                              f"，{market.get('legs')} 腿，覆蓋率 {market.get('coverage')}")
                     name = 'decided'
+                    if state.get('judgment_error'):
+                        name = 'error'
+                        note += '；上次凍結判決保留待核對：' + str(state['judgment_error'])
                 else:
                     note += f"；判決狀態 {jstate}：{judgment.get('detail', judgment.get('reason', judgment.get('waiting_for', '')))}"
                     if jstate in ('error', 'pending', 'registry_error', 'paused', 'invalid'):
@@ -894,15 +918,23 @@ def _frozen_item(test, reading):
         keep["rollback_decision"] = result["rollback_decision"]
     return {**done, **counts, **keep, "holm_pending": test.test == "DS" and result.get("holm_p") is None,
             "checkpoint": done.get("checkpoint") or registered or _SHOWN_CHECKPOINT.get(test.test, {}),
-            "ready": True, "verdict": _verdict(result), "frozen_state": reading.state}
+            "ready": True, "notification_suppressed": _quiet_result(result), "verdict": _verdict(result), "frozen_state": reading.state}
 
 
 # 只供顯示：RC 換模型截止可以短過 14 日，所以最少值唔入 spec（spec 重算入面分開驗）
 _SHOWN_CHECKPOINT = {"RC": {"days": 14, "flagged_legs": 10000}}
 
 
+def _quiet_result(result):
+    decision = (result.get("rollback_decision") or {}) if result.get("frozen_spec", "").endswith("-v2") else {}
+    return quiet_verdict(decision.get("state") or _verdict(result), decision.get("note", ""))
+
+
 def _notify_frozen(notify, test, result):
     """只有有效凍結判決先發；notify_once 保證同一個 key 只發一次，失敗下次再試。"""
+    verdict = _verdict(result)
+    if _quiet_result(result):
+        return
     version = result.get("probability_model_id") if test.test in _VERSIONED else None
     try:
         numbers = _numbers(test, result)
@@ -910,9 +942,8 @@ def _notify_frozen(notify, test, result):
         numbers = f"數字顯示出錯：{type(exc).__name__}"
     try:
         notify(f"forward-ready:{test.key}" + (":holm" if result.get("holm_p") is not None else "") + (f":{version}" if version else ""),
-               f"🧪 NBA forward 測試夠數：{test.label}（{test.experiment}）\n"
-               f"判決：{_verdict(result)}\n{numbers}\n"
-               f"下一步：{test.action}\n（live 唔會自動改，上唔上線係你決定）")
+               short_message(f"🧪 NBA forward 測試夠數：{test.label}（{test.experiment}）\n"
+                             f"判決：{verdict}\n{numbers}\n請決定是否採納：{test.action}"))
     except Exception as exc:  # noqa: BLE001 — 一個測試通知失敗唔可以拖垮其他
         print(f"NBA forward 通知失敗 {test.key}: {type(exc).__name__}: {exc}")
 
@@ -920,8 +951,8 @@ def _notify_frozen(notify, test, result):
 def _notify_unverified(notify, key, test, reading):
     """夠數但凍結判決唔有效：照通知夠數，但唔講判決。"""
     try:
-        notify(f"forward-ready:{key}:unverified", f"🧪 NBA forward 測試夠數：{test.label}（{test.experiment}）\n"
-               f"{reading.note()}；請人手核對凍結檔。\n（live 唔會自動改，上唔上線係你決定）")
+        notify(f"forward-ready:{key}:unverified", short_message(f"🧪 NBA forward 測試夠數：{test.label}（{test.experiment}）\n"
+               f"{reading.note()}；請人手核對凍結檔。"))
     except Exception as exc:  # noqa: BLE001
         print(f"NBA forward 通知失敗 {key}: {type(exc).__name__}: {exc}")
 
@@ -947,6 +978,8 @@ def _short_version(version):
 
 def _annotate(row, item):
     """總板列另外講：阻塞、最新收集數、證據異常、其他模型版本。唔改判決。"""
+    if item.get("notification_suppressed"):
+        row["notification_suppressed"] = True
     notes = [row["note"]] if row.get("note") else []
     if item.get("spec_note"):
         notes.append(item["spec_note"])
@@ -1160,9 +1193,11 @@ def check(*, ledger: Path, analysis: Path, reports: Path,
                                            **({"version": version} if version and test.test in _SEGMENTED else {}))[test.test])
         except Exception as exc:  # noqa: BLE001 — isolate one failed evaluation
             report[key] = {**progress, "error": f"{type(exc).__name__}: {exc}"}
+            _notify_unverified(notify, key, test, fv.Reading(fv.BROKEN, reason=report[key]["error"]))
             continue
         if result.get("error"):
             report[key] = {**progress, "error": result["error"]}
+            _notify_unverified(notify, key, test, fv.Reading(fv.BROKEN, reason=result["error"]))
             continue
         if result.get("status") == "not_ready":
             report[key] = {**progress, "ready": False, "evaluation": result}

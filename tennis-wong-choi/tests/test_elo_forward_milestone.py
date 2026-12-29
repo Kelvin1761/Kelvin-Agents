@@ -189,3 +189,13 @@ def test_new_rating_restarts_the_featured_sequence_and_keeps_the_max20_filter(mo
     monkeypatch.setattr(featured, "RULE", featured.ELO2_RULE)
     card = featured.telegram_message("2026-12-25", [], kind="main", perf=empty, elo2_perf=new)
     assert featured.max20_active() and match.ELO_V2_LABEL in card and "由零計）：3 注" in card
+
+
+def test_pending_retention_clears_without_sending(tmp_path, monkeypatch):
+    from tennis_wc.publish import telegram
+    state = {'elo_v2:600': {'verdict': '維持', 'message': 'm', 'notification_pending': True}}
+    path = tmp_path / telegram.FORWARD_STATE
+    calls = []
+    monkeypatch.setattr(telegram, 'notify', lambda *args, **kw: calls.append(args) or True)
+    telegram._send_frozen(path, state, 'elo_v2:600', sent_only=True)
+    assert not calls and not telegram.load_forward_state(tmp_path)['elo_v2:600']['notification_pending']

@@ -572,7 +572,7 @@ class SelfRepair:
         if label not in pending_ok:
             outbox = self.state.setdefault("recovery_outbox", [])
             for key in keys:
-                if key not in outbox:
+                if key not in outbox and not self.alert_state[key].get("quiet"):
                     outbox.append(key)
         self._save_state()
         self._clear_alert_state(label)
@@ -1120,16 +1120,22 @@ class SelfRepair:
                    "log_mtime": max((t for t in (self.sys.mtime(Path(p)) for p in (err_path, out_path) if p)
                                      if t is not None), default=None),
                    "run_log_tail": own_log or "(呢次 run 冇獨立 log)"}
-        bundle.parent.mkdir(parents=True, exist_ok=True)
-        payload = run_log.redact_all(payload)               # 診斷包會貼俾 AI：寫出之前成份再遮一次
-        bundle.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
+        # 同一次故障嘅巡查、非同步診斷同重試共用一個 ID；確認恢復再復發係另一單。
+        key, fp, _ = self._alert_details(payload)
+        previous = self.alert_state.get(key, {})
+        first = previous["first_seen"] if previous.get("fingerprint") == fp else self.now
         known = self_repair_triage.known_cause(
             data if hit and not historical else None,
             fingerprint_err or "",
             fingerprint_out or "",
         )
         bucket, detail = known if known else ("opus", reason)
-        self.report.unknown.append({"label": label, "reason": detail, "bundle": str(bundle), "cause": cause, "bucket": bucket})
+        if bucket == "opus":
+            payload["opus_id"] = f"{fp}:{first}"
+        bundle.parent.mkdir(parents=True, exist_ok=True)
+        payload = run_log.redact_all(payload)               # 診斷包會貼俾 AI：寫出之前成份再遮一次
+        bundle.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
+        self.report.unknown.append({"label": label, "reason": detail, "bundle": str(bundle), "cause": cause, "bucket": bucket, "opus_id": payload.get("opus_id")})
 
     # ── 通知 + 可選 LLM（唯讀） ──
     def diagnosis_command(self, label: str, bundle: str, worktree: Path | None = None) -> list[str]:
@@ -1528,7 +1534,9 @@ class SelfRepair:
             if old and not self.dry_run:
                 old["last_seen"] = max(old.get("last_seen", old["first_seen"]), self.now)
                 observed_changed = True
-            if old.get("fingerprint") != fingerprint or severity > old.get("severity", 0) or self.now - last >= 7 * 86400:
+            changed_route = (u.get("bucket") in ("kelvin", "opus")
+                             and bool(old.get("quiet")) != (u["bucket"] == "opus"))
+            if changed_route or old.get("fingerprint") != fingerprint or severity > old.get("severity", 0) or self.now - last >= 7 * 86400:
                 item = dict(u, _key=key, _fingerprint=fingerprint, _severity=severity,
                             _first=first if old.get("fingerprint") == fingerprint else self.now,
                             _weekly=bool(old.get("fingerprint") == fingerprint and severity <= old.get("severity", 0)))
@@ -1555,6 +1563,20 @@ class SelfRepair:
             if self._sent_ok(result):
                 sent_keys = set(to_recover)
                 recovery_outbox[:] = [key for key in recovery_outbox if key not in sent_keys]
+        opus = [u for u in fresh if u.get("bucket") == "opus" and u.get("bundle")]
+        if not self.dry_run:
+            sys.path.insert(0, str(REPO / ".agents/skills"))
+            from shared_wong_choi import opus_inbox
+            at = datetime.fromtimestamp(self.now).astimezone()
+            for u in opus:
+                opus_inbox.put(self.control, u["opus_id"], u["label"], u["reason"], u["bundle"], at)
+                self.alert_state[u["_key"]] = {"fingerprint": u["_fingerprint"], "severity": u["_severity"],
+                    "first_seen": u["_first"], "last_seen": self.now, "last_sent": self.now, "quiet": True}
+            if opus:
+                atomic_write(self.alert_path, self.alert_state)
+            opus_inbox.follow_up(self.control, at, lambda msg: self._sent_ok(self.sys.send_telegram(msg)),
+                                 self.resolved_alerts - {u["label"] for u in self.report.unknown})
+        fresh = [u for u in fresh if u not in opus]
         if not fresh:
             if self.allow_llm and self.state_ok and not self.dry_run:
                 for item in self.report.unknown:
@@ -1569,10 +1591,6 @@ class SelfRepair:
         first = next((u for u in fresh if u.get("bundle")), None)
         if first:
             lines.append(f"診斷包：{Path(first['bundle']).parent}")
-            if self.allow_llm and any(u.get("bucket") != "kelvin" for u in fresh):
-                lines.append("Hydrogen 會先診斷（唯讀），結果另一條 Telegram；搞唔掂會講明要 Opus 處理。")
-            else:
-                lines.append("手動診斷：開 Claude Code，叫佢讀上面嘅診斷包。")
         lines.append(summary_line)
         text = "\n".join(lines)
         if self.dry_run:

@@ -6,7 +6,7 @@ detached worktree 入面跑，等 AI 讀到最新 code）：
   1. **Hydrogen**（`codex_delegate.py run third`：唯讀；Gemini 停派就退 Terra `run grunt --read-only`）讀診斷包、AGENTS.md、相關 code／log，
      出 JSON：成因、證據（檔案:行）、信心、修補大細、修補草稿（純文字 diff，**唔會套用**）、要唔要升 Opus。
   2. **Python 核實**：證據引用嘅檔案要喺 worktree 存在、行號喺範圍內；冇一條證據對得上 = 當低信心。
-  3. **分流**（Telegram primary 一條）：
+  3. **分流**（持久 Opus 待辦，滿 24 小時未處理先提醒一次）：
      * 細修補＋高信心＋證據對得上 →「🔎 Hydrogen 搵到成因＋修補草稿；開 Claude Code 叫 Opus 收貨（經 Sol、./保存.sh）」
      * 其他（大改動、低／中信心、Hydrogen 自己話要升、失敗）→「🧠 要 Opus 處理」＋已知嘅嘢
 AI **永遠唔會自己改檔、merge、部署**：排程改動係 B 級，一定要 Opus 寫／收貨＋Sol 覆核（AGENTS.md）。
@@ -376,26 +376,6 @@ def route(data: dict | None, ok_ev: list[str], bad_ev: list[str] | None = None) 
     return "opus_handle"
 
 
-def _clean(text, n: int = 200) -> str:
-    """AI 文字入 Telegram：剷網址、限長度（防注入文字原樣轉發）。"""
-    t = re.sub(r"https?://\S+|www\.\S+", "〔網址已刪〕", str(text or ""))
-    return t if len(t) <= n else t[: n - 1] + "…"
-
-
-def message(label: str, data: dict | None, err: str, who: str, ok_ev: list[str], bad_ev: list[str],
-            decision: str, out_md: Path) -> str:
-    if not data:
-        return (f"🧠 排程 {label}：Hydrogen／Terra 診斷失敗（{_clean(err, 120)}），要 Opus 處理。\n診斷包同 log：{out_md.parent}")
-    head = ("🔎 排程 {l}：{w} 搵到成因＋修補草稿，請開 Claude Code 叫 Opus 收貨（經 Sol 覆核、./保存.sh）"
-            if decision == "opus_review" else "🧠 排程 {l}：要 Opus 處理（{w} 已初步診斷）").format(l=label, w=who)
-    lines = [head, f"成因：{_clean(data.get('cause'))}",
-             f"信心：{data.get('confidence')}・修補：{data.get('fix_size')}・證據對得上 {len(ok_ev)}／{len(ok_ev) + len(bad_ev)}"]
-    if data.get("escalate_reason") and decision == "opus_handle":
-        lines.append(f"升級原因：{_clean(data.get('escalate_reason'))}")
-    lines.append(f"全文：{out_md}")
-    return "\n".join(lines)
-
-
 def render_md(label: str, data: dict | None, err: str, who: str, ok_ev, bad_ev, decision: str) -> str:
     L = [f"# 排程維修診斷：{label}（{who or '—'}）", "", f"分流：**{decision}**", ""]
     if not data:
@@ -510,6 +490,7 @@ def main(argv=None) -> int:
     bundle, wt = Path(a.bundle), Path(a.worktree)
     # A triage invocation is also an observation; the regular sweep handles quiet periods.
     sys.path.insert(0, str(REPO / ".agents/skills/shared_wong_choi"))
+    sys.path.insert(0, str(REPO / ".agents/skills"))
     import self_repair_worker
     import job_freshness
     try:
@@ -535,6 +516,7 @@ def main(argv=None) -> int:
         print(f"{a.label}: worktree gone while waiting for lock → skip", file=sys.stderr)
         lock.close()
         return 2
+    record = json.loads(bundle.read_text(encoding="utf-8"))
     data, err, who = ask_ai(a.label, bundle, wt)
     ok_ev, bad_ev = check_evidence((data or {}).get("evidence"), wt)
     # 唔喺度刪樹：AI worker timeout 後未必全部退出。舊樹由 self_repair 過期清理（要攞到同一把鎖＋ownership）。
@@ -546,10 +528,11 @@ def main(argv=None) -> int:
         {"label": a.label, "decision": decision, "checked_by": who or None, "ai": data, "error": err or None,
          "evidence_ok": ok_ev, "evidence_bad": bad_ev}, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"{a.label}: {decision} → {out_md}")
-    if not a.no_telegram:
-        sys.path.insert(0, str(REPO / ".agents/skills/shared_racing/scripts"))
-        import racing_telegram
-        racing_telegram.send_message(message(a.label, data, err, who, ok_ev, bad_ev, decision, out_md), audience="primary")
+    from self_repair import SelfRepair
+    from shared_wong_choi import opus_inbox
+    ident = record.get("opus_id") or SelfRepair._alert_details({**record, "label": a.label})[1]
+    opus_inbox.put(bundle.parent.parent.parent, ident, a.label, (data or {}).get("cause") or err or decision,
+                   out_md, datetime.now().astimezone())
     return 0
 
 

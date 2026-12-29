@@ -2,13 +2,13 @@
 
 > 由 `AGENTS.md` 逐字搬出（2026-12-23，瘦身）。**效力同 `AGENTS.md` 一樣**；同主檔有衝突以主檔為準。
 
-### Forward 測試一律登記入追蹤表（夠數一定要 Telegram）
+### Forward 測試一律登記入追蹤表（夠數留判決，有決定先 Telegram）
 
-**規則：每個 forward／shadow 測試（「夠 N 場／N 日先判」），第一次夠數可以做實驗嗰刻一定要推 Telegram 俾 Kelvin。**
+**Kelvin 2026-12-29：夠數一律記總板。FAIL 或維持現狀只留判決同數字；PASS、建議撤回、STOP、證據壞咗或夠數未能自動判，先發最多五行 Telegram，列明結果、數字同要決定嘅事。**
 新開 forward 測試嘅同一個改動入面就要登記，唔准淨係寫喺實驗記錄或者 `runlog.warn`（AU `au_notify.send` 唔推 warning）。
 
 - **AU**：加入 `.agents/skills/au_racing/au_daily_auto/au_forward_tracker.py` 嘅 `FORWARD_TESTS`
-  （`status_file` 讀狀態檔，或者加新 `kind`）。scheduler `step_forward_tracker` 每晚更新，第一次夠數
+  （`status_file` 讀狀態檔，或者加新 `kind`）。scheduler `step_forward_tracker` 每晚更新，有上述決定先
   經 `alert_now` 推一次（state 記喺 `work/au-forward-tracker-state.json`）。原因：2026-11-01 發現 AU 三個
   forward 測試冇一個會推 Telegram，S2 forward（EXP-20261016-03）連 scheduler step 都冇。
   **新模型混合排名撤回監察**（`model_blend_live`，EXP-20261224-61，D11 試上線）：只計晚更全場賽前快照入面有用混合嘅場次，
@@ -19,10 +19,10 @@
   新開 tennis forward 測試要喺同一處加。精選 shadow arm（紙上、唔發、唔上板）登記喺 `tennis_wc/select/featured_shadow.py` 嘅 `ARMS`，
   由 `shadow_forward_milestones` 推（現有 `cap3`：賠率 <3.0，EXP-20261116-14；`no_game_hcp`：剔走全場讓局，EXP-20261120-51；`max_disagree20`：唔揀模型同市場差距 >20pp，EXP-20261125-10）。Tennis 投注推送只有精選（**23:00 主 card**，包 21:00 靜靜揀咗嗰批；09:00 補充；Kelvin 2026-11-20 由 21:00 改）。
   **K253 執屋（Kelvin 2026-12-28 批）**：精選揀注規則合成一條（`featured.rule_pool`；新規則名 `featured-k253-v1`，由零計，加「只做巡迴賽／WTA125／挑戰賽」，其餘門檻數值不變；每日 10 注上限喺開始收數之前取消，合資格全出，Kelvin 2026-12-28、K256）。
-  `featured-k253-v1` 由 2026-12-29 賽日起獨立計，`forward_milestone` 同總板登記。首次有 250 注已結算（唔計 VOID）就按賽日同封存順位取首 250 注，報一次 ROI 同 95% bootstrap CI，凍結樣本、數字同訊息。通知失敗重試原訊息，系統唔會自動改規則。
+  `featured-k253-v1` 由 2026-12-29 賽日起獨立計，`forward_milestone` 同總板登記。首次有 250 注已結算（唔計 VOID）就按賽日同封存順位取首 250 注，凍結樣本、ROI、95% bootstrap CI 同判決。總板記錄結果，按本節規則發通知。通知失敗重試原訊息，系統唔會自動改規則。
   shadow arm `no_odds_cap`、`no_game_hcp`、`max_disagree20`、`no_data_gate` 由 `featured.K253_SINCE` 起停收新注（`ShadowArm.stopped_since`；紀錄、已凍結判決保留，總板標「已停」）；
   `cap3` 剔爭議賽果後「已結算＋未結算」夠 250 就停收（`stop_after`），250 判完唔會再判 600。終判保留同期舊規則數字，只有生效後曾讀唔到凍結狀態嘅輪次先會報缺輪。保留 `pre_max20`（舊現役規則撤回對照）、`elo_v2` 同最早價走勢。
-  **機器學習勝率撤回監察**（EXP-20261227-02 A，總板 id `ml_alone`）由 `select/ml_forward.py` 計。只計實際用 A 嘅賽前預測，夠 3,000 場同最少 20 個賽日先凍結一次。A 減舊公式每場 log-loss 嘅 95% CI 下界 >0 就建議撤回，否則維持試上線；`forward_milestone` 通知 Kelvin。
+  **機器學習勝率撤回監察**（EXP-20261227-02 A，總板 id `ml_alone`）由 `select/ml_forward.py` 計。只計實際用 A 嘅賽前預測，夠 3,000 場同最少 20 個賽日先凍結一次。A 減舊公式每場 log-loss 嘅 95% CI 下界 >0 就建議撤回，否則維持試上線；建議撤回先由 `forward_milestone` 通知 Kelvin。
   `pre_max20` 只計完整配對日，600／2,500 注各凍結一次。現役減舊規則 ROI 嘅賽日 bootstrap 95% CI 上界 < 0 先建議撤回；包含零或計唔到 CI 就保留，已凍結判決照錄。
   UTR／ITF 唔再抓逐場盤口頁、唔再定價（`ingest_odds.tier_policy`；級別未明照抓兼報警），列表頁同賽果照入庫。
   **歷史回看限制（總指揮覆核，2026-12-28）**：12-01 至 12-21 因價格版本晚於輪次，0／21 日可完整重播。舊精選 107 注有 29 注不合新限制（差距 28、賠率 3，有重疊）；餘下 78 注中 74 注已結算，事後 ROI +9.5%［−12.1%, +30.3%］。區間跨零，亦不代表新規則實際選注。
@@ -33,7 +33,7 @@
   新版減舊版 log-loss 95% CI 下界 >0 就建議退回；總板 id `elo_v2`，計法 `select/elo_forward.py`。補返漏收賽果（D6）之後另開一條由零計。
 
 - **NBA**：加入 `.agents/skills/nba/nba_daily_auto/nba_forward_tracker.py` 嘅 `FORWARD_TESTS`（指住一個凍結評估腳本，
-  要有 `status`／`evaluate(only=...)`）。postgame `_forward_tracker` 每晚跑，第一次夠數自動評估一次、凍結結果並經
+  要有 `status`／`evaluate(only=...)`）。postgame `_forward_tracker` 每晚跑，第一次夠數自動評估一次、凍結結果，有決定先經
   `notify_once` 推 primary。舊 `nba_experiment_readiness.py` 隨 EXP-20261103-16 刪咗，呢個係替代（EXP-20261109-04）。
 
 **Forward 總板**（2026-11-25）：四個 tracker 跑完都會寫 `<WongChoiControl>/forward_tests/<domain>.json`
@@ -47,7 +47,7 @@ forward 只做安全監察同歷史答唔到嘅問題（賽前賠率、即場、
 
 HKJC 每個 forward／shadow 測試（「夠 N 場先判」）都要加入
 `.agents/skills/hkjc_racing/hkjc_daily_auto/hkjc_forward_tracker.py` 嘅 `FORWARD_TESTS`。
-賽後第一次夠數（或者冇累積）會即刻 Telegram 一次；每週 review 列晒進度；規則完全預先登記嘅
+賽後第一次夠數按判決分流，冇累積仍會提醒；每週 review 列晒進度；規則完全預先登記嘅
 A/B（`harness_ab`）夠數會自動判一次並凍結結果。**永遠唔會自動改模型** —— 上唔上線係 Kelvin 決定。
 原因：2026-10-27 發現兩個 shadow 早就夠數（53/20、27/20）、一個由頭到尾冇記錄，冇人知。
 

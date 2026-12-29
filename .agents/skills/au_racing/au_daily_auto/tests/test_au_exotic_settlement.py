@@ -143,6 +143,10 @@ def test_first_day_threshold_freezes_and_tracker_matches(tmp_path):
     assert again['eligible_days'] == 11
     assert tracker.progress(test, work_dir=work)['day_note'] == '判決樣本 10/10 個賽日'
     assert tracker.progress(test, work_dir=work)['count'] == 345  # frozen sample, not 645
+    # 覆核甲1：total 已變 645，凍結日子重計 ROI 仍然係 345 注嘅 +100%
+    assert again['frozen_report'] == {'bets': 345, 'roi': 1.0}
+    assert again['report']['total']['all']['bets'] == 645
+    assert 'ROI +100.0%' in tracker.progress(test, work_dir=work)['numbers']
 
 
 def test_tracker_does_not_announce_unjudged_threshold(tmp_path):

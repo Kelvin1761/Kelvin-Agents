@@ -11,6 +11,7 @@ send me a telegram message」。HKJC 同類機制：`hkjc_forward_tracker.py`。
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import subprocess
@@ -18,6 +19,9 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[4] / ".agents/skills"))
+from shared_wong_choi.forward_notice import quiet_verdict, short_message
 
 REPO = Path(__file__).resolve().parents[4]
 STATE_FILE = "au-forward-tracker-state.json"
@@ -318,9 +322,11 @@ def progress(test: ForwardTest, *, work_dir: Path, run: Callable = _default_run)
         try:
             status = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
+            out["evidence_broken"] = not isinstance(exc, FileNotFoundError)
             out["error"] = f"{path.name}: {type(exc).__name__}"
             return out
         if not isinstance(status, dict):
+            out["evidence_broken"] = True
             out["error"] = f"{path.name}: 唔係 object"
             return out
         if isinstance(status.get("excluded"), dict):
@@ -329,12 +335,39 @@ def progress(test: ForwardTest, *, work_dir: Path, run: Callable = _default_run)
         out["minimum"] = int((status.get("config") or {}).get("target_races")
                              or status.get("target_races") or test.minimum)
         evaluation = status.get("evaluation")
+        if test.key == "exotic_shadow" and status.get("errors"):
+            # 已凍結之後，新賽日結算失敗同 995 注無關（照喺排程 runlog 記 failed）；只有未判或者
+            # 錯誤落喺凍結日子先當證據壞。錯誤字串以 "<賽日資料夾>: …" 開頭。
+            frozen_days = (set(map(str, evaluation["days"])) if isinstance(evaluation, dict)
+                           and isinstance(evaluation.get("days"), list) and evaluation["days"] else None)
+            errors = status["errors"] if isinstance(status["errors"], list) else [str(status["errors"])]
+            if frozen_days is None or any(str(e)[:10] in frozen_days for e in errors):
+                out.update(error=f"{path.name}: 結算證據有誤", evidence_broken=True)
+                return out
+        if test.key == "exotic_shadow" and evaluation is not None:
+            if (not isinstance(evaluation, dict)
+                    or evaluation.get("verdict") not in ("PASS", "FAIL")
+                    or type(evaluation.get("bets")) is not int or evaluation["bets"] <= 0
+                    or type(evaluation.get("lower_95")) not in (int, float) or not math.isfinite(evaluation["lower_95"])
+                    or (evaluation["verdict"] == "PASS") != (evaluation["lower_95"] > 0)):
+                out.update(error=f"{path.name}: 結算或凍結判決資料有誤", evidence_broken=True)
+                return out
+            total = (status.get("report") or {}).get("total", {}).get("all", {})
+            frozen = status.get("frozen_report") if isinstance(status.get("frozen_report"), dict) else {}
+            # total 會繼續變：優先用凍結日子重計嘅 ROI；只有同一批注數先可以報成凍結 ROI。
+            roi = (frozen.get("roi") if frozen.get("bets") == evaluation["bets"]
+                   else total.get("roi") if total.get("bets") == evaluation["bets"] else None)
+            roi_text = f"{roi:+.1%}" if type(roi) in (float, int) and math.isfinite(roi) else "未封存"
+            out["exotic_sample"] = {k: evaluation.get(k) for k in ("bets", "days", "lower_95", "verdict")}
+            out["numbers"] = f"{evaluation['bets']} 注，ROI {roi_text}，95% 下界 {evaluation['lower_95']:+.1%}"
         if test.key == "refund_fav_v1":
             if status.get("errors"):
+                out["evidence_broken"] = True
                 out["error"] = f"{path.name}: 結算有錯，暫停顯示判決"
                 return out
             if evaluation is not None and (not isinstance(evaluation, dict) or
                     evaluation.get("verdict") not in ("PASS", "STOP", "未分到")):
+                out["evidence_broken"] = True
                 out["error"] = f"{path.name}: evaluation 格式唔啱"
                 return out
         if test.key in {"exotic_shadow", "refund_fav_v1"} and isinstance(evaluation, dict) and evaluation.get("bets"):
@@ -366,6 +399,9 @@ def progress(test: ForwardTest, *, work_dir: Path, run: Callable = _default_run)
             decision = result.get("rollback_decision")
             if decision:
                 out["rollback_note"] = decision["note"]
+        if test.key == "refund_fav_v1" and evaluation and evaluation.get("ci95"):
+            low, high = evaluation["ci95"]
+            out["numbers"] = f"退款 ROI 95% CI [{low:+.1%}, {high:+.1%}]"
         if test.key == "trainer_residual_autorollback":
             out["window_warnings"] = status.get("window_warnings", {})
             if out["window_warnings"]:
@@ -375,6 +411,7 @@ def progress(test: ForwardTest, *, work_dir: Path, run: Callable = _default_run)
             # au-speed-shadow 冇 verdict），保持舊行為。
             valid = isinstance(evaluation, dict) and evaluation.get("verdict") in ("PASS", "FAIL", "UNDETERMINED")
             if (evaluation is not None or status.get("outcomes_visible")) and not valid:
+                out["evidence_broken"] = True
                 out["error"] = f"{path.name}: evaluation 格式唔啱"
                 return out
             out["done"] = bool(valid)          # 只憑有效判決標記已判（Sol r4）
@@ -700,6 +737,7 @@ def _benter_progress(work_dir: Path, minimum: int, arm: str = "bf_t10") -> dict:
                                        and not (rejected_evidence or unverifiable_days or error))
     return {"count": count, "minimum": minimum, "ready": ready,
             "done": evaluation is not None, "verdict": evaluation.get("verdict") if evaluation else None,
+            "numbers": f"平均 {evaluation['mean']:+.6f}，95% 下界 {evaluation['lower_95']:+.6f}" if evaluation else "",
             "rejected_evidence": rejected_evidence, "unverifiable": sorted(unverifiable_days), "error": error,
             "frozen_verdict": frozen_verdict, "frozen_note": reading.note(), "evidence_broken": broken,
             "late_issues": late_issues, "late_evidence": late_evidence}
@@ -905,6 +943,7 @@ def _benter_place_progress(work_dir: Path, minimum: int, arm: str) -> dict:
     return {"count": count, "minimum": minimum,
             "ready": evaluation is not None or (count >= minimum and not rejected_evidence and not unverifiable_days and not error),
             "done": evaluation is not None, "verdict": evaluation.get("verdict") if evaluation else None,
+            "numbers": f"平均 {evaluation['mean']:+.6f}，95% 下界 {evaluation['lower_95']:+.6f}" if evaluation else "",
             "rejected_evidence": rejected_evidence, "unverifiable": sorted(unverifiable_days), "error": error,
             "frozen_note": reading.note(), "late_issues": late_issues, "late_evidence": late_evidence}
 
@@ -920,10 +959,10 @@ def _board_note(test, item):
         return f"判決後新資料異常 {item['late_issues']} 行，唔影響已凍結判決"
     if item.get("rejected_evidence"):
         return f"拒絕來源證據 {item['rejected_evidence']} 行"
-    verdict = f"判決：{item['verdict']}" if test.key in ("refund_fav_v1", "au_tabicl_paper", "model_blend_live") and item.get("verdict") else ""
+    verdict = f"判決：{item['verdict']}" if item.get("verdict") else ""
     late = f"判決後入選日新增有效資料 {item['late_evidence']} 行，唔計入已凍結判決" if item.get("late_evidence") else ""
-    parts = [item.get("day_note"), item.get("rollback_note"), verdict, late,
-             test.action if item["ready"] and item.get("verdict") != "STOP" else ""]
+    parts = [item.get("numbers"), item.get("day_note"), item.get("rollback_note"), verdict, late,
+             test.action if item["ready"] and not item.get("verdict") else ""]
     return "，".join(filter(None, parts))
 
 
@@ -949,12 +988,19 @@ def check(*, work_dir: Path, push: Callable[[str], bool], run: Callable = _defau
         except Exception as exc:  # noqa: BLE001 — 一個壞狀態檔只隔離嗰行（Sol r2）
             item = {"count": None, "minimum": test.minimum, "ready": False, "done": False,
                     "error": f"{test.status_file or test.kind}: {type(exc).__name__}"}
+        previous = (state.get("last") or {}).get(test.key, {})
+        if (item.get("exotic_sample") and item["exotic_sample"] == previous.get("exotic_sample")
+                and "ROI 未封存" in item.get("numbers", "") and previous.get("numbers")):
+            item["numbers"] = previous["numbers"]
         report[test.key] = item
         alerts = state.setdefault("evidence_alerts", {})
-        if item.get("error") in ("evidence_missing", "evidence_offline", "frozen_invalid") or item.get("evidence_broken"):
+        receipt = notified.get(test.key)
+        had_verdict = previous.get("done") or (isinstance(receipt, dict) and receipt.get("verdict"))
+        if item.get("error") and (item["error"] in ("evidence_missing", "evidence_offline", "frozen_invalid")
+                or item.get("evidence_broken") or had_verdict or test.key in alerts):
             reason = {"evidence_offline": "證據喺外置碟而家核對唔到", "frozen_invalid": item.get("frozen_note") or "凍結檔殘缺"}.get(item["error"], "證據缺失")
             sent_code = "evidence_missing" if alerts.get(test.key) is True else alerts.get(test.key)   # 舊 state 記 True
-            if sent_code != item["error"] and push(f"⚠️ Forward {reason}：{test.label}（{test.experiment}），凍結判決暫停顯示。") is True:
+            if sent_code != item["error"] and push(f"⚠️ Forward {reason}：{test.label}（{test.experiment}），凍結判決暫停顯示，請核對證據。") is True:
                 alerts[test.key] = item["error"]
         else:
             alerts.pop(test.key, None)
@@ -963,23 +1009,27 @@ def check(*, work_dir: Path, push: Callable[[str], bool], run: Callable = _defau
             for window, warning in item["window_warnings"].items():
                 if window not in sent and push(warning) is True:
                     sent[window] = True
-        receipt = notified.get(test.key)
         new_judgment = item.get("rollback_note") and not (isinstance(receipt, dict) and receipt.get("rollback_decision"))
-        if item["ready"] and (test.key not in notified or new_judgment):
+        new_verdict = (isinstance(receipt, dict) and ("verdict" in receipt or item.get("exotic_sample"))
+                       and receipt.get("verdict") != item.get("verdict"))
+        if item["ready"] and not item["error"] and (test.key not in notified or new_judgment or new_verdict):
             # 靜態測試文案不變；只有自學登記 arm 分「夠數／已判／到期未定」
             head = ("🧪 Forward 測試夠數" if test.key not in learned
                     else "🧪 自學 forward 到期未夠數，封「未定」（唔係夠數）" if item.get("verdict") == "UNDETERMINED"
                     else "🧪 自學 forward 已判" if item["done"] else "🧪 自學 forward 夠數")
-            judged = (f"判決：{item['verdict']}；{item['day_note']}\n"
-                      if test.key == "model_blend_live" and item.get("verdict") and item.get("day_note") else "")
-            if item.get("rollback_note"):
-                judged += item["rollback_note"] + "\n"
-            delivered = push(f"{head}：{test.label}（{test.experiment}）\n"
-                 f"{item['count']}/{item['minimum']} {test.unit}\n{judged}"
-                 f"下一步：{test.action}\n"
-                 "（live 唔會自動改，上唔上線係你決定）")
-            if delivered is True:
-                notified[test.key] = {"count": item["count"], "minimum": item["minimum"]}
+            verdict = item.get("verdict")
+            quiet = item["done"] and quiet_verdict(verdict, item.get("rollback_note", ""))
+            detail = "；".join(filter(None, (item.get("numbers"), item.get("day_note"), item.get("rollback_note"))))
+            if verdict:
+                action = ("請決定是否停止呢個測試" if verdict == "STOP" else
+                          "請決定是否採納上述判決")
+            else:
+                action = test.action
+            message = short_message(f"{head}：{test.label}（{test.experiment}）\n"
+                                    f"{item['count']}/{item['minimum']} {test.unit}\n"
+                                    f"判決：{verdict or '待人手核對'}\n{detail}\n{action}")
+            if quiet or push(message) is True:
+                notified[test.key] = {"count": item["count"], "minimum": item["minimum"], "verdict": verdict}
                 if item.get("rollback_note"):
                     notified[test.key]["rollback_decision"] = True
     state["last"] = report
@@ -990,7 +1040,7 @@ def check(*, work_dir: Path, push: Callable[[str], bool], run: Callable = _defau
                                  status=("error" if report[t.key]["error"]
                                          else "stop" if report[t.key].get("verdict") == "STOP" else "decided" if report[t.key]["done"]
                                          else "ready" if report[t.key]["ready"] else "collecting"),
-                                 note=_board_note(t, report[t.key]))
+                                 note=_board_note(t, report[t.key]), verdict=report[t.key].get("verdict") if not report[t.key]["error"] else None)
                           for t in tests]
                          + ([fb.row("learning_registry", "自學登記 arm 來源", "SL-PR3c-2", count=None, minimum=None,
                                     unit="場", status="error", note=registry_problem)] if registry_problem else []),

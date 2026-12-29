@@ -229,7 +229,7 @@ def test_board_marks_cap3_stopped_after_interim_250(tmp_path, monkeypatch, mem):
     assert S._slots_before_stop(mem, S.ARMS["cap3"]) == 0
 
 
-def test_k253_forward_freezes_exactly_250_and_retries_same_notice(tmp_path, monkeypatch, mem):
+def test_k253_forward_freezes_exactly_250_and_retries_broken_evidence_notice(tmp_path, monkeypatch, mem):
     from tennis_wc.publish import telegram as T
     from tennis_wc.select import sharp_forward
     from tennis_wc.store import db as store_db
@@ -270,7 +270,7 @@ def test_k253_forward_freezes_exactly_250_and_retries_same_notice(tmp_path, monk
     monkeypatch.setattr(F, "RULE", F.K253_ELO1_RULE)   # 舊精選結算時換版，K253 v1 仍要獨立判
     T.forward_milestone(tmp_path)
     frozen = json.loads(path.read_text())[key]
-    assert frozen["notification_pending"] is True
+    assert frozen["notification_pending"] is False and frozen["suppressed_at"]
     assert [r[0] for r in frozen["sample"]] == list(range(5, 255))
     assert "95% CI" in frozen["message"]
     assert frozen["performance"]["ci_low"] < 0 < frozen["performance"]["ci_high"]
@@ -280,15 +280,17 @@ def test_k253_forward_freezes_exactly_250_and_retries_same_notice(tmp_path, monk
     final = json.loads(path.read_text())[key]
     assert final["notification_pending"] is False
     assert final["sample"] == frozen["sample"] and final["performance"] == frozen["performance"]
-    assert sent == [(frozen["message"], "primary")] * 2
-    assert T.forward_milestone(tmp_path) is None and len(sent) == 2
+    assert T.forward_milestone(tmp_path) is None and not sent
     row = board_row()
     assert (row["count"], row["minimum"], row["status"], row["roi"]) == (
         250, 250, "decided", frozen["performance"]["roi"])
     final["sample"].pop()
     final["notification_pending"] = True
     path.write_text(json.dumps({key: final}))
+    assert T.forward_milestone(tmp_path) is None and len(sent) == 1
     assert T.forward_milestone(tmp_path) is None and len(sent) == 2
+    assert T.forward_milestone(tmp_path) is None and len(sent) == 2
+    assert sent[0] == sent[1] and "證據無法核實" in sent[0][0]
     assert json.loads(path.read_text())[key] == final
     assert board_row()["status"] == "error"
 
@@ -551,14 +553,20 @@ def test_props_do_not_price_old_low_tier_predictions_after_boundary(db, monkeypa
     assert props.price_date_witnessed(db, F.K253_SINCE, "now") == ([], {})
 
 
-def test_forward_state_corrupt_is_not_unjudged(tmp_path):
+def test_forward_state_corrupt_is_not_unjudged(tmp_path, monkeypatch):
     import tennis_wc.publish.telegram as T
+    sent = []
+    monkeypatch.setattr(T, "notify", lambda text, audience: sent.append(text) or True)
     assert T.load_forward_state(tmp_path, strict=True) == {}
     (tmp_path / T.FORWARD_STATE).write_text('{broken')
     with pytest.raises(ValueError):
         T.load_forward_state(tmp_path, strict=True)
     with pytest.raises(ValueError):
+        T.gate_forward_milestone(tmp_path)
+    assert len(sent) == 1 and "證據" in sent[0]
+    with pytest.raises(ValueError):
         T.forward_milestone(tmp_path)
+    assert len(sent) == 1
     assert (tmp_path / T.FORWARD_STATE).read_text() == '{broken'
 
 
