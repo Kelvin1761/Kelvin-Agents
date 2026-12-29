@@ -67,6 +67,7 @@ def deflate(chunks, header, level, sink):
         crc = zlib.crc32(chunk, crc)
         size += len(chunk)
         sink.write(z.compress(chunk))
+    sink.write(z.flush(zlib.Z_SYNC_FLUSH))  # pandas 收檔前會 flush 一次；還原唔到原檔雜湊就會拒收
     sink.write(z.flush())
     sink.write(struct.pack("<II", crc, size & 0xFFFFFFFF))
 

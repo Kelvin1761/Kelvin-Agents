@@ -7,6 +7,7 @@ import random
 import sys
 from pathlib import Path
 
+import pandas as pd
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -30,8 +31,7 @@ def race(meeting, number, engine="colab", raw=60.0):
 def test_split_gzip_csv_rebuilds_exact_bytes_and_rejects_changed_parts(tmp_path):
     src = tmp_path / "pit_rows_dev.csv.gz"
     rows = "Date,HorseID,Odds\n" + "".join(f"{DAY},A{i:03d},{i % 9 + 1.5}\n" for i in range(300))
-    with gzip.GzipFile(filename=str(src), mode="wb", mtime=0) as gz:  # same header layout as pandas
-        gz.write(rows.encode())
+    pd.read_csv(io.StringIO(rows)).to_csv(src, index=False, compression={"method": "gzip", "mtime": 0})  # 同 rebuild.py 一樣
     staged = tmp_path / "staged"
     spec, files = mj.stage(src, "pit_clean.csv.gz", "history/pit_rows_dev.csv.gz", staged, limit=2000)
     assert len(files) > 2 and all(f.stat().st_size <= 2000 for f in files)
