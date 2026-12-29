@@ -55,6 +55,22 @@ def test_rankings_restores_exact_decimal_gap():
     assert rows['1']['current_raw'] - rows['2']['current_raw'] == 3.0
 
 
+def test_rankings_passes_engine_trial_delta_without_changing_order():
+    base = feed.rankings(logic())
+    assert all('trial_score_delta' not in r for r in base['horses'])   # 舊資料冇呢欄：唔補 0
+    data = logic()
+    data['horses']['3']['python_auto']['trial_score_delta'] = 6.7
+    data['horses']['2']['python_auto']['trial_score_delta'] = 0.0
+    result = feed.rankings(data)
+    rows = {r['no']: r for r in result['horses']}
+    assert rows['3']['trial_score_delta'] == 6.7 and rows['2']['trial_score_delta'] == 0.0
+    assert 'trial_score_delta' not in rows['1']
+    assert result['top4'] == base['top4']   # 只係照抄，排名一個都唔變
+    for bad in (True, float('nan'), 'x'):
+        data['horses']['3']['python_auto']['trial_score_delta'] = bad
+        assert feed.rankings(data) is None
+
+
 def test_rankings_rejects_boolean_numeric_fields_without_crashing():
     for key in ('ability_score_raw', 'model_blend_delta', 'model_blend_p'):
         data = logic()

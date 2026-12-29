@@ -259,6 +259,24 @@ def test_dashboard_timeout_kills_process_group(tmp_path, monkeypatch):
     assert calls == [('communicate', 1800), ('kill', 12345, recovery.signal.SIGKILL), ('communicate', None)]
 
 
+def test_live_check_accepts_a_completed_zero_pick_day_and_rejects_yesterday(monkeypatch):
+    """2026-12-29：當日 0 注（冇主要賽事）feed 照發今日日期就算發咗；舊日 feed／unavailable 照報未發佈。"""
+    from scripts import tennis_card_recovery as recovery
+
+    def feed(tennis):
+        return lambda *_: {"meetings": [1], "races": {"a": 1}, "sports_feed": {"sports": {"tennis": tennis}}}
+
+    zero_pick = {"analysis_run_id": "tennis:2026-12-29", "validation_status": "valid", "recommendations": [],
+                 "analysis_completed": True, "no_pick_reason": "no_main_events"}
+    monkeypatch.setattr(recovery, "_live_payload", feed(zero_pick))
+    assert recovery.live_tennis_status("2026-12-29")["published"] is True
+
+    for stale in ({"analysis_run_id": "tennis:2026-12-28", "validation_status": "valid"},
+                  {"analysis_run_id": "tennis:2026-12-29", "validation_status": "unavailable"}):
+        monkeypatch.setattr(recovery, "_live_payload", feed(stale))
+        assert recovery.live_tennis_status("2026-12-29")["published"] is False
+
+
 def test_dashboard_deploy_starts_a_real_process(tmp_path, monkeypatch):
     """唔 mock Popen：參數錯會令補班一開波就 TypeError（2026-12-29）。"""
     from scripts import tennis_card_recovery as recovery

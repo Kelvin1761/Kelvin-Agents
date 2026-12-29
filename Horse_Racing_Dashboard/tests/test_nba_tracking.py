@@ -408,6 +408,82 @@ def test_featured_market_withdrawn_before_tip_is_void_whatever_the_box_score(tmp
     assert (rec['state'],rec['profit'],rec['void_reason'],rec['legs'][0]['actual'])==('void',None,'market_withdrawn','void')
 
 
+def _projection_sidecar():
+    leg = lambda p, pid, team, m, line, **kw: {'player': p, 'player_id': pid, 'team': team, 'market': m, 'line': line, **kw}
+    estimate = lambda p, team, **kw: {'player': p, 'team': team, 'model_id': 'nb', 'pts': 22.0, 'reb': 7.0, 'ast': 3.0, 'fg3m': 1.0, **kw}
+    return {'legs': [leg('A', '1', 'BOS', 'pts', 20.0, explain={'expect': {'minutes': 34.0}}),
+                     leg('A', '1', 'BOS', 'pts', 25.0, explain={'expect': {'minutes': 99.0}}),   # 同一項第二條線唔重覆計
+                     leg('A', '1', 'BOS', 'reb', 6.0),
+                     leg('B', '2', 'NYK', 'ast', 5.0),
+                     leg('C', '3', 'NYK', 'pts', 10.0, explain={}),
+                     leg('D', '4', 'NYK', 'reb', 4.0)],
+            'new_base_estimates': {'1': estimate('A', 'BOS'), '2': estimate('B', 'NYK'), '4': estimate('D', 'NYK')}}
+
+
+def _projection_actuals(day=DAY):
+    row = lambda p, m, outcome, actual=None, **kw: ((TAG, p, m), {'game_tag': TAG, 'player': p, 'market': m, 'outcome': outcome, 'actual': actual, **kw})
+    return dict([row('A', 'pts', 'hit', 30, minutes='36:30'), row('A', 'reb', 'miss', 4, minutes='36:30'),
+                 row('B', 'ast', 'void', verify_status='↩️ VOID_DNP', minutes='0:00')])
+
+
+def test_projection_pairs_use_sealed_values_and_never_fill_zero():
+    from services.nba_tracking import projection_pairs
+    rows = projection_pairs(DAY, TAG, _projection_sidecar(), _projection_actuals())
+    by = {(r['player'], r.get('stat')): r for r in rows}
+    assert (by['A', 'pts']['pred'], by['A', 'pts']['actual']) == (22.0, 30)
+    assert (by['A', 'reb']['pred'], by['A', 'reb']['actual']) == (7.0, 4)
+    assert (by['A', 'min']['pred'], by['A', 'min']['actual']) == (34.0, 36.5)
+    assert ('A', 'ast') not in by and ('A', 'fg3m') not in by          # 冇封存腿嘅項目唔砌
+    assert by['B', None] == {'day': DAY, 'game_tag': TAG, 'player': 'B', 'dnp': True}   # 冇上陣分開數
+    assert ('B', 'ast') not in by
+    assert by['C', 'pts']['pred'] is None and by['C', 'pts']['actual'] is None     # 冇新底估計、未結算：None 唔係 0
+    assert by['C', 'min']['pred'] is None
+    assert by['D', 'reb']['pred'] == 7.0 and by['D', 'reb']['actual'] is None and ('D', 'min') not in by
+    void = {**_projection_actuals(), (TAG, 'A', 'pts'): {'outcome': 'void', 'verify_status': '↩️ VOID_GAME'}}
+    assert not any(r['player'] == 'A' for r in projection_pairs(DAY, TAG, _projection_sidecar(), void))   # 成場作廢唔計
+
+
+def test_projection_summary_daily_and_14_day_window():
+    from services.nba_tracking import projection_pairs, projection_summary
+    assert projection_summary([])['status'] == 'empty'
+    pending = projection_pairs(DAY, TAG, _projection_sidecar(), {})
+    assert projection_summary(pending) == {'status': 'empty', 'source': projection_summary([])['source'], 'days': [], 'trailing': None}
+    rows = (projection_pairs('2026-12-20', TAG, _projection_sidecar(), _projection_actuals())
+            + projection_pairs('2026-12-06', TAG, _projection_sidecar(), _projection_actuals())     # 14 日以外
+            + [{'day': '2026-12-07', 'game_tag': TAG, 'player': 'E', 'stat': 'pts', 'pred': 10.0, 'actual': 14}])
+    out = projection_summary(rows)
+    assert out['window'] == {'from': '2026-12-07', 'to': '2026-12-20'}
+    assert [d['day'] for d in out['days']] == ['2026-12-20', '2026-12-07']
+    pts = out['trailing']['stats']['pts']
+    assert pts == {'n': 2, 'missing': 1, 'pred': 16.0, 'actual': 22.0, 'abs_error': 6.0}   # (8+4)/2；C 未有
+    assert out['days'][0]['stats']['reb'] == {'n': 1, 'missing': 1, 'pred': 7.0, 'actual': 4.0, 'abs_error': 3.0}
+    assert out['days'][0]['stats']['ast'] == {'n': 0, 'missing': 0, 'pred': None, 'actual': None, 'abs_error': None}
+    assert out['days'][0]['stats']['min']['abs_error'] == 2.5
+    assert out['trailing']['dnp'] == 1 and out['days'][1]['dnp'] == 0
+    assert out['source']['pts'] == 'new_base_estimates' and out['source']['min'] == 'pts_leg_explain_expect_minutes'
+
+
+def test_projection_review_in_tracking_reads_first_publication_and_ledger(tmp_path):
+    folder = publication(tmp_path)
+    sidecar_path = folder / f'Game_{TAG}_Full_Analysis.md.market_legs.json'
+    sidecar = {**json.loads(sidecar_path.read_text()), **_projection_sidecar()}
+    sidecar_path.write_text(json.dumps(sidecar))
+    manifest = json.loads((folder / 'manifest.json').read_text())
+    for f in manifest['files']:
+        if f['name'] == sidecar_path.name:
+            f.update(bytes=sidecar_path.stat().st_size, sha256=hashlib.sha256(sidecar_path.read_bytes()).hexdigest())
+    (folder / 'manifest.json').write_text(json.dumps(manifest))
+    (tmp_path / 'ledger').mkdir()
+    rows = [{'row_type': 'settlement', 'target_date': DAY, 'line': 1, 'results_sha256': 'a' * 64,
+             'settled_at': '2026-10-25T03:00:00+00:00', **r} for r in _projection_actuals().values()]
+    (tmp_path / 'ledger' / f'{DAY}.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows))
+    out = build(tmp_path)['projection_review']
+    assert out['status'] == 'valid' and out['window']['to'] == DAY
+    assert out['trailing']['stats']['pts']['n'] == 1 and out['trailing']['stats']['pts']['pred'] == 22.0
+    assert out['trailing']['dnp'] == 1
+    assert 'projection_review' not in build_tracking([tmp_path], tmp_path, lambda *a, **kw: (True, []), cards_only=True)
+
+
 def test_recal_forward_failure_does_not_break_tracking(tmp_path, monkeypatch):
     import importlib.util
     from services.nba_tracking import _recal_forward

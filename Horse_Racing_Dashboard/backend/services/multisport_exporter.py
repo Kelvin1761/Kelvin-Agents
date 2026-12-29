@@ -595,10 +595,27 @@ def _table_exists(connection: sqlite3.Connection, table_name: str) -> bool:
     return bool(row)
 
 
+def _tennis_daily_view_module():
+    """tennis_wc.publish.daily_view（唯讀）；「已完成分析」同零注原因嘅唯一定義喺嗰度。"""
+    src = Path(__file__).resolve().parents[3] / "tennis-wong-choi" / "src"
+    if str(src) not in sys.path:
+        sys.path.append(str(src))
+    from tennis_wc.publish import daily_view
+    return daily_view
+
+
 def _resolve_tennis_date(connection: sqlite3.Connection, target_date: Optional[str]) -> Optional[str]:
     if target_date:
         return target_date
-    today = date.today().isoformat()
+    today = sydney_today()
+    # 今日已完成分析（readiness ok）就係今日，就算 0 注、冇主要賽事、冇 market_predictions
+    # （2026-12-29：73 場全部 UTR／ITF，feed 仲停喺 tennis:2026-12-28，補班兩次都報失敗）。
+    # 未完成或者證明唔到就照舊攞最近有數據嗰日；嗰日唔係今日，補班會照報未發佈。
+    try:
+        if _tennis_daily_view_module().analysis_completed(connection, today):
+            return today
+    except ImportError:
+        pass
     candidate_queries = [
         """
         SELECT MAX(m.match_date)
@@ -1600,13 +1617,10 @@ def _tennis_daily_views(connection: sqlite3.Connection, analysis_date: str) -> D
     全部由 tennis_wc.publish.daily_view.build 出（報告、Telegram 同一份），呢度唔計任何勝率或門檻。
     一定出悉尼今日同聽日（23:00 主卡係出聽日；休賽期分析日可以係幾日前），另加分析日。讀唔到就寫讀唔到，唔當冇賽事。
     """
-    src = Path(__file__).resolve().parents[3] / "tennis-wong-choi" / "src"
-    if str(src) not in sys.path:
-        sys.path.append(str(src))
     today = date.fromisoformat(sydney_today())
     days = sorted({analysis_date, today.isoformat(), (today + timedelta(days=1)).isoformat()} - {None, ""})
     try:
-        from tennis_wc.publish import daily_view
+        daily_view = _tennis_daily_view_module()
     except ImportError as exc:
         return {d: {"match_date": d, "status": "unreadable", "error": f"ImportError: {exc}",
                     "predictions": [], "funnel": {}, "picks": 0, "no_pick_reason": "unreadable",
@@ -1653,15 +1667,29 @@ def _export_tennis_recommendations_snapshot(db_path: Path, target_date: Optional
     except sqlite3.Error as exc:
         return _empty_snapshot("tennis", run_id, "blocked", [f"tennis_database_error:{exc}"])
 
+    # 分析日已完成（daily_view.analysis_completed）、揀注真係跑過、而零注原因係實數（唔係讀唔到／
+    # 未有賽程／未到揀注時間）= 一個真答案，要照發分析日日期同原因，唔准變 unavailable 令舊日有注被還原。
+    day_view = daily_views.get(analysis_date) or {}
+    zero_pick_reason = day_view.get("no_pick_reason")
+    if (recommendations or day_view.get("status") != "ok" or day_view.get("analysis_completed") is not True
+            or not day_view.get("selected")
+            or zero_pick_reason in (None, "unreadable", "no_fixtures", "not_selected_yet")):
+        zero_pick_reason = None
+    warnings = [] if recommendations else ["no_eligible_tennis_recommendations"]
+    if zero_pick_reason:
+        warnings.append(f"tennis_zero_pick:{zero_pick_reason}")
     return {
         "sport": "tennis",
         "analysis_run_id": f"tennis:{analysis_date}",
         "generated_at": _utc_now(),
         "validation_status": (
             "valid"
-            if recommendations or coverage["modelled_matches"] > 0
+            if recommendations or coverage["modelled_matches"] > 0 or zero_pick_reason
             else "unavailable"
         ),
+        "analysis_completed": day_view.get("analysis_completed") is True,
+        "no_pick_reason": zero_pick_reason,
+        "no_pick_text": day_view.get("no_pick_text") if zero_pick_reason else None,
         "recommendations": recommendations,
         "reference_picks": reference_picks,
         "strategy": strategy,
@@ -1669,7 +1697,7 @@ def _export_tennis_recommendations_snapshot(db_path: Path, target_date: Optional
         "verified_record": verified_record,
         "daily_views": daily_views,
         "source_files": [str(db_path)],
-        "warnings": [] if recommendations else ["no_eligible_tennis_recommendations"],
+        "warnings": warnings,
     }
 
 
