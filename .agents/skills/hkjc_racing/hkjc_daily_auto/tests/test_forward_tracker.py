@@ -1076,6 +1076,16 @@ def test_foreign_standard_count_snapshot_and_three_arm_verdict(tmp_path, monkeyp
     result_path = meeting / '全日賽果.json'
     result = tracker._foreign_standard_evaluate(tmp_path, test.since)
     assert result['metrics']['new']['gold'] == 1  # horse 6 withdrew
+    horses['6']['horse_name'] = '大才'
+    write()
+    results[-1].update(horse_name='大才(G192)', pos='', draw='---', lbw='---',
+                       running_positions='---', finish_time='---', win_odds='---')
+    official = dict(results=results, racedate='2026-12-15', venue='沙田', race_no=1)
+    result_path.write_text(json.dumps({'1': official}))
+    assert tracker._foreign_standard_evaluate(tmp_path, test.since)['metrics']['new']['gold'] == 1
+    results[-1]['horse_name'] = '另一匹'
+    result_path.write_text(json.dumps({'1': official}))
+    assert tracker._foreign_standard_count(tmp_path, test.since) == 0
     results[-1]['pos'] = 'PU'
     result_path.write_text(json.dumps({'1': {'results': results}}))
     result = tracker._foreign_standard_evaluate(tmp_path, test.since)

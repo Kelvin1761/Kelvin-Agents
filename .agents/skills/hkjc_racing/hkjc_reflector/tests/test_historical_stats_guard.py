@@ -205,8 +205,6 @@ def test_plain_entries_score_same_as_baseline(rows, monkeypatch):
 # ---------------------------------------------------------------- review_auto_weighting / ranking dataset
 
 def _stub_review(monkeypatch, review, seen):
-    for name in ("DebutPriors", "TrainerSignalPriors", "ClassDistanceWeightPriors", "DrawHistoryPriors"):
-        monkeypatch.setattr(review, name, lambda *a, **k: types.SimpleNamespace(apply=None))
     monkeypatch.setattr(review, "build_results_index", lambda roots: {DAY: Path("results.json")})
     monkeypatch.setattr(review, "hk_meeting_dirs", lambda roots: [Path(f"{DAY}_ShaTin")])
 
@@ -239,7 +237,6 @@ def test_review_stops_when_pit_rows_unavailable(monkeypatch):
 def test_ranking_dataset_injects_pit_and_restores(rows, monkeypatch):
     import build_hkjc_ranking_dataset as ds
     seen = []
-    monkeypatch.setattr(ds, "HistoricalPriors", lambda *a, **k: None)
     monkeypatch.setattr(ds, "build_results_index", lambda roots: {DAY: Path("results.json")})
     monkeypatch.setattr(ds, "hk_meeting_dirs", lambda roots: [Path(f"{DAY}_ShaTin")])
     monkeypatch.setattr(ds, "_dedup_meeting_dirs", lambda dirs: dirs)

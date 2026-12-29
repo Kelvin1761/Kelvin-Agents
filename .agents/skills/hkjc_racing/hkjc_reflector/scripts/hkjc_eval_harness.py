@@ -143,9 +143,50 @@ NO_PIT_REFUSED = (
 )
 
 
+REPLAY_ENV = ("WC_HKJC_LIVE_CARD", "WC_DISABLE_HKJC_PROFILE_ENRICH", "WC_DISABLE_POST_SUCCESS_DEPLOY")
+
+
+@contextlib.contextmanager
+def _restored_env(names):
+    saved = {name: os.environ.get(name) for name in names}
+    try:
+        yield
+    finally:
+        for name, value in saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+
+@contextlib.contextmanager
+def _restored_attrs(targets):
+    """Put back every (owner, name) exactly as found, even when ``run`` fails (I456)."""
+    missing = object()
+    saved = [(owner, name, vars(owner).get(name, missing)) for owner, name in targets]
+    try:
+        yield
+    finally:
+        for owner, name, value in saved:
+            if value is missing:
+                with contextlib.suppress(AttributeError):
+                    delattr(owner, name)
+            else:
+                setattr(owner, name, value)
+
+
 def run(args) -> int:
     if args.no_pit:
         raise SystemExit(NO_PIT_REFUSED)
+    # In-process callers (colab_replay, tests) must not inherit the replay's
+    # env, write stubs or PIT priors afterwards — a later live card in the same
+    # process would be scored with them.
+    with contextlib.ExitStack() as restore:
+        restore.enter_context(_restored_env(REPLAY_ENV))
+        return _run(args, restore)
+
+
+def _run(args, restore: contextlib.ExitStack) -> int:
     # A replay must never register live activation, even if its parent is a live job.
     os.environ["WC_HKJC_LIVE_CARD"] = "0"
     os.environ.setdefault("WC_DISABLE_HKJC_PROFILE_ENRICH", "1")
@@ -157,6 +198,12 @@ def run(args) -> int:
     import rescore_backtest
     from eval_metrics import race_metrics
 
+    restore.enter_context(pit_backtest.preserved_priors())
+    restore.enter_context(_restored_attrs((
+        (orch, "_atomic_write_json"),
+        (orch, "write_prepared_race_outputs"),
+        (orch.HKJCAutoOrchestrator, "_emit_event"),
+    )))
     orch._atomic_write_json = lambda *a, **k: None
     orch.write_prepared_race_outputs = lambda *a, **k: (Path("replay.md"), Path("replay.csv"))
     orch.HKJCAutoOrchestrator._emit_event = lambda *a, **k: None

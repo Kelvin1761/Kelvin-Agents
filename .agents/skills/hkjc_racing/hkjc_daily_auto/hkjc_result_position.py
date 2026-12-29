@@ -24,8 +24,8 @@ def normalize_horse_name(name):
     return re.sub(r'\s+', '', re.sub(r'\([A-Za-z]\d{3}\)', '', name)).casefold()
 
 
-def is_unsealed_withdrawal(row, sealed_names):
-    """Ignore only an unnumbered, unplaced non-runner outside the seal."""
+def _blank_withdrawal(row):
+    """Official non-runner row: identity present and all performance fields explicitly blank."""
     if not isinstance(row, dict):
         return False
     name = row.get('horse_name')
@@ -37,9 +37,18 @@ def is_unsealed_withdrawal(row, sealed_names):
     # 欄位要齊而且明確空白；缺欄係損壞資料，唔可以當退出馬。
     if any(key not in row for key in ('horse_no', 'pos', *evidence)):
         return False
-    return (empty(row['horse_no']) and empty(row['pos'])
-            and all(blank(row[key]) for key in evidence)
-            and normalize_horse_name(name) not in {normalize_horse_name(n) for n in sealed_names})
+    return empty(row['pos']) and all(blank(row[key]) for key in evidence)
+
+
+def is_unsealed_withdrawal(row, sealed_names):
+    return (_blank_withdrawal(row) and (row['horse_no'] is None or
+            isinstance(row['horse_no'], str) and not row['horse_no'].strip())
+            and normalize_horse_name(row['horse_name']) not in {normalize_horse_name(n) for n in sealed_names})
+
+
+def is_numbered_withdrawal(row):
+    """Keep this runner in the field so the caller still verifies its number and name."""
+    return _blank_withdrawal(row) and bool(re.fullmatch(r'[1-9][0-9]*', str(row['horse_no']).strip()))
 
 
 def is_confirmed_race(race, day, venue, number):
@@ -88,7 +97,10 @@ def reserve_substitution_field(rows, sealed):
                 withdrawn.add(name)
                 continue
             number = str(row.get('horse_no', '')).strip()
-            if not name.strip('-') or number in actual or result_position(row.get('pos')) is None:
+            if not name.strip('-') or number in actual:
+                return None
+            if result_position(row.get('pos')) is None and not (
+                    is_numbered_withdrawal(row) and names.get(number) == name):
                 return None
             actual[number], shown[number] = name, row['horse_name']
         changed = {n for n in names if actual.get(n) != names[n]}

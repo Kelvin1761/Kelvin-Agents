@@ -18,7 +18,7 @@ for path in (ROOT, ROOT / '.agents/skills/shared_racing', ROOT / '.agents/skills
         sys.path.insert(0, str(path))
 import rollback_verdict as rollback
 from eval_metrics import race_metrics
-from hkjc_result_position import is_unsealed_withdrawal, normalize_horse_name, result_position, validate_horse_identities
+from hkjc_result_position import is_numbered_withdrawal, is_unsealed_withdrawal, normalize_horse_name, result_position, validate_horse_identities
 from live_record_exclusions import is_excluded
 from learning_racing_time import sealed_race_times
 from unified_reflector_core import select_prerace_snapshot
@@ -86,7 +86,9 @@ def _positions(rows, horses):
                 raise ValueError('duplicate result')
             key, pos = (numbers[0], '退出') if numbers else (None, None)
         else:
-            key, pos = str(row['horse_no']), str(row['pos']).strip().upper()
+            key = str(row['horse_no'])
+            if key in horses and is_numbered_withdrawal(row):
+                pos = '退出'
         if key is None:
             continue
         if key in positions:

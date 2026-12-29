@@ -49,7 +49,7 @@ def test_invalid_one_arm_other_arm_seals_and_previews(tmp_path, monkeypatch, arm
 
 
 @pytest.mark.parametrize('scenario,expected', [('normal', 'place_result'), ('recovered', 'place_result'), ('tie', 'place_result'),
-                                               ('scratch', 'place_void'), ('missing', 'place_settle_error')])
+                                               ('scratch', 'place_void'), ('numbered_blank', 'place_void'), ('missing', 'place_settle_error')])
 def test_full_day_and_win_isolation(tmp_path, monkeypatch, scenario, expected):
     meeting = _integration_meeting(tmp_path, monkeypatch, '甲')
     import model_probability as model
@@ -77,14 +77,23 @@ def test_full_day_and_win_isolation(tmp_path, monkeypatch, scenario, expected):
     if scenario == 'scratch':
         positions[3] = 'SCR'
     rows = [{'horse_no': n, 'horse_name': name, 'pos': pos} for (n, name), pos in zip(names.items(), positions)]
+    if scenario == 'numbered_blank':
+        rows[-1].update(pos='', horse_name='丁(G192)', draw='---', lbw='---',
+                        running_positions='---', finish_time='---', win_odds='---')
     if scenario == 'missing':
         rows.pop()
     result_path.write_text(json.dumps({'1': {'racedate': '2026-12-16', 'venue': 'HappyValley', 'race_no': 1, 'results': rows}}, ensure_ascii=False))
     ledger = tmp_path / 'HKJC_Benter_Stage2.jsonl'
-    if scenario == 'recovered':
+    if scenario in ('recovered', 'numbered_blank'):
         base = {'date': '2026-12-16', 'venue': 'HappyValley', 'race': 1}
         m._append_event(ledger, {**base, 'kind': 'settle_error'})
         m._append_event(ledger, {**base, 'kind': 'place_settle_error', 'arm': 'hkjc_pla_t10'})
+    if scenario == 'numbered_blank':
+        other = meeting / 'duplicate全日賽果.json'
+        other.write_bytes(result_path.read_bytes())
+        m.run_for_meeting(meeting, data_root=tmp_path)
+        assert not any(r['kind'].endswith('void') for r in m._read_records(ledger))
+        other.unlink()
     m.run_for_meeting(meeting, data_root=tmp_path)
     records = m._read_records(ledger)
     seal = next(r for r in records if r['kind'] == 'place_seal')
@@ -130,6 +139,33 @@ def test_full_day_and_win_isolation(tmp_path, monkeypatch, scenario, expected):
         ledger.write_text(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in without_place_result))
         assert freshness._hkjc_benter_place_health(tmp_path, date(2026, 12, 16))[0] == 'bad'
         ledger.write_text(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in records))
+    if scenario == 'numbered_blank':
+        # Both writers must reject the same corrupted seal as official re-verification.
+        base_records = [r for r in records if r['kind'] in ('seal', 'place_seal')]
+        corrupt = [dict(r, runners=r['runners'] + [r['runners'][-1]]) for r in base_records]
+        ledger.write_text(''.join(json.dumps(r) + '\n' for r in corrupt))
+        m.run_for_meeting(meeting, data_root=tmp_path)
+        assert [r['kind'] for r in m._read_records(ledger)[2:]] == ['settle_error', 'place_settle_error']
+        ledger.write_text(''.join(json.dumps(r) + '\n' for r in records))
+        assert [r['kind'] for r in records if r.get('reason') == 'scratched_after_seal'] == ['void', 'place_void']
+        assert freshness._hkjc_benter_place_health(tmp_path, date(2026, 12, 16))[0] == 'ok'
+        assert freshness._hkjc_benter_win_health(tmp_path, date(2026, 12, 16))[0] == 'ok'
+        original = result_path.read_bytes()
+        result_path.unlink()
+        assert freshness._hkjc_benter_win_health(tmp_path, date(2026, 12, 16))[0] == 'bad'
+        assert freshness._hkjc_benter_place_health(tmp_path, date(2026, 12, 16))[0] == 'bad'
+        result_path.write_bytes(original)
+        rows[-1]['finish_time'] = '1:12.52'
+        result_path.write_text(json.dumps({'1': {'racedate': '2026-12-16', 'venue': 'HappyValley',
+                                               'race_no': 1, 'results': rows}}))
+        assert freshness._hkjc_benter_place_health(tmp_path, date(2026, 12, 16))[0] == 'bad'
+        assert freshness._hkjc_benter_win_health(tmp_path, date(2026, 12, 16))[0] == 'bad'
+        # First-pass voids require the same proof even without a previous error event.
+        clean = [r for r in records if not r['kind'].endswith('settle_error')]
+        ledger.write_text(''.join(json.dumps(r) + '\n' for r in clean))
+        assert freshness._hkjc_benter_place_health(tmp_path, date(2026, 12, 16))[0] == 'bad'
+        assert freshness._hkjc_benter_win_health(tmp_path, date(2026, 12, 16))[0] == 'bad'
+        ledger.write_text(''.join(json.dumps(r) + '\n' for r in records))
     if scenario == 'normal':
         _late_evidence_keeps_frozen_verdict(tmp_path, ledger, records, snap)
     before_forward = forward.evaluate(tmp_path, minimum=1)

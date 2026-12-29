@@ -277,7 +277,16 @@ def _load_archive(data_root: Path) -> tuple[list[dict], list[dict], list[dict], 
     return races, affected, manifest, errors
 
 
+RETIRED = (
+    "incident_reliability_ab 已停用（I456，2026-12-29）：EXP-20260910-02 一次性審計，冇任何 code 再用佢；"
+    "佢重評舊賽日時冇核對逐日騎練統計（冇 require_point_in_time_priors）、冇還原全域來源（冇 preserved_priors），"
+    "又直接讀 Prediction_Snapshots（唔經 wongchoi_paths.prediction_snapshot_dir，快照搬咗去外置碟就靜靜讀空）。"
+    "要重做 A/B：將 arm 寫成有 apply() 嘅檔，用 hkjc_eval_harness.py run [--arm] 同 compare --stage4 fixed_rule。"
+)
+
+
 def main() -> int:
+    raise SystemExit(RETIRED)
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", required=True)
     args = parser.parse_args()

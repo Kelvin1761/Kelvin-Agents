@@ -36,6 +36,7 @@ from wongchoi_paths import is_materialized_file  # noqa: E402
 from live_record_exclusions import is_excluded as live_record_excluded  # noqa: E402
 from shared_wong_choi.corpus_catalog import catalog_meeting_locations  # noqa: E402
 
+from hkjc_racing_engine import engine_core  # noqa: E402
 from hkjc_racing_engine.engine_core import RacingEngine  # noqa: E402
 from hkjc_racing_engine.features.draw import DrawScorer  # noqa: E402
 from hkjc_racing_engine.features.form import FormScorer  # noqa: E402
@@ -44,7 +45,6 @@ from hkjc_racing_engine.features.speed import SpeedScorer  # noqa: E402
 from hkjc_racing_engine.features.trainer import TrainerScorer  # noqa: E402
 from hkjc_results_db import (  # noqa: E402
     get_analysis_archive_root,
-    get_comprehensive_stats_root,
     get_season_csvs,
     get_season_results_roots,
 )
@@ -176,212 +176,53 @@ OUTER_WEIGHT_GRID = {
     "form_line": [0.03, 0.05, 0.07],
 }
 
-STATS_ROOT = get_comprehensive_stats_root()
-
-DEBUT_PRIOR_FILES = {
-    "trainer": STATS_ROOT / "24_25" / "debut_pre_race_priors" / "trainer_uplift.csv",
-    "jockey": STATS_ROOT / "24_25" / "debut_pre_race_priors" / "jockey_uplift.csv",
-    "combo": STATS_ROOT / "24_25" / "debut_pre_race_priors" / "combo_edge.csv",
-}
-
-
-class DebutPriors:
-    def __init__(self) -> None:
-        self.trainer = self._load_map(DEBUT_PRIOR_FILES["trainer"], ["Trainer"])
-        self.jockey = self._load_map(DEBUT_PRIOR_FILES["jockey"], ["Jockey"])
-        self.combo = self._load_map(DEBUT_PRIOR_FILES["combo"], ["Jockey", "Trainer"])
-
-    def _load_map(self, path: Path, keys: list[str]) -> dict[tuple[str, ...], dict]:
-        if not is_materialized_file(path):
-            return {}
-        try:
-            df = pd.read_csv(path)
-        except (OSError, UnicodeError, pd.errors.ParserError):
-            return {}
-        records = {}
-        for row in df.to_dict(orient="records"):
-            records[tuple(str(row[key]).strip() for key in keys)] = row
-        return records
-
-    def apply(self, horse: dict, features: dict[str, float], _race_context: dict | None = None) -> dict[str, float]:
-        if not (horse.get("is_debut") or horse.get("debut_runner") or horse.get("career_tag") == "DEBUT"):
-            return features
-
-        updated = deepcopy(features)
-        trainer = str(horse.get("trainer") or "").strip()
-        jockey = str(horse.get("jockey") or "").strip()
-        trainer_row = self.trainer.get((trainer,))
-        jockey_row = self.jockey.get((jockey,))
-        combo_row = self.combo.get((jockey, trainer))
-
-        trainer_adj = self._trainer_adjustment(trainer_row)
-        jockey_adj = self._jockey_adjustment(jockey_row)
-        combo_adj = self._combo_adjustment(combo_row)
-
-        updated["trainer_score"] = clip_score(updated.get("trainer_score", 60) + trainer_adj + combo_adj * 0.7)
-        updated["jockey_score"] = clip_score(updated.get("jockey_score", 60) + jockey_adj + combo_adj * 0.3)
-        updated["confidence_score"] = clip_score(updated.get("confidence_score", 60) + self._confidence_adjustment(trainer_row, jockey_row, combo_row))
-        return updated
-
-    def _trainer_adjustment(self, row: dict | None) -> float:
-        if not row or float(row.get("DebutStarts", 0)) < 60:
-            return 0.0
-        uplift = float(row.get("WinRateUplift", 0))
-        place_uplift = float(row.get("PlaceRateUplift", 0))
-        if uplift >= 2.5 or place_uplift >= 4.0:
-            return 4.0
-        if uplift >= 1.0 or place_uplift >= 2.0:
-            return 2.0
-        if uplift <= -2.0 and place_uplift <= -3.0:
-            return -3.0
-        return 0.0
-
-    def _jockey_adjustment(self, row: dict | None) -> float:
-        if not row or float(row.get("DebutStarts", 0)) < 70:
-            return 0.0
-        uplift = float(row.get("WinRateUplift", 0))
-        place_uplift = float(row.get("PlaceRateUplift", 0))
-        if uplift >= 1.5 or place_uplift >= 2.5:
-            return 3.0
-        if uplift >= 0.5 or place_uplift >= 1.0:
-            return 1.5
-        if uplift <= -1.5 and place_uplift <= -2.0:
-            return -2.0
-        return 0.0
-
-    def _combo_adjustment(self, row: dict | None) -> float:
-        if not row or float(row.get("Starts", 0)) < 18:
-            return 0.0
-        win_edge = float(row.get("WinEdgeVsMean", 0))
-        place_edge = float(row.get("PlaceEdgeVsMean", 0))
-        if win_edge >= 6.0 or place_edge >= 8.0:
-            return 3.0
-        if win_edge >= 3.0 or place_edge >= 4.0:
-            return 1.5
-        if win_edge <= -3.0 and place_edge <= -3.0:
-            return -1.5
-        return 0.0
-
-    def _confidence_adjustment(self, trainer_row: dict | None, jockey_row: dict | None, combo_row: dict | None) -> float:
-        hits = 0
-        if trainer_row and float(trainer_row.get("DebutStarts", 0)) >= 60:
-            hits += 1
-        if jockey_row and float(jockey_row.get("DebutStarts", 0)) >= 70:
-            hits += 1
-        if combo_row and float(combo_row.get("Starts", 0)) >= 18:
-            hits += 1
-        if hits >= 3:
-            return 3.0
-        if hits == 2:
-            return 2.0
-        if hits == 1:
-            return 1.0
-        return 0.0
-
-
-GENERAL_PRIOR_FILES = {
-    "combo": [
-        STATS_ROOT / "24_25" / "general_pre_race_priors" / "jockey_trainer_combo_priors.csv",
-        STATS_ROOT / "25_26" / "general_pre_race_priors" / "jockey_trainer_combo_priors.csv",
-    ],
-    "jockey_distance": [
-        STATS_ROOT / "24_25" / "jockey_distance_stats.csv",
-        STATS_ROOT / "25_26" / "jockey_distance_stats.csv",
-    ],
-    "trainer_distance": [
-        STATS_ROOT / "24_25" / "trainer_distance_stats.csv",
-        STATS_ROOT / "25_26" / "trainer_distance_stats.csv",
-    ],
-    "jockey_change": [
-        STATS_ROOT / "24_25" / "general_pre_race_priors" / "jockey_change_priors.csv",
-        STATS_ROOT / "25_26" / "general_pre_race_priors" / "jockey_change_priors.csv",
-    ],
-    "class_distance": [
-        STATS_ROOT / "24_25" / "general_pre_race_priors" / "class_distance_priors.csv",
-        STATS_ROOT / "25_26" / "general_pre_race_priors" / "class_distance_priors.csv",
-    ],
-    "weight_class": [
-        STATS_ROOT / "24_25" / "general_pre_race_priors" / "weight_class_priors.csv",
-        STATS_ROOT / "25_26" / "general_pre_race_priors" / "weight_class_priors.csv",
-    ],
-    "draw_bias": [
-        STATS_ROOT / "24_25" / "draw_bias_stats.csv",
-        STATS_ROOT / "25_26" / "draw_bias_stats.csv",
-    ],
-    "jockey_draw": [
-        STATS_ROOT / "24_25" / "jockey_draw_performance.csv",
-        STATS_ROOT / "25_26" / "jockey_draw_performance.csv",
-    ],
+# 2026-12-29（I456）：以下候選以前合併 24_25＋25_26 完整季度 CSV（含今仗之後嘅賽果 = 前視），
+# 而 pit_backtest 逐日統計冇佢哋要嘅欄位，所以唔再行，原因寫入輸出 `excluded_candidates`。
+EXCLUDED_CANDIDATES = {
+    "candidate_debut_overlay": (
+        "初出馬騎練 uplift 只有 24_25 完整季度 debut_pre_race_priors；逐日統計冇「初出」標記，"
+        "做唔到賽前版本，所以唔行（以前會用全季前視）"
+    ),
+    "candidate_class_distance_weight_joint": (
+        "班次／路程／負磅先驗只有完整季度 CSV；逐日統計嘅 RaceClass／Track 格式混雜（賽果表 header、Logic、排位表三種寫法），"
+        "對唔準 key 會靜靜變冇調整，所以唔行（以前會用全季前視）"
+    ),
+    **{
+        name: (
+            "檔位歷史（draw_bias／jockey_draw）只有完整季度 CSV；逐日統計 Track 格式混雜，對唔準 key，"
+            "所以唔行（以前會用全季前視）"
+        )
+        for name in (
+            "candidate_draw_history_context",
+            "candidate_draw_history_debut_only",
+            "candidate_draw_history_low_confidence",
+            "candidate_draw_history_selective",
+        )
+    },
 }
 
 
 class TrainerSignalPriors:
-    def __init__(self) -> None:
-        self.combo = self._load_grouped(GENERAL_PRIOR_FILES["combo"], ["Jockey", "Trainer"])
-        self.jockey_distance = self._load_grouped(GENERAL_PRIOR_FILES["jockey_distance"], ["Jockey", "Distance"])
-        self.trainer_distance = self._load_grouped(GENERAL_PRIOR_FILES["trainer_distance"], ["Trainer", "Distance"])
-        self.jockey_change = self._load_jockey_change()
+    """騎練組合／同程／換騎先驗：讀 ``pit_backtest.inject_as_of`` 逐日注入落引擎嗰份（I456）。
 
-    def _load_grouped(self, paths: list[Path], keys: list[str]) -> dict[tuple[str, ...], dict]:
-        frames = [
-            frame
-            for path in paths
-            if (frame := _read_materialized_csv(path)) is not None
-        ]
-        if not frames:
-            return {}
-        df = pd.concat(frames, ignore_index=True)
-        for column in ("Wins", "Starts", "Places"):
-            df[column] = pd.to_numeric(df[column], errors="coerce").fillna(0.0)
-        grouped = (
-            df.groupby(keys, dropna=False)[["Wins", "Starts", "Places"]]
-            .sum()
-            .reset_index()
-        )
-        records: dict[tuple[str, ...], dict] = {}
-        for row in grouped.to_dict(orient="records"):
-            starts = float(row.get("Starts", 0.0) or 0.0)
-            wins = float(row.get("Wins", 0.0) or 0.0)
-            places = float(row.get("Places", 0.0) or 0.0)
-            key = tuple(str(row[item]).strip() for item in keys)
-            records[key] = {
-                "starts": starts,
-                "wins": wins,
-                "places": places,
-                "win_rate": (wins / starts * 100.0) if starts else 0.0,
-                "place_rate": (places / starts * 100.0) if starts else 0.0,
-            }
-        return records
+    以前自己合併完整季度 CSV；而家同 current_live 用同一份賽前統計，日期唔啱就大聲停。
+    """
 
-    def _load_jockey_change(self) -> dict[bool, dict]:
-        frames = [
-            frame
-            for path in GENERAL_PRIOR_FILES["jockey_change"]
-            if (frame := _read_materialized_csv(path)) is not None
-        ]
-        if not frames:
-            return {}
-        df = pd.concat(frames, ignore_index=True)
-        df["Wins"] = pd.to_numeric(df["Wins"], errors="coerce").fillna(0.0)
-        df["Starts"] = pd.to_numeric(df["Starts"], errors="coerce").fillna(0.0)
-        df["Places"] = pd.to_numeric(df["Places"], errors="coerce").fillna(0.0)
-        grouped = df.groupby("JockeyChanged", dropna=False)[["Wins", "Starts", "Places"]].sum().reset_index()
-        records = {}
-        for row in grouped.to_dict(orient="records"):
-            changed = str(row["JockeyChanged"]).strip().lower() == "true"
-            starts = float(row["Starts"] or 0.0)
-            wins = float(row["Wins"] or 0.0)
-            places = float(row["Places"] or 0.0)
-            records[changed] = {
-                "starts": starts,
-                "wins": wins,
-                "places": places,
-                "win_rate": (wins / starts * 100.0) if starts else 0.0,
-                "place_rate": (places / starts * 100.0) if starts else 0.0,
-            }
-        return records
+    @staticmethod
+    def _source(race_context: dict | None):
+        source = engine_core._TRAINER_SIGNAL_PRIORS
+        race_date = str((race_context or {}).get("race_date") or "")
+        if (getattr(source, "temporal_mode", None) != "point_in_time"
+                or not race_date or str(getattr(source, "as_of_date", "") or "") != race_date):
+            raise _load_pit_backtest().PointInTimePriorsMissing(
+                f"candidate_trainer_signal_context 要 {race_date or '（冇日期）'} 嘅逐日騎練先驗，"
+                f"而家係 temporal_mode={getattr(source, 'temporal_mode', None)!r}, "
+                f"as_of_date={getattr(source, 'as_of_date', None)!r}；拒絕用完整季度統計"
+            )
+        return source
 
     def apply(self, horse: dict, features: dict[str, float], race_context: dict | None = None) -> dict[str, float]:
+        source = self._source(race_context)
         updated = deepcopy(features)
         jockey = str(horse.get("jockey") or "").strip()
         trainer = str(horse.get("trainer") or "").strip()
@@ -394,23 +235,23 @@ class TrainerSignalPriors:
         if horse_history:
             jockey_adj += self._horse_history_adjustment(horse_history)
 
-        combo_row = self.combo.get((jockey, trainer))
+        combo_row = source.combo.get((jockey, trainer))
         if combo_row:
             combo_adj = self._combo_adjustment(combo_row)
             jockey_adj += combo_adj * 0.55
             trainer_adj += combo_adj * 0.45
 
         if distance:
-            jockey_distance_row = self.jockey_distance.get((jockey, distance))
+            jockey_distance_row = source.jockey_distance.get((jockey, distance))
             if jockey_distance_row:
                 jockey_adj += self._jockey_distance_adjustment(jockey_distance_row)
-            trainer_distance_row = self.trainer_distance.get((trainer, distance))
+            trainer_distance_row = source.trainer_distance.get((trainer, distance))
             if trainer_distance_row:
                 trainer_adj += self._trainer_distance_adjustment(trainer_distance_row)
 
         jockey_changed = _is_jockey_changed(horse)
         if jockey_changed is True:
-            jockey_adj += self._jockey_change_adjustment()
+            jockey_adj += self._jockey_change_adjustment(source.jockey_change)
 
         updated["jockey_score"] = clip_score(updated.get("jockey_score", 60.0) + jockey_adj)
         updated["trainer_score"] = clip_score(updated.get("trainer_score", 60.0) + trainer_adj)
@@ -473,170 +314,14 @@ class TrainerSignalPriors:
             return -1.5
         return 0.0
 
-    def _jockey_change_adjustment(self) -> float:
-        keep = self.jockey_change.get(False)
-        change = self.jockey_change.get(True)
+    def _jockey_change_adjustment(self, jockey_change: dict) -> float:
+        keep = jockey_change.get(False)
+        change = jockey_change.get(True)
         if not keep or not change:
             return 0.0
         if keep["win_rate"] >= change["win_rate"] + 1.0 and keep["place_rate"] >= change["place_rate"] + 3.0:
             return -1.5
         return 0.0
-
-
-class ClassDistanceWeightPriors:
-    def __init__(self) -> None:
-        self.class_distance = self._load_grouped(GENERAL_PRIOR_FILES["class_distance"], ["RaceClass", "Venue", "Track", "Distance"])
-        self.weight_class = self._load_grouped(GENERAL_PRIOR_FILES["weight_class"], ["RaceClass", "WtBucket"])
-
-    def _load_grouped(self, paths: list[Path], keys: list[str]) -> dict[tuple[str, ...], dict]:
-        frames = [
-            frame
-            for path in paths
-            if (frame := _read_materialized_csv(path)) is not None
-        ]
-        if not frames:
-            return {}
-        df = pd.concat(frames, ignore_index=True)
-        for column in ("Wins", "Starts", "Places"):
-            df[column] = pd.to_numeric(df[column], errors="coerce").fillna(0.0)
-        grouped = df.groupby(keys, dropna=False)[["Wins", "Starts", "Places"]].sum().reset_index()
-        records: dict[tuple[str, ...], dict] = {}
-        for row in grouped.to_dict(orient="records"):
-            starts = float(row.get("Starts", 0.0) or 0.0)
-            wins = float(row.get("Wins", 0.0) or 0.0)
-            places = float(row.get("Places", 0.0) or 0.0)
-            key = tuple(str(row[item]).strip() for item in keys)
-            records[key] = {
-                "starts": starts,
-                "wins": wins,
-                "places": places,
-                "win_rate": (wins / starts * 100.0) if starts else 0.0,
-                "place_rate": (places / starts * 100.0) if starts else 0.0,
-            }
-        return records
-
-    def apply(self, horse: dict, features: dict[str, float], race_context: dict | None = None) -> dict[str, float]:
-        updated = deepcopy(features)
-        race_context = race_context or {}
-        race_class = _normalize_race_class(race_context.get("race_class"))
-        venue = _normalize_venue(race_context.get("venue"))
-        track = _normalize_track(horse, race_context)
-        distance = _normalize_distance(race_context.get("distance"))
-        weight = _horse_weight_value(horse)
-        weight_bucket = _weight_bucket(weight)
-
-        distance_adj = 0.0
-        class_adj = 0.0
-        weight_adj = 0.0
-
-        class_distance_row = self.class_distance.get((race_class, venue, track, distance))
-        if class_distance_row and class_distance_row["starts"] >= 80:
-            place_rate = class_distance_row["place_rate"]
-            win_rate = class_distance_row["win_rate"]
-            if place_rate >= 27.0 or win_rate >= 9.0:
-                distance_adj += 3.0
-                class_adj += 1.0
-            elif place_rate <= 22.0 and win_rate <= 7.5:
-                distance_adj -= 2.0
-                class_adj -= 1.0
-
-        weight_row = self.weight_class.get((race_class, weight_bucket))
-        if weight_row and weight_row["starts"] >= 120:
-            place_rate = weight_row["place_rate"]
-            win_rate = weight_row["win_rate"]
-            if place_rate >= 28.0 or win_rate >= 9.5:
-                weight_adj += 3.0
-                class_adj += 1.0
-            elif place_rate <= 20.0 and win_rate <= 6.0:
-                weight_adj -= 3.0
-                class_adj -= 1.0
-
-        updated["distance_score"] = clip_score(updated.get("distance_score", 60.0) + distance_adj)
-        updated["class_score"] = clip_score(updated.get("class_score", 60.0) + class_adj)
-        updated["weight_score"] = clip_score(updated.get("weight_score", 60.0) + weight_adj)
-        return updated
-
-
-class DrawHistoryPriors:
-    def __init__(self, mode: str = "all") -> None:
-        self.mode = mode
-        self.draw_bias = self._load_grouped(GENERAL_PRIOR_FILES["draw_bias"], ["Venue", "Track", "Distance", "Draw"])
-        self.jockey_draw = self._load_grouped(GENERAL_PRIOR_FILES["jockey_draw"], ["Jockey", "Draw"])
-
-    def _load_grouped(self, paths: list[Path], keys: list[str]) -> dict[tuple[str, ...], dict]:
-        frames = [
-            frame
-            for path in paths
-            if (frame := _read_materialized_csv(path)) is not None
-        ]
-        if not frames:
-            return {}
-        df = pd.concat(frames, ignore_index=True)
-        for column in ("Wins", "Starts", "Places"):
-            df[column] = pd.to_numeric(df[column], errors="coerce").fillna(0.0)
-        grouped = df.groupby(keys, dropna=False)[["Wins", "Starts", "Places"]].sum().reset_index()
-        records: dict[tuple[str, ...], dict] = {}
-        for row in grouped.to_dict(orient="records"):
-            starts = float(row.get("Starts", 0.0) or 0.0)
-            wins = float(row.get("Wins", 0.0) or 0.0)
-            places = float(row.get("Places", 0.0) or 0.0)
-            key = tuple(str(row[item]).strip() for item in keys)
-            records[key] = {
-                "starts": starts,
-                "wins": wins,
-                "places": places,
-                "win_rate": (wins / starts * 100.0) if starts else 0.0,
-                "place_rate": (places / starts * 100.0) if starts else 0.0,
-            }
-        return records
-
-    def apply(self, horse: dict, features: dict[str, float], race_context: dict | None = None) -> dict[str, float]:
-        updated = deepcopy(features)
-        if not self._eligible(horse, features):
-            return updated
-        race_context = race_context or {}
-        draw = horse.get("barrier") or horse.get("draw")
-        try:
-            draw_num = int(draw)
-        except (TypeError, ValueError):
-            return updated
-
-        venue = _normalize_venue(race_context.get("venue"))
-        track = _normalize_track(horse, race_context)
-        distance = _normalize_distance(race_context.get("distance"))
-        jockey = str(horse.get("jockey") or "").strip()
-
-        adjustment = 0.0
-        draw_bias_row = self.draw_bias.get((venue, track, distance, str(draw_num)))
-        if draw_bias_row and draw_bias_row["starts"] >= 60:
-            if draw_bias_row["win_rate"] >= 11.0 or draw_bias_row["place_rate"] >= 30.0:
-                adjustment += 3.0
-            elif draw_bias_row["win_rate"] <= 4.5 and draw_bias_row["place_rate"] <= 18.0:
-                adjustment -= 3.0
-
-        jockey_draw_row = self.jockey_draw.get((jockey, str(draw_num)))
-        if jockey_draw_row and jockey_draw_row["starts"] >= 40:
-            if jockey_draw_row["win_rate"] >= 14.0 or jockey_draw_row["place_rate"] >= 36.0:
-                adjustment += 2.0
-            elif jockey_draw_row["win_rate"] <= 4.0 and jockey_draw_row["place_rate"] <= 18.0:
-                adjustment -= 2.0
-
-        horse_draw_adj = _horse_draw_history_adjustment(horse, draw_num)
-        adjustment += horse_draw_adj
-
-        updated["draw_score"] = clip_score(updated.get("draw_score", 60.0) + adjustment)
-        return updated
-
-    def _eligible(self, horse: dict, features: dict[str, float]) -> bool:
-        is_debut = bool(horse.get("is_debut") or horse.get("debut_runner") or horse.get("career_tag") == "DEBUT")
-        confidence = clip_score(features.get("confidence_score", 60.0))
-        if self.mode == "debut_only":
-            return is_debut
-        if self.mode == "low_confidence_only":
-            return confidence <= 60.0
-        if self.mode == "debut_or_low_confidence":
-            return is_debut or confidence <= 60.0
-        return True
 
 
 def trackwork_sectional_candidate(horse: dict, features: dict[str, float], _race_context: dict | None = None) -> dict[str, float]:
@@ -1229,23 +914,6 @@ def _is_jockey_changed(horse: dict) -> bool | None:
     return None
 
 
-def _normalize_race_class(value: object) -> str:
-    text = str(value or "").strip().upper()
-    mapping = {
-        "C5": "Class 5",
-        "C4": "Class 4",
-        "C3": "Class 3",
-        "C2": "Class 2",
-        "C1": "Class 1",
-        "CLASS 5": "Class 5",
-        "CLASS 4": "Class 4",
-        "CLASS 3": "Class 3",
-        "CLASS 2": "Class 2",
-        "CLASS 1": "Class 1",
-    }
-    return mapping.get(text, text.title() if text else "Unknown")
-
-
 def _normalize_venue(value: object) -> str:
     text = str(value or "").strip()
     if text in {"", "Unknown"}:
@@ -1257,36 +925,8 @@ def _normalize_venue(value: object) -> str:
     return text
 
 
-def _normalize_track(horse: dict, race_context: dict) -> str:
-    text = str(race_context.get("surface") or race_context.get("track") or "").strip().upper()
-    if text in {"AWT", "AW", "ALL WEATHER", "DIRT"}:
-        return "AWT"
-    return "Turf"
-
-
 def _normalize_distance(value: object) -> str:
     return str(value or "").replace("m", "").strip()
-
-
-def _horse_weight_value(horse: dict) -> float | None:
-    value = horse.get("_data", {}).get("weight_carried") if isinstance(horse.get("_data"), dict) else None
-    if value is None:
-        value = horse.get("weight")
-    return parse_float(value)
-
-
-def _weight_bucket(weight: float | None) -> str:
-    if weight is None:
-        return "Medium (121-126)"
-    if weight <= 115:
-        return "Light (<=115)"
-    if weight <= 120:
-        return "Med-Light (116-120)"
-    if weight <= 126:
-        return "Medium (121-126)"
-    if weight <= 130:
-        return "Med-Heavy (127-130)"
-    return "Heavy (131+)"
 
 
 def _horse_draw_history_adjustment(horse: dict, draw_num: int) -> float:
@@ -2052,45 +1692,9 @@ def run_review(
 
 
 def _run_review(meeting_roots, results_roots, season_csvs, include_races, pit, pit_rows) -> dict:
-    debut_priors = DebutPriors()
     trainer_signal_priors = TrainerSignalPriors()
-    class_distance_weight_priors = ClassDistanceWeightPriors()
-    draw_history_priors = DrawHistoryPriors("all")
-    draw_history_debut_priors = DrawHistoryPriors("debut_only")
-    draw_history_low_confidence_priors = DrawHistoryPriors("low_confidence_only")
-    draw_history_selective_priors = DrawHistoryPriors("debut_or_low_confidence")
     model_specs = {
         **MODEL_SPECS,
-        "candidate_debut_overlay": {
-            "formulas": CURRENT_MATRIX_FORMULAS,
-            "weights": CURRENT_MATRIX_WEIGHTS,
-            "feature_transform": debut_priors.apply,
-        },
-        "candidate_class_distance_weight_joint": {
-            "formulas": CURRENT_MATRIX_FORMULAS,
-            "weights": CURRENT_MATRIX_WEIGHTS,
-            "feature_transform": class_distance_weight_priors.apply,
-        },
-        "candidate_draw_history_context": {
-            "formulas": CURRENT_MATRIX_FORMULAS,
-            "weights": CURRENT_MATRIX_WEIGHTS,
-            "feature_transform": draw_history_priors.apply,
-        },
-        "candidate_draw_history_debut_only": {
-            "formulas": CURRENT_MATRIX_FORMULAS,
-            "weights": CURRENT_MATRIX_WEIGHTS,
-            "feature_transform": draw_history_debut_priors.apply,
-        },
-        "candidate_draw_history_low_confidence": {
-            "formulas": CURRENT_MATRIX_FORMULAS,
-            "weights": CURRENT_MATRIX_WEIGHTS,
-            "feature_transform": draw_history_low_confidence_priors.apply,
-        },
-        "candidate_draw_history_selective": {
-            "formulas": CURRENT_MATRIX_FORMULAS,
-            "weights": CURRENT_MATRIX_WEIGHTS,
-            "feature_transform": draw_history_selective_priors.apply,
-        },
         "candidate_trainer_signal_context": {
             "formulas": CURRENT_MATRIX_FORMULAS,
             "weights": CURRENT_MATRIX_WEIGHTS,
@@ -2478,6 +2082,7 @@ def _run_review(meeting_roots, results_roots, season_csvs, include_races, pit, p
         "season_trends": review_season_trends(season_csvs),
         "best_outer_weights": best_outer_weights,
         "ml_7d_weight_shadow": ML_7D_WEIGHT_SHADOW,
+        "excluded_candidates": dict(EXCLUDED_CANDIDATES),
     }
 
 
@@ -2496,6 +2101,10 @@ def render_markdown(review: dict) -> str:
     ]
     if coverage["skipped_meetings"]:
         lines.append(f"- Skipped meetings without matched results: {len(coverage['skipped_meetings'])}")
+    excluded = review.get("excluded_candidates") or {}
+    if excluded:
+        lines.extend(["", "## Excluded Candidates（冇賽前逐日統計，唔行）", ""])
+        lines.extend(f"- {name}: {reason}" for name, reason in excluded.items())
 
     lines.extend([
         "",

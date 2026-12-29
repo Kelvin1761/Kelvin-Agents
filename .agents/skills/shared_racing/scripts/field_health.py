@@ -37,9 +37,11 @@ import argparse
 import csv
 import datetime as dt
 import json
+import math
 import statistics
 import sys
 from collections import Counter, defaultdict
+from fractions import Fraction
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -68,6 +70,14 @@ WEAK_RISE = dc.NEUTRAL_SLACK               # fallback／missing 比例升 25pp
 PROVENANCE_RISE = dc.NEUTRAL_SLACK         # 單一來源比例升 25pp
 FILL_DROP = 0.20                           # 結果 CSV 非空率跌 20pp
 DEAD_HEALTHY_FLOOR = 0.50                  # 曾經 ≥50% 有值先叫得「死」
+
+# 證據弱率跳升（degrading）但同一 leaf 三個數都冇明顯變 = 多數係引擎改咗 evidence 標籤口徑
+# （例：AU trial_speed_score 2026-12-11 弱率 0→0.59，中性率同 SD 冇變），降做低級提示 `label_change`。
+# 只郁證據 degrading；dead／leaf／填充率／來源警報門檻全部照舊。
+LABEL_STABLE_NEUTRAL = Fraction(5, 100)   # 中性率同前幾週中位數差 <5pp
+LABEL_STABLE_FILL = Fraction(5, 100)      # 逐匹馬同逐場填充率各自差 <5pp
+LABEL_STABLE_SPREAD = Fraction(20, 100)   # 場內 SD 相對差 <20%
+REAL_ALARMS = frozenset({"dead", "missing", "degrading"})
 
 # 已知死咗、而且講得出點解嘅欄位。仍然照報，但狀態係 `known`、縮成一行，唔再
 # 用 💀 —— 一個每週都嗌同一句嘅警報好快冇人睇，咁真嘅新問題就會被淹沒。
@@ -188,7 +198,7 @@ def _adjustment_presence(paths, factors) -> tuple[Counter, int, int]:
 
 def measure_logic_week(week: str, paths, platform: str) -> list[dict]:
     rows = []
-    fields, races, _horses, unreadable = dc.observe(paths, platform)
+    fields, _, total_horses, unreadable = dc.observe(paths, platform)
     if unreadable:
         path, error = unreadable[0]
         raise ValueError(f"{len(unreadable)} 個 Logic 檔讀唔到，首個 {path}: {error}")
@@ -196,7 +206,7 @@ def measure_logic_week(week: str, paths, platform: str) -> list[dict]:
         summary = obs.summarise()
         rows.append({
             "week": week, "source": "leaf", "field": name,
-            "n": summary["horses"], "races": obs.present_races,
+            "n": summary["horses"], "total_horses": total_horses, "races": obs.present_races,
             "neutral_rate": summary["neutral_rate"],
             "spread": summary["mean_within_race_spread"],
             "min": summary["min"], "max": summary["max"],
@@ -288,8 +298,16 @@ def record(platform: str, root: Path, since: str | None, out: Path,
 
 # ── Ledger ────────────────────────────────────────────────────────────────────
 
-def _key(row: dict) -> tuple:
-    return (row.get("week"), row.get("source"), row.get("field"))
+def _key(row) -> tuple[str, str, str] | None:
+    if not isinstance(row, dict):
+        return None
+    key = row.get("week"), row.get("source"), row.get("field")
+    if not all(isinstance(value, str) and value for value in key):
+        return None
+    try:
+        return key if iso_week(week_start(key[0])) == key[0] else None
+    except (ValueError, OverflowError):
+        return None
 
 
 def read_ledger(path: Path) -> list[dict]:
@@ -300,14 +318,37 @@ def read_ledger(path: Path) -> list[dict]:
 def write_ledger(path: Path, new_rows: list[dict]) -> None:
     """同一個 (week, source, field) 只留最新一行。揸鎖＋原子寫入；壞行抄去 .corrupt（ledger_io）。"""
     def build(old_rows):
-        merged = {_key(row): row for row in old_rows}
+        merged, unkeyed = {}, []
+        for row in old_rows:
+            key = _key(row)
+            if key is None:
+                unkeyed.append(row)  # 舊行冇法歸週，保留原有內容畀人追查。
+            else:
+                merged[key] = row
         for row in new_rows:
-            merged[_key(row)] = row
-        return sorted(merged.values(), key=lambda r: (r["week"], r["source"], r["field"]))
+            key = _key(row)
+            if key is None:
+                raise ValueError("新欄位健康紀錄缺有效 week／source／field")
+            merged[key] = row
+        return unkeyed + [merged[key] for key in sorted(merged)]
     ledger_io.rewrite_jsonl(path, build)
 
 
 # ── 趨勢判斷 ──────────────────────────────────────────────────────────────────
+
+def field_rows(rows):
+    """逐行核實週帳鍵；壞數值當缺值，其他可用指標照判。"""
+    for row in rows:
+        if _key(row) is None:
+            continue
+        invalid = {}
+        for name in ("n", "weak_rate", "neutral_rate", "spread", "fill_rate", "top_share"):
+            value = row.get(name)
+            if value is None or type(value) is int or (type(value) is float and math.isfinite(value)):
+                continue
+            invalid[name] = None
+        yield {**row, **invalid} if invalid else row
+
 
 def _enough(row: dict) -> bool:
     if row.get("source") == "adjustment":
@@ -374,6 +415,64 @@ def _judge(source: str, current: dict, history: list[dict]) -> tuple[str, str] |
     return None
 
 
+def _label_stable(series: dict, field: str, current: dict, baseline: list[dict]) -> str | None:
+    """逐週對齊原有 evidence 判決嘅基準；任何一週缺資料都保留警報。"""
+    if len(baseline) != BASELINE_WEEKS:
+        return None
+    evidence = [*baseline, current]
+    weeks = [r["week"] for r in evidence]
+    if weeks[:-1] != [_previous_week(w) for w in weeks[1:]]:
+        return None
+
+    # Ledger key 係 (source, field, week)。有缺週、重複或矛盾，唔好任揀一行降級。
+    leaves = sorted((r for r in series.get(("leaf", field), []) if r["week"] in weeks),
+                    key=lambda r: r["week"])
+    ev_weeks = sorted(r["week"] for r in series["evidence", field] if r["week"] in weeks)
+    if [r["week"] for r in leaves] != weeks or ev_weeks != weeks:
+        return None
+    samples = []
+    for leaf, ev in zip(leaves, evidence):
+        if not _enough(leaf):
+            return None
+        total, horses = leaf.get("total_horses"), leaf["n"]
+        races, all_races = leaf.get("races"), ev.get("races")
+        if (not all(type(n) is int for n in (total, horses, races, all_races, ev["n"]))
+                or not 0 < races <= all_races <= total or max(horses, ev["n"]) > total
+                or total - horses < all_races - races):
+            return None
+        neutral, spread, weak = leaf.get("neutral_rate"), leaf.get("spread"), ev.get("weak_rate")
+        if (neutral is None or not 0 <= neutral <= 1 or weak is None or not 0 <= weak <= 1
+                or spread is None or spread < 0):
+            return None
+        # 週帳嘅十進位數、馬數／場數比例同中位數都用有理數，等號唔會因浮點相減而走漏。
+        samples.append((Fraction(str(neutral)), Fraction(horses, total),
+                        Fraction(races, all_races), Fraction(str(spread))))
+    neutral, fill, race_fill, spread = samples[-1]
+    m_neutral, m_fill, m_races, m_spread = map(statistics.median, zip(*samples[:-1]))
+    if (abs(neutral - m_neutral) >= LABEL_STABLE_NEUTRAL or abs(fill - m_fill) >= LABEL_STABLE_FILL
+            or abs(race_fill - m_races) >= LABEL_STABLE_FILL
+            or abs(spread - m_spread) >= m_spread * LABEL_STABLE_SPREAD):
+        return None
+    return (f"中性率 {float(neutral):.1%}（前 {len(baseline)} 週中位數 {float(m_neutral):.1%}）、"
+            f"逐匹馬填充率 {float(fill):.1%}（{float(m_fill):.1%}）、"
+            f"場次填充率 {float(race_fill):.1%}（{float(m_races):.1%}）、"
+            f"場內 SD {float(spread):.2f}（{float(m_spread):.2f}）")
+
+
+def label_change_hints(rows: list[dict], weeks, today: dt.date | None = None,
+                       platform: str | None = None) -> dict[tuple[str, str], str]:
+    """保留每個 (field, week) 嘅提示；同欄位窗內有真警報就全部保留警報。"""
+    hints, alarmed = {}, set()
+    for week in sorted(weeks):
+        _w, findings = trend(rows, week=week, today=today, platform=platform)
+        for f in findings:
+            if f["status"] == "label_change":
+                hints[f["field"], f["week"]] = f["detail"]
+            elif f["status"] in REAL_ALARMS:
+                alarmed.add(f["field"])
+    return {key: detail for key, detail in hints.items() if key[0] not in alarmed}
+
+
 def latest_week(rows: list[dict], today: dt.date | None = None) -> str | None:
     """最近一個**完整**週。今個星期未完，CSV 樣本未夠，判咗只會漏報。"""
     current = iso_week((today or dt.date.today()).isoformat())
@@ -414,6 +513,7 @@ def _expected_check_week(target_week: str, source: str = "", field: str = "", to
 def trend(rows: list[dict], week: str | None = None,
           today: dt.date | None = None, platform: str | None = None) -> tuple[str | None, list[dict]]:
     """目標週每條 series 同之前幾週比較。回傳 (week, findings)。"""
+    rows = list(field_rows(rows))
     target_week = week or latest_week(rows, today)
     if not target_week:
         return None, []
@@ -422,7 +522,7 @@ def trend(rows: list[dict], week: str | None = None,
     series: dict[tuple, list[dict]] = defaultdict(list)
     for row in rows:
         series[(row["source"], row["field"])].append(row)
-    findings = []
+    findings, relabel = [], []
     for source, field in EXPECTED_LAGGED.get(platform or "", ()):
         if (source, field) not in series:
             findings.append({
@@ -488,8 +588,18 @@ def trend(rows: list[dict], week: str | None = None,
             if reason and status == "dead":
                 finding["status"] = "known"
                 finding["detail"] = reason
+            if source == "evidence" and status == "degrading" and current.get("weak_rate", 0) < dc.DEAD_NEUTRAL_RATE:
+                stable = _label_stable(series, field, current, history[-BASELINE_WEEKS:])
+                if stable:
+                    relabel.append((finding, stable))
             findings.append(finding)
-    order = {"dead": 0, "missing": 1, "degrading": 2, "unjudged": 3, "known": 4}
+    # 同欄位同週另一來源有真警報（例如來源收窄）就唔降級，照報 degrading
+    alarmed = {f["field"] for f in findings if f["status"] in REAL_ALARMS and f["source"] != "evidence"}
+    for finding, stable in relabel:
+        if finding["field"] not in alarmed:
+            finding["status"] = "label_change"
+            finding["detail"] = f"標籤口徑可能改咗（唔似資料壞）：{finding['detail']}；但{stable}"
+    order = {"dead": 0, "missing": 1, "degrading": 2, "unjudged": 3, "label_change": 4, "known": 5}
     findings.sort(key=lambda f: (order.get(f["status"], 9), f["source"], f["field"]))
     return target_week, findings
 
@@ -503,7 +613,8 @@ def _previous_week(week: str) -> str:
 SOURCE_LABELS = {"leaf": "leaf 分數", "evidence": "證據狀態",
                  "provenance": "分數來源", "results_csv": "結果 CSV",
                  "adjustment": "騎練調整項"}
-STATUS_ICONS = {"dead": "💀", "missing": "❓", "degrading": "📉", "unjudged": "⏸️", "known": "ℹ️"}
+STATUS_ICONS = {"dead": "💀", "missing": "❓", "degrading": "📉", "unjudged": "⏸️",
+                "label_change": "🏷️", "known": "ℹ️"}
 
 
 def known_line(known: list[dict]) -> str:
@@ -523,7 +634,7 @@ def format_findings(platform: str, week: str | None, findings: list[dict], limit
     active = [f for f in findings if f["status"] != "known"]
     known = [f for f in findings if f["status"] == "known"]
     lines = [title]
-    if not active:
+    if not any(f["status"] != "label_change" for f in active):
         lines.append("✅ 冇欄位變差")
     shown = active[:limit] if limit else active
     for f in shown:

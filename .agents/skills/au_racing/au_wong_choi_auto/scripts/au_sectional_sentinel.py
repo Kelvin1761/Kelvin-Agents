@@ -3,10 +3,14 @@
 TAIL = ("400m", "200m", "Fnsh")
 
 
+def missing_split(seconds, kmh):
+    return seconds == 999 and kmh == .7
+
+
 def tail_placeholder(run):
     """Known paired missing-value encoding only. Do not censor merely slow splits."""
     if not isinstance(run, dict):
         return False
     split, speed = run.get("split"), run.get("kmh")
     return (isinstance(split, dict) and isinstance(speed, dict)
-            and any(split.get(c) == 999 and speed.get(c) == .7 for c in TAIL))
+            and any(missing_split(split.get(c), speed.get(c)) for c in TAIL))

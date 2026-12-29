@@ -57,6 +57,7 @@ B. `field_health`：每個平台（au／hkjc／nba／tennis）最近 8 週每個
    連續幾週慢慢變差、變咗常數、n 突然少咗好多。正常波動唔好報。
    **最新一週可能未完**：佢 n 細係正常，唔好報。field 要照抄表入面嘅欄位名（唔使加來源）。
    **延遲補數欄（例如 AU `results_csv` 嘅 `Time`，3 週延遲）**：未成熟嘅最近幾週會刻意抽走，停喺幾週前係正常，唔好當「消失」；只有已成熟週異常先報。
+   **有 `label_hint` 嘅行**：Python 已核過同一欄位中性率、填充率、場內 SD 冇變，weak_rate 跳升多數係標籤口徑改咗，唔好當資料壞報。
 
 只輸出一個 JSON：
 {{"spot_checks": [{{"id": "…", "field": "…", "ours": "…", "raw": "原文入面嘅字（照抄）", "verdict": "match|mismatch|unclear"}}],
@@ -169,22 +170,26 @@ def _raw_hkjc(meeting: Path, snap: Path, race: int, num: str) -> str | None:
 
 
 def field_health_table(platform: str, weeks: int = 8, today: str | Date | None = None) -> list[dict]:
+    import field_health as FH
     import model_probability as M
-    name = {"au": "AU_Field_Health.jsonl", "hkjc": "HKJC_Field_Health.jsonl"}[platform]
-    path = M.default_root(platform) / name
+    path = FH.ledger_path(platform, M.default_root(platform))
     try:
-        rows = [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x.strip()]
+        all_rows = list(FH.field_rows(FH.read_ledger(path)))
     except (OSError, ValueError):
         return []
-    import field_health as FH
     as_of = Date.fromisoformat(today) if isinstance(today, str) else (today or Date.today())
-    rows = [r for r in rows if FH.mature_week(r["week"], r.get("source", ""), r.get("field", ""), today=as_of)]
+    rows = [r for r in all_rows if FH.mature_week(r["week"], r["source"], r["field"], today=as_of)]
     keep = sorted({r["week"] for r in rows})[-weeks:]
+    hints = FH.label_change_hints(all_rows, keep, today=as_of, platform=platform)   # 判斷只喺 field_health
     out = []
     for r in rows:
         if r.get("week") in keep:
-            out.append({k: r.get(k) for k in ("week", "source", "field", "fill_rate", "weak_rate", "n")
-                        if r.get(k) is not None})
+            row = {k: r.get(k) for k in ("week", "source", "field", "fill_rate", "weak_rate", "n")
+                   if r.get(k) is not None}
+            hint = hints.get((r["field"], r["week"]))
+            if r["source"] == "evidence" and hint:
+                row["label_hint"] = hint
+            out.append(row)
     return out
 
 
@@ -260,6 +265,37 @@ def _cited_weeks(text: str, ref_year: int, ref_week: int) -> list[str]:
     return out
 
 
+def _label_claim_week(claim: dict, rates: dict, today, max_week: str) -> str | None:
+    """只配對純弱率升幅；引述週次同數字都要對得上該欄位嘅 evidence 行。"""
+    import field_health as FH
+    match = re.fullmatch(
+        r"(?:弱證據|弱證据|weak(?: evidence)?(?:[ _]rate)?|fallback(?:[／/]missing)?)(?:比例|率)?"
+        r"\s*(?:由|從|from)\s*(\d+(?:\.\d+)?%?)\s*(?:升到|上升至|升至|到|→|to)\s*(\d+(?:\.\d+)?%?)[。.]?",
+        str(claim.get("issue") or "").strip(), re.I,
+    )
+    if not match:
+        return None
+    as_of = Date.fromisoformat(today) if isinstance(today, str) else today
+    year, week, _ = (as_of or Date.fromisoformat(FH.week_start(max_week))).isocalendar()
+    cited = _cited_weeks(str(claim.get("weeks") or ""), year, week)
+    if len(cited) not in (1, 2) or cited != sorted(cited):
+        return None
+    # 單週只核終值；有起訖週就兩端都核，百分比按引述精度顯示。
+    for wk, token in zip(reversed(cited), reversed(match.groups())):
+        actual = rates.get(wk)
+        if actual is None:
+            return None
+        number = token.rstrip("%")
+        if token.endswith("%"):
+            actual *= 100
+        precision = len(number.partition(".")[2])
+        if token.endswith("%") or precision:
+            actual = round(actual, precision)
+        if actual != float(number):
+            return None
+    return cited[-1]
+
+
 def verify(result: dict, samples: list[dict], health: dict[str, list[dict]], today: str | Date | None = None) -> dict:
     import field_health as FH
     by_id = {s["id"]: s for s in samples}
@@ -282,6 +318,9 @@ def verify(result: dict, samples: list[dict], health: dict[str, list[dict]], tod
             rejected.append(dict(c, why="講嘅「我哋嘅值」唔係我哋嘅值"))
         else:
             confirmed.append(dict(c, ours_actual=s["ours"].get(c["field"]), horse=s.get("horse")))
+    # field_health.label_change_hints 已排除窗內有任何真警報（死／消失／變差，任何來源）嘅欄位
+    label_hints = {}
+    weak_rates = {}
     values: dict[tuple, set[str]] = {}
     sources: dict[tuple, set[str]] = {}
     field_weeks: dict[tuple, set[str]] = {}
@@ -292,6 +331,11 @@ def verify(result: dict, samples: list[dict], health: dict[str, list[dict]], tod
             if wk and wk > plat_max_week.get(p, ""):
                 plat_max_week[p] = wk
             key = (p, r["field"])
+            if r.get("source") == "evidence":
+                weak_rates.setdefault(key, {})[wk] = r.get("weak_rate")
+                if r.get("label_hint"):
+                    label_hints.setdefault(key, {})[wk] = dict(platform=p, field=r["field"], week=wk,
+                                                               detail=r["label_hint"])
             vs = values.setdefault(key, set())
             if r.get("source"):
                 sources.setdefault(key, set()).add(str(r["source"]))
@@ -335,10 +379,16 @@ def verify(result: dict, samples: list[dict], health: dict[str, list[dict]], tod
         nums = re.findall(r"(?<![\d.])\d+\.\d{2,}(?!%)", str(t.get("issue") or ""))
         if any(x not in values[key] for x in nums):     # 引用嘅數字要喺嗰個欄位嘅數據入面
             trend_bad.append(dict(t, why="引用嘅數字喺欄位數據搵唔到"))
-        else:
-            trend_ok.append(t)
+            continue
+        if key in label_hints:
+            wk = _label_claim_week(t, weak_rates[key], today, plat_max_week[plat])
+            if wk in label_hints[key]:
+                label_hints[key][wk].setdefault("ai_issues", []).append(t.get("issue"))
+                continue
+        trend_ok.append(t)
     return {"confirmed_mismatches": confirmed, "rejected_claims": rejected, "unclear": unclear,
-            "trend_flags": trend_ok, "rejected_trends": trend_bad}
+            "trend_flags": trend_ok, "rejected_trends": trend_bad,
+            "label_hints": [hint for by_week in label_hints.values() for hint in by_week.values()]}
 
 
 def _filter_field_health(platform: str, rows: list[dict], today: str | Date | None = None) -> list[dict]:
@@ -411,6 +461,9 @@ def render_md(r: dict) -> str:
               for c in r["confirmed_mismatches"]]
     L += ["", f"欄位趨勢異常：{len(r['trend_flags'])}"]
     L += [f"- {t['platform']}／{t['field']}：{t.get('issue')}（{t.get('weeks') or ''}）" for t in r["trend_flags"]]
+    if r.get("label_hints"):
+        L += ["", f"低級提示・標籤口徑可能改咗：{len(r['label_hints'])}"]
+        L += [f"- {h['platform']}／{h['field']}（{h.get('week')}）：{h['detail']}" for h in r["label_hints"]]
     return "\n".join(L) + "\n"
 
 
@@ -425,12 +478,15 @@ def telegram_text(r: dict) -> str:
         what = {"ai_failed": "AI 巡查失敗", "no_samples": "冇抽到樣本"}.get(r["status"], r["status"])
         return f"⚠️ 每週健康巡查：{what}（{_clean(r.get('error'), 120)}）；Python 健康檢查照舊。"
     cm, tf = r["confirmed_mismatches"], r["trend_flags"]
+    hints = [f"ℹ️ 標籤口徑可能改咗（低級提示）：{h['platform']}／{h['field']}（{h['week']}）{_clean(h['detail'], 200)}"
+             for h in (r.get("label_hints") or [])[:6]]
     if not cm and not tf:
-        return f"✅ 每週健康巡查（{r.get('checked_by')}）：原文抽查 {r['samples']} 匹全部對得上，欄位趨勢冇異常。"
+        return "\n".join([f"✅ 每週健康巡查（{r.get('checked_by')}）：原文抽查 {r['samples']} 匹全部對得上，欄位趨勢冇異常。"]
+                         + hints)
     lines = [f"🩺 每週健康巡查（{r.get('checked_by')} 抽查、Python 核實）：要 Opus 跟進"]
     lines += [f"・{c['id']} {c['field']}：入分 {c.get('ours_actual')}，原文「{_clean(c.get('raw'), 60)}」" for c in cm[:6]]
     lines += [f"・趨勢：{t['platform']}／{t['field']} {_clean(t.get('issue'))}" for t in tf[:6]]
-    return "\n".join(lines)
+    return "\n".join(lines + hints)
 
 
 def main(argv=None) -> int:

@@ -116,11 +116,20 @@ def test_non_dev_date_is_stopped_by_queue_guard(env, day):
     assert not env.rounds() and not env.jobs()
 
 
-def test_hkjc_without_column_whitelist_is_refused(env):
+def test_hkjc_requires_registered_event_header(env):
     env.register('h', 'race_shape', domain='hkjc')
-    with pytest.raises(ValueError, match='unknown queue domain'):
+    with pytest.raises(ValueError, match='正式守門唔收.*date and event identity'):
         env.run()
     assert not env.rounds()
+
+
+def test_hkjc_other_topic_with_valid_columns_stays_closed(env):
+    csv = env.tables / 'hk.csv'
+    csv.write_text('date,race,x_rating\n2024-07-31,1,60\n')
+    env.register('h', 'race_shape', domain='hkjc', inputs=[csv])
+    with pytest.raises(ValueError, match='正式守門唔收.*EXP-20261229-03'):
+        env.run()
+    assert not env.rounds() and not env.jobs()
 
 
 def test_bad_topic_dropped_good_topic_still_opens(env):

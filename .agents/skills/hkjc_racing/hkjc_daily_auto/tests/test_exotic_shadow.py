@@ -618,7 +618,8 @@ def test_unnumbered_withdrawal_twelve_runner_field(tmp_path, change, expected):
 
 
 @pytest.mark.parametrize("change,excluded", [
-    (None, True), ("no_withdrawal", False), ("other_withdrawn", False),
+    (None, True), ("numbered_scratch", True), ("card_removed_scratch", True),
+    ("missing_starter", False), ("wrong_scratch_name", False), ("no_withdrawal", False), ("other_withdrawn", False),
     ("known_name", False), ("extra_mismatch", False), ("provisional", False), ("unknown_pos", False),
     ("stranger", False), ("overlap", False), ("twice_withdrawn", False), ("dash_name", False),
     ("no_winner", False), ("unmarked_tie", False), ("wrong_race_no", False), ("fraction_race_no", False), ("no_card", False),
@@ -633,6 +634,8 @@ def test_only_proven_reserve_substitution_is_excluded(tmp_path, change, excluded
     rows[3]["horse_name"] = "Reserve"
     card = {str(i): {"horse_name": f"Horse {i}"} for i in range(1, 4)}
     card["4"] = {"horse_name": "---" if change == "dash_name" else "Reserve"}
+    if change in ("card_removed_scratch", "missing_starter"):
+        del card["3" if change == "card_removed_scratch" else "2"]
     if change != "no_card":
         (meeting / "Race_2_Logic.json").write_text(json.dumps(
             {"race_analysis": {"race_number": 2}, "horses": card}))
@@ -640,6 +643,9 @@ def test_only_proven_reserve_substitution_is_excluded(tmp_path, change, excluded
             "running_positions": "---", "finish_time": "---", "win_odds": "---"}
     if change != "no_withdrawal":
         rows.append(gone)
+    if change in ("numbered_scratch", "card_removed_scratch", "missing_starter", "wrong_scratch_name"):
+        rows[2] = {**gone, "horse_no": "3", "horse_name": "Stranger" if change == "wrong_scratch_name" else "Horse 3"}
+        rows[3]["pos"] = "3"
     if change == "other_withdrawn":
         gone["horse_name"] = "Stranger"
     if change == "known_name":
@@ -732,3 +738,35 @@ def test_retry_leaves_conflicting_calibration_in_seal_untouched(tmp_path):
     for _ in range(2):
         assert shadow.run_for_meeting(meeting)['status'] == 'seal_error'
         assert seal.read_text() == raw
+
+
+@pytest.mark.parametrize("change", [None, "other_horse", "missing_column", "has_time", "wrong_day", "duplicate"])
+def test_numbered_blank_withdrawal_voids_only_its_combinations(tmp_path, change):
+    import json
+    meeting = tmp_path / "2026-12-26_ShaTin"
+    meeting.mkdir()
+    path = meeting / "HKJC_Exotic_Shadow.json"
+    make_seal(path, {"Q": [{"combination": c, "model_probability": .1} for c in ([1, 2], [1, 3])], 'QP': [], 'TRIO': []})
+    rows = [{"horse_no": str(n), "horse_name": f"Horse {n}", "pos": str(rank)}
+            for rank, n in enumerate([1, 2, 4], 1)]
+    gone = dict(horse_no="3", horse_name="Horse 3(G192)", pos="", draw="---", lbw="---",
+                finish_time="---", running_positions="---", win_odds="---")
+    rows.append(gone)
+    if change == "other_horse":
+        gone["horse_name"] = "Reserve"
+    if change == "missing_column":
+        del gone["lbw"]
+    if change == "has_time":
+        gone["finish_time"] = "1:13.00"
+    if change == "duplicate":
+        rows.append(dict(gone))
+    record = dict(racedate="2026-12-25" if change == "wrong_day" else "2026-12-26",
+                  venue="ShaTin", race_no=1, results=rows)
+    (meeting / "全日賽果.json").write_text(json.dumps({"1": record}))
+    assert shadow.run_for_meeting(meeting)["status"] == ("settle_error" if change else "settled")
+    first = path.read_bytes()
+    if not change:
+        assert [(r["combo"], r["status"]) for r in json.loads(first)["settlement"]["rows"]] == [
+            ([1, 2], "settled"), ([1, 3], "void")]
+    shadow.run_for_meeting(meeting)
+    assert path.read_bytes() == first

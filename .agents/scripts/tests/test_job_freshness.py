@@ -932,9 +932,13 @@ def test_hkjc_benter_void_and_aging_errors(tmp_path):
     for day in ('2026-12-20', '2026-12-23', '2026-12-26', '2026-12-29'):
         meeting = tmp_path / f'{day}_HappyValley'
         meeting.mkdir()
-        (meeting / '全日賽果.json').write_text('{"1": {}}')
+        names = [{'no': '1', 'name': '甲'}, {'no': '2', 'name': '乙'}]
+        result = {'racedate': day, 'venue': 'HappyValley', 'race_no': 1,
+                  'results': [{'horse_no': '1', 'horse_name': '甲', 'pos': '1'},
+                              {'horse_no': '2', 'horse_name': '乙', 'pos': 'SCR'}]}
+        (meeting / '全日賽果.json').write_text(json.dumps({'1': result}))
         base = {'date': day, 'venue': 'HappyValley', 'race': 1}
-        rows.extend([{**base, 'kind': 'seal'}, {**base, 'kind': 'void', 'reason': 'scratched_after_seal'}])
+        rows.extend([{**base, 'kind': 'seal', 'runners': names}, {**base, 'kind': 'void', 'reason': 'scratched_after_seal'}])
     output.write_text(''.join(json.dumps(r) + '\n' for r in rows))
     assert jf._hkjc_benter_health(tmp_path, date(2026, 12, 30))[0] == 'ok'
     rows[1] = {**rows[1], 'kind': 'settle_error'}
@@ -945,6 +949,10 @@ def test_hkjc_benter_void_and_aging_errors(tmp_path):
     output.write_text(''.join(json.dumps(r) + '\n' for r in rows))
     level, message = jf._hkjc_benter_health(tmp_path, date(2026, 12, 30))
     assert level == 'bad' and '2026-12-23' in message and '2026-12-20' in message
+    # A new void without matching official proof cannot clear a previous error.
+    result['racedate'] = '2026-12-23'
+    result['results'][1]['pos'] = '2'
+    (tmp_path / '2026-12-23_HappyValley/全日賽果.json').write_text(json.dumps({'1': result}))
     rows.append({'kind': 'void', 'date': '2026-12-23', 'venue': 'HappyValley', 'race': 1, 'reason': 'scratched_after_seal'})
     output.write_text(''.join(json.dumps(r) + '\n' for r in rows))
     assert jf._hkjc_benter_health(tmp_path, date(2026, 12, 30))[0] == 'bad'
@@ -1317,3 +1325,116 @@ def test_colab_work_evidence_boundaries():
     assert jf.has_work_evidence(label, fresh, start)
     assert jf.has_work_evidence(label, fresh, start)
     assert jf.has_work_evidence("other", {}, start)
+
+
+def test_au_closed_market_gaps_warn_on_race_day_and_next_morning_only(tmp_path, monkeypatch):
+    day = date(2026, 12, 24)
+    meeting = tmp_path / f'{day} Wagga Race 1-2'
+    meeting.mkdir()
+    (meeting / 'Race_Results_Official.json').write_text('{}')
+    arms = {}
+    seals = []
+    for arm, gap in [('sb_early', 'scratched_field_mismatch'), ('sb_place_early', 'score_after_quote'),
+                     ('bf_t10', 'no_probability'), ('bf_place_t10', 'no_probability')]:
+        arms[arm] = dict(candidates=2, written=0, skipped=2, skip_reasons={'already_sealed': 1, gap: 1})
+        if arm.startswith('bf'):
+            arms[arm]['no_probability_details'] = {'no_quote': 1}
+        seals.append(dict(day=str(day), meeting=meeting.name, arm=arm, race=1))
+    rows = [dict(day=str(day), status='ok', arms=arms)]
+    ledger = tmp_path / 'AU_Benter_Stage2.jsonl'
+    ledger.write_text(''.join(json.dumps(s) + '\n' for s in seals))
+    def check(offset):
+        return jf._au_benter_output_health(tmp_path, day + timedelta(days=offset), rows)
+    assert check(0)[0] == check(1)[0] == 'warn'
+    level, detail = check(2)
+    assert level == 'ok' and 'scratched_field_mismatch 1 場' in detail and 'score_after_quote 1 場' in detail
+    assert check(2) == (level, detail)
+    place = arms['sb_place_early']
+    place['skip_reasons'] = {'no_eligible_scoring_snapshot': 1, 'already_sealed': 1}
+    monkeypatch.setattr(jf, '_legacy_sb_timing', lambda *a: {})
+    assert check(2)[0] == 'warn'
+    monkeypatch.setattr(jf, '_legacy_sb_timing', lambda *a: {(meeting.name, 1): 'timing_match_only',
+                                                           (meeting.name, 2): 'no_eligible_early_quote'})
+    assert check(2)[0] == 'ok'
+    place['skip_reasons'] = {'runner_mismatch': 1, 'already_sealed': 1}
+    assert check(2)[0] == 'warn'
+    monkeypatch.setattr(jf, '_legacy_sb_timing', lambda *a: {(meeting.name, 1): 'timing_match_only',
+                                                           (meeting.name, 2): 'scratched_field_mismatch'})
+    assert check(2)[0] == 'ok'
+    place['skip_reasons'] = {'no_unique_early_quote': 1, 'already_sealed': 1}
+    assert check(2)[0] == 'warn'
+    place['skip_reasons'] = {'score_after_quote': 1}
+    place.update(written=1, skipped=1)
+    assert check(0)[0] == 'warn' and 'score_after_quote 1 場' in check(0)[1]
+    assert check(2)[0] == 'ok'
+    place['skip_reasons'] = {'invalid_odds_file': 1}
+    assert check(2)[0] == 'warn'
+    place['skip_reasons'] = {'score_after_quote': 1}
+    arms['bf_t10']['no_probability_details'] = {'unknown_status': 1}
+    assert check(2)[0] == 'warn'
+    ledger.write_text('')
+    assert check(2)[0] != 'ok'
+    ledger.write_text('{')
+    assert check(2)[0] == 'bad'
+
+
+def test_tennis_dns_partial_requires_same_daily_workflow_to_finish(tmp_path, monkeypatch):
+    label = 'tennis-wong-choi.daily'
+    manifest = tmp_path / 'attempt-3.json'
+    day, target = '2026-12-28', '2026-12-29'
+    payload = dict(exit_code=75, mode='daily', reason='temporary_data_unavailable',
+                   status='partial', target_date=target)
+    data = dict(domain='tennis', mode='daily', scheduled_slot='18:00', state='partial', target_date=day,
+                completed_at=day + 'T18:00:05+11:00',
+                operations=[dict(operation='settle', status='partial', detail=dict(exit_code=75, source_payload=payload))])
+    failed = datetime.fromisoformat(data['completed_at']).timestamp()
+    now = failed + 6 * 3600
+    def write():
+        manifest.write_text(json.dumps(data))
+        os.utime(manifest, (failed, failed))
+    write()
+    monkeypatch.setitem(jf.REGISTRY, label, ([str(manifest)], 28))
+    monkeypatch.setattr(jf, 'TLOG', tmp_path)
+    stderr = tmp_path / 'stderr'
+    stderr.touch()
+    os.utime(stderr, (failed + 7200, failed + 7200))
+    (tmp_path / ('com.antigravity.' + label + '.plist')).write_bytes(plistlib.dumps(dict(StandardErrorPath=str(stderr))))
+    def level(at=now):
+        return jf.classify(label, 75, at, tmp_path)[0]
+    log = tmp_path / 'tennis_daily_schedule.log'
+    start = f'[{day}T21:46:50+11:00] Starting daily for {target}. run_source=manual mode=daily\n'
+    health = f'[{day}T21:58:49+11:00] HEALTH_JSON ' + json.dumps(dict(date=target, severity='ok', horizon='next_day')) + '\n'
+    done = f'[{day}T22:02:49+11:00] Scheduled workflow complete.\n'
+    night = f'[{day}T23:00:05+11:00] Starting NIGHT 23:00 for {target}. run_source=launchd mode=night\n'
+    assert level() == 'bad'
+    for text in (night + health + done, start + health, start + night + done,
+                 start.replace(target, day) + health + done, start + health.replace(target, day) + done,
+                 start.replace('21:46:50', '18:00:05') + health + done,
+                 start + health.replace('21:58:49', '23:00:00') + done,
+                 start + night.replace('launchd', 'control-plane') + health + done):
+        log.write_text(text)
+        assert level() == 'bad'
+    log.with_suffix('.log.1').write_text(start)
+    log.write_text(health + done + night)
+    assert level(failed + 3 * 3600) == 'bad'
+    assert level() == level() == 'ok'
+    assert jf.classify(label, 70, now, tmp_path)[0] == 'bad'
+    rotated = log.with_suffix('.log.1')
+    rotated.rename(log.with_suffix('.log.2'))
+    assert level() == 'bad'  # The missing generation may contain a new start or failure.
+    log.with_suffix('.log.2').rename(rotated)
+    data['errors'] = ['unexpected']
+    write()
+    assert level() == 'bad'
+    data['errors'] = []
+    write()
+    for severity in ('warning', 'expected_empty', 'error', 'retry', 'warn'):
+        log.write_text(health.replace('"ok"', json.dumps(severity)) + done + night)
+        assert level() == ('ok' if severity in ('warning', 'expected_empty') else 'bad')
+    log.write_text(health + done + night)
+    os.utime(stderr, (now - 1, now - 1))
+    assert level() != 'ok'
+    os.utime(stderr, (failed, failed))
+    payload['reason'] = 'disk_headroom_low'
+    write()
+    assert level() == 'bad'

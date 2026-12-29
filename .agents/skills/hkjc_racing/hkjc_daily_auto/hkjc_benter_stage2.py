@@ -9,7 +9,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from hkjc_result_position import result_position, is_dead_heat, normalize_horse_name, is_confirmed_race, is_unsealed_withdrawal, settlement_conflict
+from hkjc_result_position import result_position, is_dead_heat, normalize_horse_name, is_confirmed_race, is_unsealed_withdrawal, is_numbered_withdrawal, settlement_conflict
 
 HK = ZoneInfo("Asia/Hong_Kong")
 WIN_CODE_VERSION = 'hkjc-win-code-v2'
@@ -245,23 +245,33 @@ def official_rows(race, sealed_names):
         placing = result_position(pos)
         normalized.append({'number': str(row.get('horse_no', '')).strip(),
                            'name': row.get('horse_name'),
-                           'status': 'finished' if placing is not None else result_status(pos),
+                           'status': 'finished' if placing is not None else (
+                               'scratched' if is_numbered_withdrawal(row) else result_status(pos)),
                            'placing': placing,
                            'dead_heat': is_dead_heat(pos)})
     return normalized
 
 
+def official_field(root, seal):
+    """Re-read one confirmed race and the distinct identities in its seal."""
+    day, venue, number = seal['date'], seal['venue'], seal['race']
+    race = json.loads(official_result_file(root, day, venue).read_text(encoding='utf-8')).get(str(number))
+    return confirmed_field(race, seal)
+
+
+def confirmed_field(race, seal):
+    if not is_confirmed_race(race, seal['date'], seal['venue'], seal['race']):
+        raise ValueError('unconfirmed official race')
+    names = {str(x['no']): x['name'] for x in seal['runners']}
+    if len(names) != len(seal['runners']):
+        raise ValueError('settle_error: duplicate sealed runners')
+    return names, official_rows(race, names.values())
+
+
 def verify_dead_heat(root, seal):
     """True only if the official file still proves a full-field dead heat for first."""
-    race = json.loads(official_result_file(root, seal['date'], seal['venue'])
-                      .read_text(encoding='utf-8')).get(str(seal['race']))
-    if not is_confirmed_race(race, seal['date'], seal['venue'], seal['race']):
-        return False
     try:
-        names = {str(x['no']): x['name'] for x in seal['runners']}
-        if len(names) != len(seal['runners']):
-            return False
-        match_result(names, official_rows(race, list(names.values())))
+        match_result(*official_field(root, seal))
     except DeadHeatWinner:
         return True
     except (KeyError, TypeError, ValueError):
@@ -269,20 +279,31 @@ def verify_dead_heat(root, seal):
     return False
 
 
+def verified_scratch_void(root, events, prefix=''):
+    """An old error is resolved only by a single subsequent, independently verified void."""
+    kinds = {prefix + kind for kind in ('seal', 'result', 'void', 'settle_error')}
+    relevant = [r for r in events if r.get('kind') in kinds]
+    seals = [r for r in relevant if r['kind'] == prefix + 'seal']
+    decisions = [r for r in relevant if r['kind'] in (prefix + 'void', prefix + 'result')]
+    if (len(seals) != 1 or len(decisions) != 1 or relevant[-1] is not decisions[0]
+            or decisions[0]['kind'] != prefix + 'void' or decisions[0].get('reason') != 'scratched_after_seal'):
+        return False
+    try:
+        names, rows = official_field(root, seals[0])
+        if prefix == 'place_':
+            from hkjc_benter_place import match_result as match_place
+            return (all(r.get('arm') == 'hkjc_pla_t10' for r in relevant)
+                    and match_place(names, rows, seals[0]['k']) is None)
+        return match_result(names, rows) is None
+    except (OSError, KeyError, TypeError, ValueError, AttributeError):
+        return False
+
+
 def verify_win_settlement(root, seal, result):
     """Re-read the official meeting and reject ambiguous or inconsistent wins."""
-    day, venue = seal['date'], seal['venue']
-    result_file = official_result_file(root, day, venue)
-    race = json.loads(result_file.read_text(encoding='utf-8')).get(str(seal['race']))
-    if not is_confirmed_race(race, day, venue, seal['race']):
-        raise ValueError('settle_error: unconfirmed official race')
-    normalized = official_rows(race, [x['name'] for x in seal['runners']])
+    names, normalized = official_field(root, seal)
     if sum(row['placing'] == 1 for row in normalized) > 1:
         raise ValueError('settle_error: dead_heat_winner')
-    runners = seal['runners']
-    names = {str(x['no']): x['name'] for x in runners}
-    if len(names) != len(runners):
-        raise ValueError('settle_error: duplicate sealed runners')
     winner = match_result(names, normalized)
     if winner is None:
         raise ValueError('settle_error: official scratch')
@@ -352,8 +373,7 @@ def _append_event(path: Path, record: dict) -> bool:
                         duplicate = True
                     elif (key[3].endswith('settle_error') and old_key[:3] == key[:3]
                           and (old_key[3] == key[3].replace('settle_error', 'result')
-                               or old_key[3] == 'void' and key[3] == 'settle_error'
-                               and old.get('reason') == 'dead_heat_winner')):
+                               or old_key[3] == key[3].replace('settle_error', 'void'))):
                         # 已有結果或者平頭剔出之後再出錯＝新事件，一定要記低，唔可以當舊錯誤去重。
                         duplicate = False
             if duplicate:
@@ -540,10 +560,9 @@ def run_for_meeting(meeting_dir: Path, *, data_root: Path | None = None) -> dict
         except (OSError, ValueError, KeyError, TypeError, OverflowError) as exc:
             report['skipped'].append({'race': int(number), 'arm': 'hkjc_win_t10', 'reason': str(exc)})
     records = _read_records(output)
-    result_files = sorted(meeting.glob('*全日賽果.json'))
-    if result_files:
+    if any(meeting.glob('*全日賽果.json')):
         try:
-            results = json.loads(result_files[0].read_text(encoding='utf-8'))
+            results = json.loads(official_result_file(meeting.parent, day, venue).read_text(encoding='utf-8'))
             for seal in records:
                 if seal.get('kind') != 'seal' or seal.get('date') != day or seal.get('venue') != venue:
                     continue
@@ -555,10 +574,7 @@ def run_for_meeting(meeting_dir: Path, *, data_root: Path | None = None) -> dict
                     continue
                 event = {'date': day, 'venue': venue, 'race': int(number)}
                 try:
-                    if not is_confirmed_race(race, day, venue, number):
-                        raise ValueError('unconfirmed official race')
-                    names = {str(x['no']): x['name'] for x in seal['runners']}
-                    normalized = official_rows(race, list(names.values()))
+                    names, normalized = confirmed_field(race, seal)
                     winner_no = match_result(names, normalized)
                     if any(r.get('kind') == 'void' and r.get('reason') == 'dead_heat_winner'
                            and all(str(r.get(k)) == str(v) for k, v in event.items()) for r in records):

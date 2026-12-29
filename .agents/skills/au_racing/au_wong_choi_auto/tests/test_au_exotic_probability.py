@@ -312,6 +312,13 @@ def test_mismatch_rejected(tmp_path):
     assert exotic.early_market(path, '2026-11-20', 1, [1, 2, 3, 4], start, 'Venue') is None
 
 
+def test_wrong_odds_identity_is_reported_even_without_early_quote(market_race, monkeypatch):
+    meeting, now, _ = market_race
+    monkeypatch.setattr(exotic, '_odds_evidence', lambda *_: {'document': {'date': meeting.name[:10], 'venue': 'Elsewhere'}})
+    monkeypatch.setattr(exotic.stage2, 'select_sb_quote', lambda *args, **kwargs: None)
+    assert exotic.race_exotics(meeting, 1, now)['reason'] == 'odds_meeting_mismatch'
+
+
 def test_one_priced_runner_does_not_devig(market_race):
     meeting, now, quote = market_race
     quote['races']['1'] = {'1': {'Sportsbet-FixedWin': 2}}

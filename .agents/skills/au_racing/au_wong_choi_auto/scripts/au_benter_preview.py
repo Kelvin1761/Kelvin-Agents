@@ -192,12 +192,8 @@ def build_preview(now, *, data_root=None, log_root=None, prior=None):
                     continue
                 arm_rows, arm_created = rows, created
                 if arm in ('sb_early', 'sb_place_early'):
-                    selected_quote = b.select_sb_quote(sb_evidence, race_start=start, meeting_day=day, now=now) if sb_evidence else None
-                    if not selected_quote:
-                        continue
-                    selected = _select_race_snapshot(
-                        disk_pool, race, min(selected_quote['captured_at'], effective_cutoff),
-                        strict_lt=base_cutoff)
+                    selected, _ = b.select_sb_race_score(
+                        disk_pool, base_cutoff, race, start, sb_evidence, day, venue, now=now)
                     if selected is None:
                         continue
                     arm_created, arm_rows = selected

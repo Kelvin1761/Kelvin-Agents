@@ -91,3 +91,25 @@ def test_quote_hash_preserves_legacy_snapshot_when_field_added():
                               meeting_day='2026-12-18')
     assert quote['sb_snapshot_sha256'] == expected
     assert quote['field'] == snapshot['field']
+
+
+@pytest.mark.parametrize('arm', ['sb_early', 'sb_place_early'])
+def test_only_confirmed_late_scratches_explain_a_closed_field_gap(arm):
+    day = '2026-12-24'
+    rows = [dict(horse_no=i, horse_name=str(i), ability_score=i) for i in range(1, 7)]
+    prices = {str(i): {'Sportsbet-FixedWin': 5., 'Sportsbet-FixedPlace': 2.} for i in range(1, 6)}
+    snap = dict(captured_at=day + 'T10:04:20+11:00', races={'1': prices})
+    evidence = dict(path='Odds.json', sha256='abc', bytes=1, document=dict(date=day, venue='Wagga', snapshots=[snap]))
+    race = dict(rows=rows, number=1, venue='Wagga', created=dt(day + 'T00:41:25+11:00'),
+                race_start=dt(day + 'T13:00:00+11:00'), sb_evidence=evidence)
+    for field, expected in [
+        (None, 'runner_mismatch'),
+        ({'runners': list(range(1, 7)), 'scratched': []}, 'runner_mismatch'),
+        ({'runners': list(range(1, 7)), 'scratched': [5, 6]}, 'runner_mismatch'),
+        ({'runners': list(range(1, 7)), 'scratched': [6]}, 'scratched_field_mismatch'),
+        ({'runners': list(range(1, 7)), 'scratched': [6, 6]}, 'runner_mismatch'),
+    ]:
+        snap['field'] = {'1': field}
+        result = b.compute_stage2(arm, {'day': day}, race, None)
+        assert result['pi'] is None and result['p'] is None
+        assert result['source']['skip_reason'] == expected

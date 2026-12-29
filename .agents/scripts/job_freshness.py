@@ -29,6 +29,7 @@ import plistlib
 import re
 import subprocess
 import sys
+from collections import Counter
 from functools import lru_cache
 import time
 from datetime import date, datetime, timedelta
@@ -678,6 +679,46 @@ def tennis_night_status(patterns: list[str], now: float) -> tuple[dict | None, f
     return {**data, "state": state}, at, note
 
 
+def _tennis_daily_recovery(manifest, now):
+    """Only a complete daily rerun for the same Sydney slot can supersede its temporary failure."""
+    if (not isinstance(manifest, dict) or manifest.get("domain") != "tennis" or manifest.get("mode") != "daily"
+            or manifest.get("scheduled_slot") != "18:00" or manifest.get("state") != "partial" or manifest.get("errors")):
+        return None
+    scripts = str(Path(__file__).resolve().parents[2] / "tennis-wong-choi/scripts")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    from verify_scheduled_runs import read_runs
+    try:
+        day = date.fromisoformat(manifest["target_date"])
+        target = (day + timedelta(days=1)).isoformat()
+        op, = manifest["operations"]
+        detail = op["detail"]
+        payload = detail["source_payload"]
+        if (op["operation"] != "settle" or op["status"] != "partial" or detail["exit_code"] != 75
+                or payload["exit_code"] != 75 or payload["status"] != "partial" or payload["mode"] != "daily"
+                or payload["reason"] != "temporary_data_unavailable" or payload["target_date"] != target):
+            return None
+        failed = datetime.fromisoformat(manifest["completed_at"].replace("Z", "+00:00"))
+        runs = read_runs(TLOG / "tennis_daily_schedule.log")
+        daily = next(r for r in reversed(runs) if r["mode"] == "daily")
+        if daily["daily_target"] != target or not daily["completed_at"] or not isinstance(daily["health"], dict):
+            return None
+        health = daily["health"]
+        start = datetime.fromisoformat(daily["started_at"])
+        end = datetime.fromisoformat(daily["completed_at"])
+        checked = datetime.fromisoformat(daily["health_at"])
+        zone = ZoneInfo("Australia/Sydney")
+        if (health.get("date") == target and health.get("horizon") == "next_day"
+                and health.get("severity") in ("ok", "warning", "expected_empty")
+                and all(t.utcoffset() is not None for t in (failed, start, checked, end))
+                and failed.astimezone(zone).date() == start.astimezone(zone).date() == day
+                and failed < start <= checked <= end and end.timestamp() <= now):
+            return end.timestamp()
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, StopIteration, SystemExit):
+        pass
+    return None
+
+
 def check(label: str, now: float | None = None, plist_dir: Path | None = None) -> dict:
     now = time.time() if now is None else now
     if label not in REGISTRY:
@@ -757,6 +798,8 @@ def check(label: str, now: float | None = None, plist_dir: Path | None = None) -
                           and _matching_control_result(hit[1], mhit[1], data))
     if current_evidence and hit and hit[1] != mhit[1] and hit[0] > mhit[0] and not matched_result:
         current_evidence = False
+    daily_recovered = (_tennis_daily_recovery(data, now)
+                       if label == "tennis-wong-choi.daily" and manifest_ok and current_evidence else None)
     if current_evidence:
         plist = Path(plist_dir or PLIST_DIR) / f"com.antigravity.{label}.plist"
         try:
@@ -765,7 +808,7 @@ def check(label: str, now: float | None = None, plist_dir: Path | None = None) -
             # 夜班失敗係寫完狀態檔先印 traceback；未寫完成嘅 run 行緊時亦會印嘢。成功就唔寬限，免得遮住下一次啟動崩潰。
             grace = (0 if not night or night["state"] in ("succeeded", "partial")
                      else 60 if night.get("completed_at") else 3600)
-            if stderr and Path(stderr).stat().st_mtime > (hit[0] if matched_result else mhit[0]) + grace:
+            if stderr and Path(stderr).stat().st_mtime > max(hit[0] if matched_result else mhit[0], daily_recovered or 0) + grace:
                 current_evidence = False
         except (OSError, ValueError, plistlib.InvalidFileException, AttributeError, ExpatError):
             pass
@@ -777,6 +820,8 @@ def check(label: str, now: float | None = None, plist_dir: Path | None = None) -
     sdata = data if isinstance(data, dict) and (manifest_ok or adjusted_failure) else None
     run_ts = _run_timestamp(data, fallback_ts=mhit[0]) if mhit else None
     benign = benign_failure(label, sdata, _run_ts=mhit[0], plist_dir=plist_dir) if (mhit and sdata) else None
+    if daily_recovered and current_evidence:
+        benign = "同一班 daily 已完整補跑"
     sstate = str((sdata or {}).get("state") or (sdata or {}).get("status") or "").lower()
     lock_blocked = bool(sdata) and sstate == "blocked" and _is_lock_blocked(sdata)
     return {"label": label, "registered": True, "max_age_hours": max_age,
@@ -816,11 +861,31 @@ def _au_switch_day():
     raise ValueError('SB_V2_SWITCH_DAY missing')
 
 
+def _legacy_sb_timing(root, day, inventory):
+    """Older receipts conflated missing files, ambiguous quotes and closed timing gaps."""
+    scripts = str(Path(__file__).resolve().parents[1] / 'skills/au_racing/au_wong_choi_auto/scripts')
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    try:
+        from au_sb_timing_audit import audit, stage
+        # Full catalog resolution verifies HOT/WARM copies. Share it for this check only.
+        if 'meetings' not in inventory:
+            inventory['meetings'] = stage.model_probability.meeting_list('au', root)
+        report = audit(day, root=root, check_field=True, meetings=inventory['meetings'])
+        if not report['without_scoring_pool']:
+            return {(meeting, race): reason for meeting, races in report['meetings'].items()
+                    for race, reason in races.items()}
+    except (ImportError, OSError, ValueError, TypeError, KeyError, RuntimeError):
+        pass
+    return {}
+
+
 def _au_benter_output_health(root: Path, today: date, lines: list[dict]) -> tuple[str, str] | None:
     """Check completed meetings against the latest status for each day."""
     from au_postrun_health import benter_race_key
 
     completed_meetings: dict[str, set[str]] = {}
+    latest = {row.get('day'): row for row in lines if isinstance(row, dict)}
     switch_day = _au_switch_day()
     for base in (root, root / 'Archive'):
         for meeting in base.glob('????-??-??*'):
@@ -830,9 +895,9 @@ def _au_benter_output_health(root: Path, today: date, lines: list[dict]) -> tupl
                 day = date.fromisoformat(meeting.name[:10])
             except ValueError:
                 continue
-            if (switch_day <= day < today and (any(meeting.glob('Race_Results_*.json')) or (meeting / 'Race_Results_Reflector.md').is_file())):
+            if (switch_day <= day <= today and (day < today or day.isoformat() in latest)
+                    and (any(meeting.glob('Race_Results_*.json')) or (meeting / 'Race_Results_Reflector.md').is_file())):
                 completed_meetings.setdefault(day.isoformat(), set()).add(meeting.name)
-    latest = {row.get('day'): row for row in lines if isinstance(row, dict)}
     summaries, warnings, errors = [], [], []
     recent_days = sorted(completed_meetings)[-7:]
     for day, row in latest.items():
@@ -844,9 +909,16 @@ def _au_benter_output_health(root: Path, today: date, lines: list[dict]) -> tupl
             warnings.append(f'AU Benter {day} 未解決狀態：offline')
     try:
         seals = [json.loads(line) for line in (root / 'AU_Benter_Stage2.jsonl').read_text(encoding='utf-8').splitlines() if line.strip()]
-    except (OSError, ValueError, TypeError):
+        if not all(isinstance(seal, dict) for seal in seals):
+            raise ValueError('invalid seal')
+    except FileNotFoundError:
         seals = []
+    except (OSError, ValueError, TypeError):
+        return 'bad', 'AU Benter 封印帳讀唔到或格式有錯'
+    inventory = {}
     for day in recent_days:
+        legacy_timing = None
+        historical = date.fromisoformat(day) < today - timedelta(days=1)
         row = latest.get(day)
         if not row:
             errors.append(f'AU Benter {day} 有賽果但沒有 status')
@@ -904,9 +976,33 @@ def _au_benter_output_health(root: Path, today: date, lines: list[dict]) -> tupl
                 else:
                     bucket = warnings if not written and prior else errors
                     bucket.append(f'AU Benter {day} {arm} 封印場數不符，見 {len(keys)}，已存 {prior} 加新增 {written}')
-            if written == 0 and skipped == n and set(reasons) != {'already_sealed'}:
+            gaps = reasons.keys() - {'already_sealed'}
+            # 完整核數後，固定截點嘅缺口保留喺摘要；賽日同翌日第一次健康檢查仍出警報。
+            sb_timing_gaps = {'score_after_quote', 'no_eligible_early_quote'}
+            if arm.startswith('sb_'):
+                fixed_gap = gaps <= sb_timing_gaps | {'scratched_field_mismatch'}
+                if historical and gaps and gaps <= {'no_eligible_scoring_snapshot', 'runner_mismatch'}:
+                    if legacy_timing is None:
+                        legacy_timing = _legacy_sb_timing(root, day, inventory)
+                    observed = Counter(legacy_timing.values())
+                    timing = sum(observed[reason] for reason in sb_timing_gaps)
+                    fixed_gap = (
+                        len(legacy_timing) == n
+                        and {name for name, _ in legacy_timing} == completed_meetings[day]
+                        and {key for key, reason in legacy_timing.items() if reason == 'timing_match_only'} == keys
+                        and timing == reasons.get('no_eligible_scoring_snapshot', 0)
+                        and observed['scratched_field_mismatch'] == reasons.get('runner_mismatch', 0))
+                    if fixed_gap:
+                        detail = ', '.join(f'{reason} {count} 場' for reason, count in sorted(observed.items())
+                                           if reason != 'timing_match_only')
+                        breakdown = f'（原檔核實：{detail}）'
+            else:
+                fixed_gap = (gaps == {'no_probability'} and bool(breakdown)
+                             and counts['no_probability_details'].keys() <= {'no_quote', 'scoring_after_quote'})
+            if gaps and (not written or arm.startswith('sb_')) and not (historical and fixed_gap):
                 other = ', '.join(f'{k} {v} 場' for k, v in sorted(reasons.items()) if k != 'already_sealed')
-                warnings.append(f'AU Benter {day} {arm} {n} 場候選，原有封印 {len(keys)} 場，今次無新增，{other}{breakdown}')
+                added = f'今次新增 {written} 場' if written else '今次無新增'
+                warnings.append(f'AU Benter {day} {arm} {n} 場候選，原有封印 {prior} 場，{added}，{other}{breakdown}')
             if skipped:
                 summaries.append(f"{day} {arm} " + ', '.join(f'{k} {v} 場' for k, v in sorted(reasons.items())) + breakdown)
     if errors:
@@ -921,7 +1017,7 @@ def _au_benter_output_health(root: Path, today: date, lines: list[dict]) -> tupl
 def _hkjc_benter_win_health(root: Path, today: date) -> tuple[str, str]:
     """Postrace output must cover the latest completed meeting; grace only for first output."""
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/hkjc_racing/hkjc_daily_auto"))
-    from hkjc_benter_stage2 import HKJC_WIN_V2_SWITCH_DAY, normalize_horse_name, settlement_conflict, verify_dead_heat, verify_win_settlement
+    from hkjc_benter_stage2 import HKJC_WIN_V2_SWITCH_DAY, normalize_horse_name, settlement_conflict, verified_scratch_void, verify_dead_heat, verify_win_settlement
 
     switch_day = date.fromisoformat(HKJC_WIN_V2_SWITCH_DAY)
     path = root / "HKJC_Benter_Stage2.jsonl"
@@ -947,18 +1043,16 @@ def _hkjc_benter_win_health(root: Path, today: date) -> tuple[str, str]:
             raise ValueError("empty")
         available = set()
         error_dates = set()
-        # 平頭剔出要一直有官方檔撐住；檔案唔見咗就唔可以靜靜跌出檢查範圍。
+        # 作廢同結算錯誤要一直有官方檔撐住。
         orphans = {date.fromisoformat(r["date"]) for r in rows
-                   if r.get("kind") == "void" and r.get("reason") == "dead_heat_winner"
-                   and date.fromisoformat(r["date"]) >= switch_day
+                   if r.get("kind") in ("void", "settle_error")
+                   and switch_day <= date.fromisoformat(r["date"]) <= today
                    and (date.fromisoformat(r["date"]), r.get("venue")) not in meetings}
         error_dates |= orphans
         for day, venue in meetings:
             meeting_rows = [r for r in rows if r.get("date") == day.isoformat() and r.get("venue") == venue]
             seals = [r for r in meeting_rows if r.get("kind") == "seal"]
             results = [r for r in meeting_rows if r.get("kind") == "result"]
-            voids = {str(r.get("race")) for r in meeting_rows
-                     if r.get("kind") == "void" and r.get("reason") == "scratched_after_seal"}
             # 平頭冠軍：單一冠軍尺計唔到。每次由官方賽果重新證實先當已剔出，唔淨係信個標記。
             dead_heats = set()
             for race_no in {str(r.get("race")) for r in meeting_rows
@@ -970,11 +1064,13 @@ def _hkjc_benter_win_health(root: Path, today: date) -> tuple[str, str]:
                 if (len(own_seals) == 1 and kinds.count("void") == 1 and kinds[-1] == "void"
                         and "result" not in kinds and verify_dead_heat(root, own_seals[0])):
                     dead_heats.add(race_no)
-            voids |= dead_heats
+            voids = set(dead_heats)
             errors = set()
-            for race_no in {str(r.get("race")) for r in meeting_rows if r.get("kind") == "settle_error"
-                            or (r.get("kind") == "void" and r.get("reason") == "dead_heat_winner")} - dead_heats:
+            for race_no in {str(r.get("race")) for r in meeting_rows if r.get("kind") in ("settle_error", "void")} - dead_heats:
                 events = [r for r in meeting_rows if str(r.get("race")) == race_no and r.get("kind") in ("seal", "result", "void", "settle_error")]
+                if verified_scratch_void(root, events):
+                    voids.add(race_no)
+                    continue
                 matching_seals = [r for r in events if r.get("kind") == "seal"]
                 matching_results = [r for r in events if r.get("kind") == "result"]
                 try:
@@ -1028,6 +1124,7 @@ def _hkjc_benter_win_health(root: Path, today: date) -> tuple[str, str]:
 def _hkjc_benter_place_health(root: Path, today: date) -> tuple[str, str]:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/hkjc_racing/hkjc_daily_auto"))
     from hkjc_result_position import settlement_conflict
+    from hkjc_benter_stage2 import verified_scratch_void
     from hkjc_benter_place import verify_settlement
     path = root / "HKJC_Benter_Stage2.jsonl"
     if not path.exists():
@@ -1037,9 +1134,17 @@ def _hkjc_benter_place_health(root: Path, today: date) -> tuple[str, str]:
         seals = [r for r in rows if r.get("kind") == "place_seal"]
         for seal in seals:
             day = date.fromisoformat(seal["date"])
-            if day > today or not any((root / f"{day.isoformat()}_{seal['venue']}").glob("*全日賽果.json")):
+            if day > today:
                 continue
             events = [r for r in rows if r.get("date") == seal["date"] and r.get("venue") == seal["venue"] and str(r.get("race")) == str(seal.get("race"))]
+            if not any((root / f"{day.isoformat()}_{seal['venue']}").glob("*全日賽果.json")):
+                if any(r.get("kind") in ("place_void", "place_result", "place_settle_error") for r in events):
+                    return "bad", f"HKJC Benter 入位欠結算賽果：{day} 第 {seal['race']} 場"
+                continue
+            if any(r.get("kind") == "place_void" for r in events):
+                if not verified_scratch_void(root, events, "place_"):
+                    return "bad", f"HKJC Benter 入位作廢未能核實：{day} 第 {seal['race']} 場"
+                continue
             if any(r.get("kind") == "place_settle_error" for r in events):
                 results = [r for r in events if r.get("kind") == "place_result"]
                 try:
@@ -1215,6 +1320,8 @@ def _classify_base(label: str, exit_code: int | None, now: float | None = None,
         # A process may die after claiming a run. Exit 0 is not a completion receipt.
         reason = "暫時未能確認成功" if exit_code in (None, 0) else "冇 run 狀態可以證明已自癒"
         return "warn", f"{label} 未有完成紀錄（{age}，退出碼 {exit_code}），{reason}"
+    if label == "tennis-wong-choi.daily" and c.get("state") == "partial" and exit_code not in (None, 0, 75):
+        return "bad", f"{label} 最新退出碼 {exit_code} 同暫時失敗紀錄不符（{age}）"
     if c.get("benign") and (exit_code in (None, 0) or c.get("current_run_evidence")):
         return "ok", f"{label}（benign：{c['benign']}，{age}）"
     if (c.get("state") or "").lower() == "blocked" and c.get("skipped_locked"):

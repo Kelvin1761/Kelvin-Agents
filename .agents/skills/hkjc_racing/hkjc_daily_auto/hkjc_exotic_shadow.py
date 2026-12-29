@@ -17,7 +17,7 @@ _SHARED = Path(__file__).resolve().parents[2] / 'shared_racing' / 'scripts'
 if str(_SHARED) not in sys.path:
     sys.path.insert(0, str(_SHARED))
 from hkjc_scratch_status import classify
-from hkjc_result_position import result_position, is_confirmed_race, reserve_substitution_field, is_unsealed_withdrawal  # noqa: E402
+from hkjc_result_position import result_position, is_confirmed_race, reserve_substitution_field, is_numbered_withdrawal, is_unsealed_withdrawal  # noqa: E402
 from hkjc_benter_stage2 import normalize_horse_name, official_result_file
 
 
@@ -620,9 +620,15 @@ def confirmed_reserve_substitution(meeting, day, number, record, names):
         return False
     try:
         logic = json.loads((meeting / f'Race_{int(number)}_Logic.json').read_text(encoding='utf-8'))
+        card = logic['horses']
+        # The final card can already omit a separately proven numbered non-runner.
+        for row in record['results']:
+            n = str(row.get('horse_no', '')).strip()
+            if n not in card and is_numbered_withdrawal(row):
+                del field[n]
         return (str(logic['race_analysis']['race_number']) == str(number)
                 and matching_field({'horse_numbers': [int(n) for n in field], 'horse_names': field},
-                                   logic['horses'].items()))
+                                   card.items()))
     except (AttributeError, KeyError, OSError, TypeError, ValueError):
         return False
 
@@ -828,6 +834,8 @@ def run_for_meeting(meeting_dir):
                         continue
                     placing = result_position(raw.get('pos'))
                     status = 'ran' if placing is not None else ('scratched' if classify(raw.get('pos')) == 'scratched' else 'unknown')
+                    if is_numbered_withdrawal(raw) and is_confirmed_race(record, day, meeting.name[11:], number):
+                        status = 'scratched'
                     horse_no = int(raw['horse_no'])
                     if (str(horse_no) not in names or not isinstance(raw.get('horse_name'), str)
                             or not normalize_horse_name(raw['horse_name'])

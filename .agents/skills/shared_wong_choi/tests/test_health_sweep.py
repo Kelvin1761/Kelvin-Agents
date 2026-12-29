@@ -1,11 +1,14 @@
 """每週健康巡查：原文區塊、Python 核實（剔走 AI 講錯）、輸出。唔會真叫 AI。"""
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve()
 sys.path.insert(0, str(HERE.parents[1]))
+
+import pytest
 
 import health_sweep as H  # noqa: E402
 
@@ -224,6 +227,47 @@ def test_build_aligns_with_gap_report_and_field_health_filters(monkeypatch):
     assert [r["field"] for r in seen["field_health"]["tennis"]] == ["evidence.profiles.serve_return.<id1>.serve.hold_rate"]
 
 
+def _label_ledger(tmp_path, monkeypatch, neutral_now, horses_now=300):
+    """AU trial_speed_score 弱證據 W50 由 0 跳到 0.59；neutral_now 決定 leaf 有冇變。"""
+    import model_probability as M
+    rows = []
+    for num in range(45, 51):
+        week, now = f"2026-W{num}", num == 50
+        rows += [{"week": week, "source": "leaf", "field": "trial_speed_score",
+                  "n": horses_now if now else 300, "races": 30, "total_horses": 300,
+                  "neutral_rate": neutral_now if now else .10, "spread": 4.0},
+                 {"week": week, "source": "evidence", "field": "trial_speed_score", "n": 300, "races": 30,
+                  "weak_rate": .59 if now else 0.0}]
+    (tmp_path / "AU_Field_Health.jsonl").write_text("\n".join(map(json.dumps, rows)) + "\n", encoding="utf-8")
+    monkeypatch.setattr(M, "default_root", lambda p: tmp_path)
+    health = {"au": H.field_health_table("au", today="2026-12-21"), "hkjc": []}
+    res = {"spot_checks": [], "field_health": [
+        {"platform": "au", "field": "trial_speed_score", "issue": "弱證據由 0 升到 0.59", "weeks": "W49→W50"}]}
+    return health, H.verify(res, [SAMPLE], health, today="2026-12-21")
+
+
+def test_label_change_reported_as_low_hint_not_trend_alarm(tmp_path, monkeypatch):
+    health, v = _label_ledger(tmp_path, monkeypatch, neutral_now=.10)
+    hinted = [r for r in health["au"] if r.get("label_hint")]
+    assert [(r["source"], r["week"]) for r in hinted] == [("evidence", "2026-W50")]
+    assert v["trend_flags"] == []
+    [hint] = v["label_hints"]
+    assert hint["field"] == "trial_speed_score" and hint["ai_issues"] == ["弱證據由 0 升到 0.59"]
+    assert all(x in hint["detail"] for x in ("中性率 10.0%", "填充率 100.0%", "場內 SD 4.00"))
+    r = dict(status="ok", samples=1, checked_by="Hydrogen", date="2026-12-21", window=["a", "b"],
+             **v)
+    text = H.telegram_text(r)
+    assert text.startswith("✅") and "標籤口徑可能改咗" in text and "要 Opus 跟進" not in text
+    assert "低級提示" in H.render_md(r)
+
+
+@pytest.mark.parametrize("neutral,horses", [(.20, 300), (.10, 200)])
+def test_weak_jump_with_leaf_change_still_trend_alarm(tmp_path, monkeypatch, neutral, horses):
+    health, v = _label_ledger(tmp_path, monkeypatch, neutral_now=neutral, horses_now=horses)
+    assert not any(r.get("label_hint") for r in health["au"])
+    assert [t["field"] for t in v["trend_flags"]] == ["trial_speed_score"] and v["label_hints"] == []
+
+
 def test_verify_rejects_unmatured_lagged_field_claims():
     health = {
         "au": [
@@ -244,3 +288,56 @@ def test_verify_rejects_unmatured_lagged_field_claims():
     v = H.verify(res, [SAMPLE], health, today="2026-12-14")
     assert [(t["field"], t["weeks"]) for t in v["trend_flags"]] == [("Time", "W46→W48")]
     assert len(v["rejected_trends"]) == 2
+
+
+def test_label_hint_does_not_hide_other_weeks_or_mixed_issues(tmp_path, monkeypatch):
+    health, _ = _label_ledger(tmp_path, monkeypatch, neutral_now=.10)
+    issues = [
+        ('W50→W51', 'W51 樣本由 300 跌到 100'),
+        ('W49→W50', '弱證據由 0 升到 0.59，樣本急跌'),
+        ('', '弱證據由 0 升到 0.59'),
+        ('W49→W50', '填充率下跌'),
+        ('W49→W50', 'weak_rate 由 0 升至 100%'),
+        ('W50→W49', '弱證據由 0 升到 0.59。'),
+        ('W49→W50', '弱證據由 50% 升到 59%。'),
+    ]
+    result = {'field_health': [dict(platform='au', field='trial_speed_score', weeks=w, issue=i) for w, i in issues]}
+    for _ in range(2):
+        out = H.verify(result, [SAMPLE], health, today='2026-12-21')
+        assert [(x['weeks'], x['issue']) for x in out['trend_flags']] == issues
+
+@pytest.mark.parametrize("broken", ['{"week":"2026-W40","field":"x"}', '{"week":"2026-W40","source":"leaf"}',
+                                    '{"week":"2026-W00","source":"leaf","field":"x"}', 'null', '{broken'])
+def test_bad_old_row_does_not_interrupt_current_alarm(tmp_path, monkeypatch, broken):
+    import model_probability as M
+    monkeypatch.setattr(M, "default_root", lambda _: tmp_path)
+    rows = [dict(week=f"2026-W{n}", source="leaf", field="x", n=300,
+                 neutral_rate=.6 if n == 50 else .1, spread=4.0) for n in range(43, 51)]
+    ledger = tmp_path / "AU_Field_Health.jsonl"
+    ledger.write_text("\n".join([broken, *map(json.dumps, rows)]))
+    import field_health as FH
+    _, findings = FH.trend(FH.read_ledger(ledger), today=H.Date(2026, 12, 21))
+    assert [(f["field"], f["week"], f["status"]) for f in findings] == [("x", "2026-W50", "degrading")]
+    health = {"au": H.field_health_table("au", today="2026-12-21")}
+    assert [r["week"] for r in health["au"]] == [r["week"] for r in rows]
+    claim = dict(platform="au", field="x", weeks="W49→W50", issue="中性率急升")
+    assert H.verify({"field_health": [claim]}, [], health)["trend_flags"] == [claim]
+
+
+@pytest.mark.parametrize("issue", ["弱證據由 0 升到 0.59", "weak_rate 由 0 升至 0.59", "弱證據由 0 升到 0.59。"])
+def test_consecutive_label_hints_match_each_cited_week(tmp_path, monkeypatch, issue):
+    _label_ledger(tmp_path, monkeypatch, neutral_now=.10)
+    ledger = tmp_path / "AU_Field_Health.jsonl"
+    rows = [json.loads(line) for line in ledger.read_text().splitlines()]
+    for row in rows:
+        if row["source"] == "evidence" and row["week"] == "2026-W49":
+            row["weak_rate"] = .59
+    ledger.write_text("\n".join(map(json.dumps, reversed(rows))))
+    weeks = ["W48→W49", "W48→W50"]
+    result = {"field_health": [dict(platform="au", field="trial_speed_score", weeks=w, issue=issue) for w in weeks]}
+    for _ in range(2):
+        health = {"au": H.field_health_table("au", today="2026-12-21")}
+        verified = H.verify(result, [], health, today="2026-12-21")
+        assert verified["trend_flags"] == []
+        assert sorted((h["week"], h["ai_issues"]) for h in verified["label_hints"]) == [
+            ("2026-W49", [issue]), ("2026-W50", [issue])]

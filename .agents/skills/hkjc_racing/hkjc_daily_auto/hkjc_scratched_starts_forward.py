@@ -14,7 +14,7 @@ def collect(root, since, today, *, excluded=None):
     """Pair sealed pre-race shadows with official starters; fail closed on gaps."""
     from hkjc_forward_tracker import _meetings, _results_races
     from hkjc_shadow_monitor import _prerace_snapshot
-    from hkjc_result_position import is_unsealed_withdrawal, normalize_horse_name
+    from hkjc_result_position import is_numbered_withdrawal, normalize_horse_name
 
     days = {}
     for meeting in _meetings(Path(root), since):
@@ -58,7 +58,7 @@ def collect(root, since, today, *, excluded=None):
             # 臨場退出：官方有馬號，但名次同所有成績欄都明確空白（12-26 沙田第 1 場 3 號）。
             for row in result_rows:
                 number = str(row['horse_no'] or '').strip()
-                if number in field and is_unsealed_withdrawal({**row, 'horse_no': ''}, ()):
+                if number in field and is_numbered_withdrawal(row):
                     if normalize_horse_name(row['horse_name']) != normalize_horse_name(field[number].get('horse_name')):
                         raise ValueError(f'{meeting.name} race {race}: withdrawn horse mismatch')
                     withdrawn.add(number)

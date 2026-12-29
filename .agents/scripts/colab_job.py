@@ -503,6 +503,12 @@ def normalize_output_path(path):
     return str(Path(path).expanduser().resolve())
 
 
+def member_digest(members):
+    """Portable receipt for a collection of (member name, content hash) pairs."""
+    raw = json.dumps(sorted(members), ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    return hashlib.sha256(raw).hexdigest()
+
+
 def inspect_file(path):
     p, resolved, size = validate_file(path)
     digest = hashlib.sha256()
@@ -990,7 +996,7 @@ def _run_job(args, temp, runner):
                 files.append(p)
                 total += item['bytes']
             groups.append(files)
-            digest = hashlib.sha256(json.dumps(sorted(dir_members), ensure_ascii=False, separators=(',', ':')).encode('utf-8')).hexdigest()
+            digest = member_digest(dir_members)
             input_dirs.append({'path': str(root), 'count': len(dir_members), 'bytes': sum(p.stat().st_size for group in groups for p in group), 'sha256': digest})
             for part, group in enumerate(groups):
                 suffix = f'-part-{part}' if part else ''

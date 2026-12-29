@@ -2,6 +2,8 @@
 from collections import Counter
 import math
 
+from au_sectional_sentinel import missing_split
+
 MAX_KMH = 85
 SEG = {"1000m": (1200, 1000), "800m": (1000, 800), "600m": (800, 600),
        "400m": (600, 400), "200m": (400, 200), "Fnsh": (200, 0)}
@@ -21,7 +23,9 @@ def examine(run):
     split, speed = run.get('split') or {}, run.get('kmh') or {}
     for label, (start, end) in SEG.items():
         t, k = split.get(label), speed.get(label)
-        if t is None:
+        placeholder = missing_split(t, k)
+        if (t is None and k is None) or placeholder:
+            c['placeholder_' + label] += int(placeholder)
             c['blank_' + label] += 1
             continue
         c['observed_' + label] += 1
@@ -56,7 +60,8 @@ def examine(run):
             c['complete_sum_over_0_5s'] += abs(err) > .5
             c['complete_sum_exceeds_total_0_5s'] += err > .5
     vals = [split.get(label) for label in SEG]
-    if all(type(x) in (int, float) and math.isfinite(x) and x > 0 for x in vals):
+    if (all(type(x) in (int, float) and math.isfinite(x) and x > 0 for x in vals)
+            and not any(c['placeholder_' + label] for label in SEG)):
         c['all_six_observed'] += 1
         c['all_six_strictly_increasing'] += all(a < b for a, b in zip(vals, vals[1:]))
         c['all_six_strictly_decreasing'] += all(a > b for a, b in zip(vals, vals[1:]))

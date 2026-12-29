@@ -20,7 +20,6 @@ from typing import Any
 
 import pandas as pd
 
-from hkjc_results_db import get_comprehensive_stats_root
 from review_auto_weighting import (
     CURRENT_MATRIX_FORMULAS,
     CURRENT_MATRIX_WEIGHTS,
@@ -47,7 +46,6 @@ from review_auto_weighting import (
 SCRIPT_DIR = Path(__file__).resolve().parent
 DEFAULT_OUTPUT = SCRIPT_DIR.parent / "artifacts" / "hkjc_ranking_dataset.csv"
 DEFAULT_SUMMARY = SCRIPT_DIR.parent / "artifacts" / "hkjc_ranking_dataset_summary.json"
-PRIORS_ROOT = get_comprehensive_stats_root() / "24_25" / "general_pre_race_priors"
 
 
 def parse_args() -> argparse.Namespace:
@@ -195,60 +193,6 @@ def _horse_id_from_name(value: object) -> str:
     return match.group(1) if match else ""
 
 
-def _rest_bucket(days_since_last: object) -> str:
-    days = _coerce_float(days_since_last)
-    if days is None:
-        return "Unknown"
-    if days <= 14:
-        return "<=14d"
-    if days <= 28:
-        return "15-28d"
-    if days <= 56:
-        return "29-56d"
-    if days <= 90:
-        return "57-90d"
-    return "91d+"
-
-
-def _draw_bucket(draw: object) -> str:
-    barrier = _coerce_int(draw)
-    if barrier is None:
-        return "Unknown"
-    if barrier <= 3:
-        return "1-3"
-    if barrier <= 6:
-        return "4-6"
-    if barrier <= 9:
-        return "7-9"
-    return "10+"
-
-
-def _weight_bucket(weight: object) -> str:
-    pounds = _coerce_float(weight)
-    if pounds is None:
-        return "Unknown"
-    if pounds <= 115:
-        return "Light (<=115)"
-    if pounds <= 120:
-        return "Med-Light (116-120)"
-    if pounds <= 126:
-        return "Medium (121-126)"
-    if pounds <= 130:
-        return "Med-Heavy (127-130)"
-    return "Heavy (131+)"
-
-
-def _run_style_bucket(value: object) -> str:
-    text = str(value or "")
-    if any(token in text for token in ("前", "領放", "Type A", "Frontrunner")):
-        return "Frontrunner"
-    if any(token in text for token in ("後", "Closer", "Type C")):
-        return "Closer"
-    if text.strip():
-        return "Midpack"
-    return "Unknown"
-
-
 def _gear_flags(value: object) -> dict[str, float | int | None]:
     gear = str(value or "").strip()
     tokens = [token for token in re.split(r"[\/,]", gear) if token.strip()]
@@ -334,144 +278,9 @@ def _load_racecard_snapshot(meeting_dir: str, race_num: int) -> dict[str, Any]:
     return {"race_info": race_info, "horses": horses}
 
 
-class HistoricalPriors:
-    def __init__(self) -> None:
-        self.combo = self._load_stats(PRIORS_ROOT / "jockey_trainer_combo_priors.csv", ["Jockey", "Trainer"])
-        self.jockey_cd = self._load_stats(
-            PRIORS_ROOT / "jockey_course_distance_priors.csv",
-            ["Jockey", "Venue", "Track", "Distance"],
-        )
-        self.trainer_cd = self._load_stats(
-            PRIORS_ROOT / "trainer_course_distance_priors.csv",
-            ["Trainer", "Venue", "Track", "Distance"],
-        )
-        self.class_distance = self._load_stats(
-            PRIORS_ROOT / "class_distance_priors.csv",
-            ["RaceClass", "Venue", "Track", "Distance"],
-        )
-        self.draw_class = self._load_stats(
-            PRIORS_ROOT / "draw_bucket_distance_class_priors.csv",
-            ["RaceClass", "Venue", "Track", "Distance", "DrawBucket"],
-        )
-        self.weight_class = self._load_stats(
-            PRIORS_ROOT / "weight_class_priors.csv",
-            ["RaceClass", "WtBucket"],
-        )
-        self.rest_bucket = self._load_stats(PRIORS_ROOT / "rest_bucket_priors.csv", ["RestBucket"])
-        self.runstyle_cd = self._load_stats(
-            PRIORS_ROOT / "running_style_distance_priors.csv",
-            ["RunStyle", "Venue", "Track", "Distance"],
-        )
-        self.horse_cd = self._load_stats(
-            PRIORS_ROOT / "horse_course_distance_profile.csv",
-            ["HorseID", "Venue", "Track", "Distance"],
-        )
-        self.horse_rest = self._load_stats(
-            PRIORS_ROOT / "horse_rest_cycle_profile.csv",
-            ["HorseID", "RestBucket"],
-        )
-        self.horse_style = self._load_stats(
-            PRIORS_ROOT / "horse_running_style_profile.csv",
-            ["HorseID", "RunStyle"],
-        )
-
-    def _load_stats(self, path: Path, keys: list[str]) -> dict[tuple[str, ...], dict[str, float]]:
-        if not path.exists():
-            return {}
-        df = pd.read_csv(path, encoding="utf-8-sig")
-        for column in ("Starts", "Wins", "Places", "WinRate", "PlaceRate", "ROI"):
-            if column in df.columns:
-                df[column] = pd.to_numeric(df[column], errors="coerce").fillna(0.0)
-        records: dict[tuple[str, ...], dict[str, float]] = {}
-        for row in df.to_dict(orient="records"):
-            key = tuple(str(row.get(item, "")).strip() for item in keys)
-            records[key] = {
-                "starts": float(row.get("Starts", 0.0) or 0.0),
-                "wins": float(row.get("Wins", 0.0) or 0.0),
-                "places": float(row.get("Places", 0.0) or 0.0),
-                "win_rate": float(row.get("WinRate", 0.0) or 0.0),
-                "place_rate": float(row.get("PlaceRate", 0.0) or 0.0),
-                "roi": float(row.get("ROI", 0.0) or 0.0),
-            }
-        return records
-
-    def _emit(self, prefix: str, record: dict[str, float] | None) -> dict[str, float | None]:
-        if not record:
-            return {
-                f"{prefix}_starts": None,
-                f"{prefix}_win_rate": None,
-                f"{prefix}_place_rate": None,
-                f"{prefix}_roi": None,
-            }
-        return {
-            f"{prefix}_starts": record["starts"],
-            f"{prefix}_win_rate": record["win_rate"],
-            f"{prefix}_place_rate": record["place_rate"],
-            f"{prefix}_roi": record["roi"],
-        }
-
-    def lookup(
-        self,
-        *,
-        horse_id: str,
-        jockey: str,
-        trainer: str,
-        venue: str,
-        track: str,
-        distance_num: int | None,
-        race_class_label: str,
-        barrier: int | None,
-        weight_carried: float | None,
-        days_since_last: float | None,
-        running_style: str,
-    ) -> dict[str, float | None]:
-        distance_key = str(distance_num or "")
-        draw_bucket = _draw_bucket(barrier)
-        weight_bucket = _weight_bucket(weight_carried)
-        rest_bucket = _rest_bucket(days_since_last)
-        run_style = _run_style_bucket(running_style)
-        class_distance = self.class_distance.get((race_class_label, venue, track, distance_key))
-
-        payload: dict[str, float | None] = {}
-        payload.update(self._emit("prior_combo", self.combo.get((jockey, trainer))))
-        payload.update(self._emit("prior_jockey_cd", self.jockey_cd.get((jockey, venue, track, distance_key))))
-        payload.update(self._emit("prior_trainer_cd", self.trainer_cd.get((trainer, venue, track, distance_key))))
-        payload.update(self._emit("prior_class_distance", class_distance))
-        payload.update(self._emit("prior_draw_class", self.draw_class.get((race_class_label, venue, track, distance_key, draw_bucket))))
-        payload.update(self._emit("prior_weight_class", self.weight_class.get((race_class_label, weight_bucket))))
-        payload.update(self._emit("prior_rest_bucket", self.rest_bucket.get((rest_bucket,))))
-        payload.update(self._emit("prior_runstyle_cd", self.runstyle_cd.get((run_style, venue, track, distance_key))))
-        payload.update(self._emit("prior_horse_cd", self.horse_cd.get((horse_id, venue, track, distance_key))))
-        payload.update(self._emit("prior_horse_rest", self.horse_rest.get((horse_id, rest_bucket))))
-        payload.update(self._emit("prior_horse_style", self.horse_style.get((horse_id, run_style))))
-
-        baseline_place = class_distance["place_rate"] if class_distance else None
-        baseline_win = class_distance["win_rate"] if class_distance else None
-        for prefix in (
-            "prior_combo",
-            "prior_jockey_cd",
-            "prior_trainer_cd",
-            "prior_draw_class",
-            "prior_weight_class",
-            "prior_rest_bucket",
-            "prior_runstyle_cd",
-            "prior_horse_cd",
-            "prior_horse_rest",
-            "prior_horse_style",
-        ):
-            place_rate = payload.get(f"{prefix}_place_rate")
-            win_rate = payload.get(f"{prefix}_win_rate")
-            payload[f"{prefix}_place_edge"] = (
-                round(float(place_rate) - float(baseline_place), 4)
-                if place_rate is not None and baseline_place is not None
-                else None
-            )
-            payload[f"{prefix}_win_edge"] = (
-                round(float(win_rate) - float(baseline_win), 4)
-                if win_rate is not None and baseline_win is not None
-                else None
-            )
-        return payload
+# 2026-12-29（I456）：剷走 `HistoricalPriors`／`prior_*` 欄。佢讀 24_25 完整季度
+# general_pre_race_priors，含今仗之後嘅賽果（前視）；grep 證實正式 code 冇人讀呢啲欄，
+# 只有 scratch 舊一次性腳本讀自己另存嘅 CSV。要騎練／同程先驗就用 pit_backtest 逐日注入。
 
 
 def _count_keywords(text: object, keywords: list[str]) -> int:
@@ -684,7 +493,6 @@ def _build_rows(meeting_roots, results_roots, pit, pit_rows) -> tuple[pd.DataFra
     results_index = build_results_index(results_roots)
     meetings = _dedup_meeting_dirs(hk_meeting_dirs(meeting_roots))
     rows: list[dict[str, Any]] = []
-    priors = HistoricalPriors()
 
     coverage = {
         "meetings": 0,
@@ -789,7 +597,6 @@ def _build_rows(meeting_roots, results_roots, pit, pit_rows) -> tuple[pd.DataFra
                 weight_carried = _coerce_float(horse_data.get("weight_carried"))
                 days_since_last = _coerce_float(horse.get("days_since_last"))
                 barrier = _coerce_int(horse.get("barrier"))
-                running_style = horse.get("running_style") or horse_data.get("running_style") or horse.get("engine_type") or ""
 
                 row: dict[str, Any] = {
                     "meeting": str(meeting_dir),
@@ -842,21 +649,6 @@ def _build_rows(meeting_roots, results_roots, pit, pit_rows) -> tuple[pd.DataFra
                 row.update(_season_stat_features(horse.get("season_stats")))
                 row.update(_trackwork_features(horse.get("trackwork")))
                 row.update(_forensic_features(horse))
-                row.update(
-                    priors.lookup(
-                        horse_id=horse_id,
-                        jockey=str(horse.get("jockey") or ""),
-                        trainer=str(horse.get("trainer") or ""),
-                        venue=venue,
-                        track=track,
-                        distance_num=distance_num,
-                        race_class_label=race_class_label,
-                        barrier=barrier,
-                        weight_carried=weight_carried,
-                        days_since_last=days_since_last,
-                        running_style=running_style,
-                    )
-                )
 
                 for name, value in feature_scores.items():
                     row[f"feat_{name}"] = round(float(clip_score(value)), 4)

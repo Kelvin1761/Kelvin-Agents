@@ -77,3 +77,24 @@ def test_exclusion_trace_requires_other_scoring_inputs(missing):
     excluded = []
     assert lpos.lpos_avg4([row], {row["date"]: guide}, "2026-11-07", excluded=excluded) is None
     assert excluded == []
+
+
+@pytest.mark.parametrize("time,speed,blank,valid", [
+    (999., .7, True, False), (None, None, True, False), (12., 60., False, True),
+    (999., 60., False, False), (12., .7, False, False), (12., None, False, False),
+    (None, 60., False, False)])
+def test_audit_classifies_exact_paired_marker_at_every_distance(time, speed, blank, valid):
+    from au_sectional_split_quality import SEG, examine
+    row = dict(distance=1400, split=dict.fromkeys(SEG, time), kmh=dict.fromkeys(SEG, speed))
+    for label in SEG:
+        assert bool(examine(row)['placeholder_' + label]) == (time == 999. and speed == .7)
+        assert bool(examine(row)['blank_' + label]) == blank
+        assert bool(examine(row)['valid_' + label]) == valid
+
+
+def test_one_source_placeholder_is_not_six_observed_splits():
+    from au_sectional_split_quality import SEG, examine
+    run = dict(distance=1400, split=dict.fromkeys(SEG, 12.), kmh=dict.fromkeys(SEG, 60.))
+    assert examine(run)['all_six_observed'] == 1
+    run['split']['Fnsh'], run['kmh']['Fnsh'] = 999., .7
+    assert examine(run)['all_six_observed'] == 0

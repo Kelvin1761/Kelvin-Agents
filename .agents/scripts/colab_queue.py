@@ -262,7 +262,24 @@ def run_job(queue, ident, wait_seconds, sleep=time.sleep):
 
 # 每個旺財只准呢啲欄；唔喺名單 = 唔收，所以賠率欄改咩名都入唔到。實驗欄一律 `z_<因素組>_<名>`，
 # 新因素組要喺呢度登記（即係要經覆核），唔好開返任意 z_。
+# D26 approves the three EXP-20261229-03 folds from the sealed dev sources.
+HKJC_DEV_START = date(2020, 9, 1)
+HKJC_DEV_END = date(2024, 7, 31)
+HKJC_VIEW_COLUMNS = [
+    'date', 'race', 'n', 'pos', 'debut',
+    'f_jockey_score', 'f_trainer_score', 'f_draw_score', 'f_weight_score',
+    'x_awt', 'x_hv', 'x_dist', 'x_field', 'x_draw', 'x_rating', 'x_wt', 'x_cls',
+    'x_days', 'x_n_past', 'x_same_n', 'x_same_pos', 'x_oth_n', 'x_oth_pos',
+    *(f'x_l{i}_{s}' for i in range(1, 7)
+      for s in ('pos', 'lbw', 'cls', 'ddist', 'same_surf', 'draw', 'rating', 'wt')),
+]
+HKJC_VIEW_PACKS = frozenset((
+    '21ba65573671707646696d7fecff84633881565a7a14c9b07848c15f148f9727',  # 2021/22
+    '09c074217215feab358bd2bc4416758124d5691a66d4bc68588c112ea7b0536f',  # 2022/23
+    'fc0b69c19f246b48f5f19b5409c358b32902b29e3a60dc63c2e03319dcfb0044',  # 2023/24
+))
 DOMAIN_COLUMNS = {
+    'hkjc': ('race', '|'.join(HKJC_VIEW_COLUMNS)),
     'au': ('race_id', r'race_id|date|horse_no|finish_pos|ability|barrier|weight_kg|distance_m|field_size'
                       r'|m_(?:stability|pace_perf|race_shape|jockey_trainer|class_weight|track|form_line|preparation)'
                       r'|f_(?:class|confidence|consistency|distance|form|form_quality|formline|health|jockey|jockey_horse_fit|'
@@ -284,6 +301,8 @@ CELL_DATE = re.compile(r'(?<!\d)(20\d\d)[-/.](\d{1,2})[-/.](\d{1,2})(?!\d)|(?<!\
 def domain_dev_end(domain):
     if domain not in DOMAIN_COLUMNS:
         raise ValueError('unknown queue domain')
+    if domain == 'hkjc':
+        return min(HKJC_DEV_END, colab_job.DEFAULT_HOLDOUT_AFTER)
     shared = str(Path(__file__).resolve().parents[1] / 'skills/shared_wong_choi')
     if shared not in sys.path:
         sys.path.append(shared)
@@ -322,13 +341,25 @@ def apply_domain(args):
         args = {**args, 'holdout_dates': sorted(blocked)}
     for path in args['input']:
         validate_domain_csv(path, domain, cutoff, {date.fromisoformat(x) for x in blocked})
+    if domain == 'hkjc':
+        validate_hkjc_views_pack(args['script'], args['input'])
     return args
+
+
+def validate_hkjc_views_pack(script, inputs):
+    """Bind script and shards to the approved experiment even across retries or relocation."""
+    files = hashes({'script': script, 'input': inputs})
+    members = [(Path(f['path']).name, f['sha256']) for f in files]
+    if colab_job.member_digest(members) not in HKJC_VIEW_PACKS:
+        raise ValueError('HKJC domain requires a sealed EXP-20261229-03 fold')
 
 
 def validate_domain_csv(path, domain, cutoff, blocked):
     name = str(path).lower()
     if not name.endswith(('.csv', '.csv.gz')):
         raise ValueError('domain job accepts CSV input files only')
+    if domain == 'hkjc' and cutoff > domain_dev_end(domain):
+        raise ValueError('queue cutoff cannot be later than domain dev end')
     identity, allowed = DOMAIN_COLUMNS[domain]
     with (gzip.open if name.endswith('.gz') else open)(Path(path).expanduser(), 'rt', encoding='utf-8-sig', newline='') as stream:
         reader = csv.reader(stream, strict=True)
@@ -348,6 +379,15 @@ def validate_domain_csv(path, domain, cutoff, blocked):
                     raise ValueError('AU race_id must be date|meeting|race')
             elif not re.fullmatch(r'\d+', row[who]):
                 raise ValueError('event identity must be numeric')
+            if domain == 'hkjc':
+                if not HKJC_DEV_START <= date.fromisoformat(row[at]) <= cutoff:
+                    raise ValueError('domain CSV contains a non-dev date')
+                try:
+                    numeric = all(not cell or math.isfinite(float(cell)) for i, cell in enumerate(row) if i != at)
+                except ValueError:
+                    numeric = False
+                if not numeric:
+                    raise ValueError('HKJC feature must be a finite number or empty')
             if domain == 'tennis' and not row[header.index('tour')].strip():
                 raise ValueError('tennis row needs a tour')
             for column, cell in zip(header, row):

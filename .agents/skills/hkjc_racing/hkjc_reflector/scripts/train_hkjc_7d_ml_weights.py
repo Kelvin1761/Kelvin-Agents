@@ -73,6 +73,14 @@ DEFAULT_MIN_SLICE_RACES = 18
 DEFAULT_MIN_SLICE_MEETINGS = 3
 DEFAULT_MAXITER = 250
 
+RETIRED = (
+    "train_hkjc_7d_ml_weights 已停用（I456，2026-12-29）：冇任何 code 再用佢；"
+    "佢經 compute_full_feature_scores 直接重評舊賽日，冇注入逐日騎練統計（pit_backtest.inject_as_of），"
+    "騎練分會靜靜退中性，學到嘅權重唔係正式模型嘅。"
+    "要重新擬合權重：hkjc_eval_harness.py run --dump-matrix 出逐駒矩陣分（已逐日注入），"
+    "再用 hkjc_weight_study.py，最後 hkjc_eval_harness.py compare --stage4 walk_forward_oos 判。"
+)
+
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Train ML weights for the HKJC 7D matrix from archive results")
@@ -645,6 +653,7 @@ def build_dataset(meeting_roots: list[Path], results_roots: list[Path]) -> dict[
 
 
 def run_training(args: argparse.Namespace) -> dict[str, Any]:
+    raise SystemExit(RETIRED)
     meeting_roots = [Path(path) for path in args.meeting_root] or default_meeting_roots()
     results_roots = [Path(path) for path in args.results_root] or default_results_roots()
 

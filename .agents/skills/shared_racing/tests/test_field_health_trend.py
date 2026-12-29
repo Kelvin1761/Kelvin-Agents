@@ -19,6 +19,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT / ".agents" / "skills" / "shared_racing" / "scripts"))
 
+import pytest
+
 import field_health as fh  # noqa: E402
 
 # 2026-W30 … W35 嘅星期一
@@ -288,6 +290,55 @@ def test_au_ledger_without_any_time_records_is_unjudged_not_all_clear():
     assert hk == []
 
 
+LABEL_TODAY = dt.date(2026, 12, 21)  # W52 星期一；目標 W50
+
+
+def label_rows(weak_now=.59, neutral_now=.10, spread_now=4.0, leaf_races_now=30, prov_now=.70, start=45):
+    """重演 AU trial_speed_score 12-11：弱證據 0→0.59。其餘參數用嚟造反例。"""
+    rows = []
+    for num in range(start, 51):
+        week, now = f"2026-W{num}", num == 50
+        rows += [
+            {"week": week, "source": "leaf", "field": "trial_speed_score", "n": 300,
+             "total_horses": 300, "races": leaf_races_now if now else 30, "neutral_rate": neutral_now if now else .10,
+             "spread": spread_now if now else 4.0},
+            {"week": week, "source": "evidence", "field": "trial_speed_score", "n": 300, "races": 30,
+             "weak_rate": weak_now if now else 0.0},
+            {"week": week, "source": "provenance", "field": "trial_speed_score", "n": 300,
+             "top_value": "trial_table", "top_share": prov_now if now else .70},
+        ]
+    return rows
+
+
+def test_weak_jump_with_stable_leaf_is_label_change_hint_with_three_numbers():
+    _, findings = fh.trend(label_rows(), week="2026-W50", today=LABEL_TODAY)
+    assert [(f["source"], f["status"]) for f in findings] == [("evidence", "label_change")]
+    detail = findings[0]["detail"]
+    assert "標籤口徑可能改咗" in detail and "fallback／missing 59%" in detail
+    assert "中性率 10.0%" in detail and "填充率 100.0%" in detail and "場內 SD 4.00" in detail
+    txt = fh.format_findings("au", "2026-W50", findings, today=LABEL_TODAY)
+    assert "✅ 冇欄位變差" in txt and "🏷️" in txt
+    hints = fh.label_change_hints(label_rows(), [f"2026-W{n}" for n in range(45, 51)],
+                                  today=LABEL_TODAY, platform="au")
+    assert hints == {("trial_speed_score", "2026-W50"): detail}
+
+
+def test_weak_jump_with_leaf_change_keeps_degrading_alarm():
+    """反例：中性率升 10pp（未到 leaf 自己 25pp 門檻）、填充率跌、SD 跌、來源收窄 —— 警報一條都唔准減。"""
+    for kwargs in ({"neutral_now": .20}, {"leaf_races_now": 25}, {"spread_now": 3.0}, {"prov_now": .99}):
+        _, findings = fh.trend(label_rows(**kwargs), week="2026-W50", today=LABEL_TODAY)
+        ev = [f for f in findings if f["source"] == "evidence"]
+        assert [f["status"] for f in ev] == ["degrading"], kwargs
+        assert "標籤口徑" not in ev[0]["detail"], kwargs
+        assert "label_change" not in {f["status"] for f in findings}, kwargs
+
+
+def test_weak_dead_with_stable_leaf_stays_dead():
+    """弱證據去到 ≥99%（fallback 但分數唔係 60）照報 dead，唔降級。"""
+    _, findings = fh.trend(label_rows(weak_now=1.0), week="2026-W50", today=LABEL_TODAY)
+    assert [(f["source"], f["status"]) for f in findings] == [("evidence", "dead")]
+
+
 def test_rolling_record_keeps_oldest_week_complete(tmp_path):
     # Sunday 20 Dec previously passed 25 Oct and replaced W43 with only Sunday.
     for monday in (dt.date(2026, 12, 14), dt.date(2027, 1, 4), dt.date(2021, 2, 22)):
@@ -301,3 +352,178 @@ def test_rolling_record_keeps_oldest_week_complete(tmp_path):
         fh.record("au", tmp_path, fh.default_since(dt.date(2026, 12, day)), book, sheet)
     rows = [r for r in fh.read_ledger(book) if r["field"] == "Time"]
     assert len(rows) == 1 and rows[0]["n"] == 2 and rows[0]["fill_rate"] == .5
+
+
+def test_label_hint_requires_known_leaf_races_and_not_all_fallback():
+    rows = label_rows(weak_now=1.0)
+    for row in rows:
+        if row['source'] == 'evidence' and row['week'] != '2026-W50':
+            row['weak_rate'] = .24
+    assert [f['status'] for f in fh.trend(rows, week='2026-W50', today=LABEL_TODAY)[1] if f['source'] == 'evidence'] == ['degrading']
+
+
+def test_label_hint_requires_leaf_races():
+    rows = label_rows()
+    for row in rows:
+        if row['source'] == 'leaf':
+            row.pop('races')
+    assert [f['status'] for f in fh.trend(rows, week='2026-W50', today=LABEL_TODAY)[1] if f['source'] == 'evidence'] == ['degrading']
+
+def _evidence_status(rows, week="2026-W50", today=LABEL_TODAY):
+    findings = fh.trend(rows, week, today=today)[1]
+    return [f["status"] for f in findings if f["source"] == "evidence"]
+
+
+@pytest.mark.parametrize("drop_scores", [True, False])
+def test_measure_logic_checks_horse_fill_even_when_every_race_has_scores(tmp_path, drop_scores):
+    rows = []
+    for num in range(46, 51):
+        # 同一組六個分數出現兩次；移除一組後，中性率同場內 SD 逐場都相同。
+        payload = _race(12)
+        for i, horse in enumerate(payload["horses"].values()):
+            pa = horse["python_auto"]
+            pa["feature_scores"]["sectional_score"] = 40 + i % 6
+            if num == 50 and i >= 6:
+                pa["feature_evidence_state"]["sectional_score"] = "missing"
+                if drop_scores:
+                    del pa["feature_scores"]["sectional_score"]
+        path = tmp_path / f"week-{num}.json"
+        path.write_text(json.dumps(payload))
+        week_rows = fh.measure_logic_week(f"2026-W{num}", [path] * 40, "au")
+        rows.extend(week_rows)
+    leaves = [r for r in rows if (r["source"], r["field"]) == ("leaf", "sectional_score")]
+    assert {r["races"] for r in leaves} == {40}
+    assert len({(r["neutral_rate"], r["spread"]) for r in leaves}) == 1
+    assert (leaves[0]["n"], leaves[-1]["n"]) == (480, 240 if drop_scores else 480)
+    for _ in range(2):
+        assert _evidence_status(rows) == ["degrading" if drop_scores else "label_change"]
+    assert {r["total_horses"] for r in leaves} == {480}
+
+
+@pytest.mark.parametrize("case", ["thin_recent", "disjoint", "calendar_gap", "missing_denominator",
+                                  "over_total", "too_many_races", "bad_rate", "nan_spread"])
+def test_downgrade_requires_complete_matching_recent_weeks(case):
+    rows = label_rows(start=42)
+    for r in rows:
+        week = int(r["week"][-2:])
+        if case == "thin_recent" and 46 <= week <= 49:
+            if r["source"] == "evidence":
+                r["n"] = 199
+            if r["source"] == "leaf":
+                r["neutral_rate"] = 0.0
+        if case == "disjoint":
+            if week in (46, 47) and r["source"] == "leaf":
+                r["n"] = 199
+            if week in (48, 49) and r["source"] == "evidence":
+                r.pop("weak_rate")
+        if week == 48 and r["source"] == "leaf":
+            if case == "missing_denominator":
+                del r["total_horses"]
+            if case == "over_total":
+                r["total_horses"] = r["n"] - 1
+            if case == "too_many_races":
+                r["races"] += 1
+            if case == "bad_rate":
+                r["neutral_rate"] = -0.1
+            if case == "nan_spread":
+                r["spread"] = float("nan")
+    if case == "calendar_gap":
+        rows = [r for r in rows if r["week"] != "2026-W48"]
+    assert _evidence_status(rows) == ["degrading"]
+
+
+@pytest.mark.parametrize("metric,inside", [(m, b) for m in ("neutral", "horse_fill", "race_fill", "spread")
+                                           for b in (False, True)])
+def test_strict_stability_boundaries(metric, inside):
+    rows = label_rows()
+    for r in rows:
+        now = r["week"] == "2026-W50"
+        if r["source"] == "evidence":
+            r["races"] = 1000 if metric == "race_fill" and inside else 40
+        if r["source"] != "leaf":
+            continue
+        r.update(total_horses=1000, n=700, races=40)
+        if metric == "neutral" and now:
+            r["neutral_rate"] = .1499 if inside else .15
+        if metric == "horse_fill" and now:
+            r["n"] = 651 if inside else 650
+        if metric == "race_fill":
+            if inside:
+                r.update(total_horses=12000, n=7000, races=651 if now else 700)
+            else:
+                r["races"] = 26 if now else 28
+        if metric == "spread":
+            r["spread"] = (1.6001 if inside else 1.6) if now else 2.0
+    assert _evidence_status(rows) == ["label_change" if inside else "degrading"]
+
+
+def test_complete_four_week_baseline_across_iso_year():
+    rows = label_rows()
+    for r in rows:
+        monday = dt.date.fromisocalendar(2020, 50, 1)
+        target = monday + dt.timedelta(weeks=int(r["week"][-2:]) - 45)
+        r["week"] = fh.iso_week(target.isoformat())
+    assert _evidence_status(rows, "2021-W02", dt.date(2021, 1, 18)) == ["label_change"]
+
+@pytest.mark.parametrize("source", ["leaf", "evidence"])
+def test_contradictory_duplicate_week_preserves_alarm(source):
+    rows = label_rows()
+    current = next(r for r in rows if r["source"] == source and r["week"] == "2026-W50")
+    conflicting = dict(current, n=199)
+    # 第一份 evidence 會用嚟判警報；同週另一份紀錄令降級依據有矛盾。
+    if source == "evidence":
+        rows.append(conflicting)
+    else:
+        rows.insert(0, conflicting)
+    assert _evidence_status(rows) == ["degrading"]
+
+
+@pytest.mark.parametrize("alarm_week", [43, 48])
+@pytest.mark.parametrize("alarm", ["dead", "neutral", "source", "csv", "missing"])
+def test_any_real_alarm_in_patrol_window_blocks_all_hints(alarm_week, alarm):
+    rows = label_rows(start=39)
+    field = "trial_speed_score"
+    for n in range(39, 51):
+        rows.append(dict(week=f"2026-W{n}", source="results_csv", field=field, n=300,
+                         fill_rate=.4 if n == alarm_week and alarm == "csv" else .9))
+    for r in rows:
+        if r["week"] == "2026-W49" and r["source"] == "evidence":
+            r["weak_rate"] = .59
+        if r["week"] != f"2026-W{alarm_week}":
+            continue
+        if r["source"] == "leaf" and alarm in ("dead", "neutral"):
+            r["neutral_rate"] = 1.0 if alarm == "dead" else .4
+        if r["source"] == "provenance" and alarm == "source":
+            r["top_share"] = .99
+        if r["source"] == "provenance" and alarm == "missing":
+            r["field"] = "another_field"
+    assert _evidence_status(rows, "2026-W50") == ["label_change"]
+    weeks = [f"2026-W{n}" for n in range(43, 51)]
+    assert not fh.label_change_hints(rows, weeks, today=LABEL_TODAY)
+
+def test_record_retries_keep_unkeyed_history_and_complete_legacy_denominators(tmp_path):
+    root = _corpus(tmp_path)
+    csv_path = _results_csv(tmp_path / "results.csv")
+    ledger = tmp_path / "health.jsonl"
+    old = [{"week": "2026-W20", "field": "unkeyed"}, {"week": "2026-W20", "source": "leaf"}, None]
+    ledger.write_text("\n".join(map(json.dumps, old)))
+    for path in root.glob(f"{WEEK_DAYS[-1]}*/*Logic.json"):
+        payload = json.loads(path.read_text())
+        for horse in list(payload["horses"].values())[:5]:
+            horse["python_auto"]["feature_evidence_state"]["sectional_score"] = "missing"
+        path.write_text(json.dumps(payload))
+    fh.record("au", root, WEEK_DAYS[0], ledger, csv_path)
+    rows = fh.read_ledger(ledger)
+    assert all(r in rows for r in old)
+    assert _evidence_status(rows, "2026-W35", TODAY) == ["label_change"]
+    # 模擬上一版週帳；只重錄目標週未夠，重建完整近期基準先可以出提示。
+    for r in rows:
+        if r and r.get("source") == "leaf":
+            r.pop("total_horses", None)
+    ledger.write_text("\n".join(map(json.dumps, rows)))
+    for since, expected in [(WEEK_DAYS[-1], "degrading"), (WEEK_DAYS[0], "label_change"),
+                            (WEEK_DAYS[0], "label_change")]:
+        fh.record("au", root, since, ledger, csv_path)
+        actual = fh.read_ledger(ledger)
+        assert len(actual) == len(rows) and all(r in actual for r in old)
+        assert _evidence_status(actual, "2026-W35", TODAY) == [expected]

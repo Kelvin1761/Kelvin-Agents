@@ -241,6 +241,7 @@ def segment_coverage(races, pages, *, expected):
                         counts['cell_insufficient_distance'] += 1
                     elif quality['blank_' + label]:
                         counts['cell_missing'] += 1
+                        counts['cell_placeholder'] += quality['placeholder_' + label]
                     elif quality['valid_' + label]:
                         counts['cell_valid'] += 1
                     else:
@@ -280,7 +281,7 @@ def segment_coverage(races, pages, *, expected):
                  'runner_invalid_history', 'invalid_or_nonprior_runs', 'duplicate_date_runs',
                  'invalid_run', 'valid_prior_runs', 'cell_insufficient_distance',
                  'first_candidate', 'first_blank', 'first_valid', 'first_invalid',
-                 'cell_missing', 'cell_valid', 'cell_invalid', 'runner_first',
+                 'cell_missing', 'cell_placeholder', 'cell_valid', 'cell_invalid', 'runner_first',
                  'runner_middle', 'runner_last', 'runner_all_three_same_run',
                  'runner_six_same_run', 'runs_all_three_same_run', 'runs_six_same_run'):
         counts.setdefault(name, 0)

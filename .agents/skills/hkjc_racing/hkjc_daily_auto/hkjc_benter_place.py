@@ -5,11 +5,10 @@ import math
 import json
 import sys
 from collections import defaultdict
-from datetime import date
 from pathlib import Path
 
 import hkjc_benter_stage2 as win
-from hkjc_result_position import result_position, is_unsealed_withdrawal, settlement_conflict
+from hkjc_result_position import settlement_conflict
 
 _SHARED = Path(__file__).resolve().parents[2] / 'shared_racing' / 'scripts'
 if str(_SHARED) not in sys.path:
@@ -121,28 +120,8 @@ def match_result(runners, results, k):
 
 def official_placed(root, seal):
     """Recompute the placed identities from this meeting's official results."""
-    day, venue = seal['date'], seal['venue']
-    if date.fromisoformat(day).isoformat() != day or not isinstance(venue, str) or not venue or '/' in venue or '\\' in venue or '..' in venue:
-        raise ValueError('invalid meeting identity')
-    meeting = Path(root) / f'{day}_{venue}'
-    files = sorted(meeting.glob('*全日賽果.json'))
-    if len(files) != 1:
-        raise ValueError('missing or ambiguous official results')
-    race = json.loads(files[0].read_text(encoding='utf-8')).get(str(seal['race']))
-    if not win.is_confirmed_race(race, day, venue, seal['race']):
-        raise ValueError('unconfirmed official race')
-    normalized = []
-    for row in race.get('results', []):
-        if is_unsealed_withdrawal(row, [x['name'] for x in seal['runners']]):
-            continue
-        pos = str(row.get('pos', '')).strip()
-        placing = result_position(pos)
-        normalized.append({'number': str(row.get('horse_no', '')).strip(), 'name': row.get('horse_name'),
-                           'status': 'finished' if placing is not None else win.result_status(pos), 'placing': placing})
-    names = {str(x['no']): x['name'] for x in seal['runners']}
-    if len(names) != len(seal['runners']):
-        raise ValueError('duplicate sealed runners')
-    placed = match_result(names, normalized, seal['k'])
+    names, rows = win.official_field(root, seal)
+    placed = match_result(names, rows, seal['k'])
     if placed is None:
         raise ValueError('official scratch')
     return {n: win.normalize_horse_name(names[n]) for n in placed}
@@ -269,11 +248,10 @@ def run_for_meeting(meeting, day, venue, output, races, model, data_root, *, rep
             if report is not None:
                 report['skipped'].append({'race': int(number), 'arm': 'hkjc_pla_t10', 'reason': str(exc)})
             continue
-    result_files = sorted(meeting.glob('*全日賽果.json'))
-    if not result_files:
+    if not any(meeting.glob('*全日賽果.json')):
         return
     try:
-        results = __import__('json').loads(result_files[0].read_text(encoding='utf-8'))
+        results = json.loads(win.official_result_file(meeting.parent, day, venue).read_text(encoding='utf-8'))
     except (OSError, ValueError, TypeError):
         return
     for seal in win._read_records(output):
@@ -282,17 +260,8 @@ def run_for_meeting(meeting, day, venue, output, races, model, data_root, *, rep
         event = {'arm': 'hkjc_pla_t10', 'date': day, 'venue': venue, 'race': int(seal['race'])}
         try:
             race = results.get(str(seal['race']))
-            if not win.is_confirmed_race(race, day, venue, seal['race']):
-                raise ValueError('unconfirmed official race')
-            normalized = []
-            for x in race.get('results', []):
-                if is_unsealed_withdrawal(x, [r['name'] for r in seal['runners']]):
-                    continue
-                pos = str(x.get('pos', '')).strip()
-                placing = result_position(pos)
-                normalized.append({'number': str(x.get('horse_no', '')).strip(), 'name': x.get('horse_name'),
-                                   'status': 'finished' if placing is not None else win.result_status(pos), 'placing': placing})
-            placed = match_result({str(x['no']): x['name'] for x in seal['runners']}, normalized, seal['k'])
+            names, normalized = win.confirmed_field(race, seal)
+            placed = match_result(names, normalized, seal['k'])
             if placed is None:
                 win._append_event(output, {'kind': 'place_void', **event, 'reason': 'scratched_after_seal'})
             else:

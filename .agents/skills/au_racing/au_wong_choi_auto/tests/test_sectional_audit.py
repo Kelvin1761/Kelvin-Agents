@@ -320,17 +320,19 @@ def test_sealed_daily_partial_page_or_invalid_split_warns(tmp_path, monkeypatch)
     def check():
         return daily.au_sectional_check(now, root=tmp_path)
     assert check()["status"] == "ok"
-    verified.update(input_error=3, ok=0)
+    verified["input_error"], verified["ok"] = 3, 0
     report = check()
     assert report["status"] == "warn" and "3 匹分段輸入讀取失敗" in report["error"]
     assert report["runtime"]["input_error"] == 3 and report["runtime"]["pages"] == 0
-    verified.update(input_error=0, ok=3)
+    verified["input_error"], verified["ok"] = 0, 3
     segments["placeholder_unverified"] = 1
     assert check()["status"] == "warn" and "未能核實有冇影響" in check()["error"]
     segments["placeholder_unverified"] = 0
     segments["placeholder_impact"] = 1
     assert check()["status"] == "error" and check()["runtime"]["placeholder_impact"] == 1
     segments["placeholder_impact"] = 0
+    segments["cell_placeholder"] = 24
+    assert check()["status"] == "ok" and "24 格" in check()["error"]
     segments["cell_invalid"] = 2
     assert check()["status"] == "warn" and "異常分段 2 格" in check()["error"]
     segments["cell_invalid"] = 0

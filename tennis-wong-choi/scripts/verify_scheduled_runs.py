@@ -29,8 +29,10 @@ DEFAULT_LOG = PROJECT_DIR / "data" / "logs" / "tennis_daily_schedule.log"
 
 # [2026-08-11T09:00:04+10:00] Starting SAME-DAY refresh for 2026-08-11 ... run_source=launchd mode=card
 _START = re.compile(
-    r"^\[(?P<stamp>[0-9T:+\-]{19,})\].*run_source=(?P<source>\w+)\s+mode=(?P<mode>\w+)"
+    r"^\[(?P<stamp>[0-9T:+\-]{19,})\].*run_source=(?P<source>[\w-]+)\s+mode=(?P<mode>\w+)"
 )
+_DAILY_START = re.compile(r"^\[[^\]]+\] Starting daily for (\d{4}-\d{2}-\d{2})\. run_source=[\w-]+ mode=daily$")
+_DAILY_DONE = re.compile(r"^\[([^\]]+)\] Scheduled workflow complete\.$")
 _HEALTH = re.compile(r"^\[(?P<stamp>[0-9T:+\-]{19,})\] HEALTH_JSON (?P<payload>\{.*\})$")
 
 
@@ -55,34 +57,46 @@ def read_runs(log_path: Path) -> list[dict]:
     """Pair each run's start line with the health line that followed it."""
     runs: list[dict] = []
     pending: dict | None = None
-    lines: list[str] = []
-    read_any = False
+    previous = None
     for path in log_generations(log_path):
+        generation = 0 if path == log_path else int(path.suffix[1:])
+        if previous is not None and previous != generation + 1:
+            pending = None
+        previous = generation
         try:
-            lines.extend(path.read_text(errors="replace").splitlines())
-            read_any = True
+            lines = path.read_text(errors="replace").splitlines()
         except OSError as exc:
             if path == log_path:
                 raise SystemExit(f"cannot read {log_path}: {exc}")
-    if not read_any:
-        raise SystemExit(f"cannot read {log_path}")
-    for line in lines:
-        start = _START.match(line)
-        if start:
-            pending = {
-                "started_at": start["stamp"],
-                "source": start["source"],
-                "mode": start["mode"],
-                "health": None,
-            }
-            runs.append(pending)
+            pending = None
             continue
-        health = _HEALTH.match(line)
-        if health and pending is not None:
-            try:
-                pending["health"] = json.loads(health["payload"])
-            except ValueError:
-                pending["health"] = None
+        for line in lines:
+            start = _START.match(line)
+            if start:
+                daily = _DAILY_START.fullmatch(line)
+                pending = {
+                    "started_at": start["stamp"],
+                    "source": start["source"],
+                    "mode": start["mode"],
+                    "health": None,
+                    "health_at": None,
+                    "daily_target": daily[1] if daily else None,
+                    "completed_at": None,
+                }
+                runs.append(pending)
+                continue
+            done = _DAILY_DONE.fullmatch(line)
+            if done and pending is not None and pending["daily_target"]:
+                pending["completed_at"] = done[1]
+                pending = None
+                continue
+            health = _HEALTH.match(line)
+            if health and pending is not None:
+                try:
+                    pending["health"] = json.loads(health["payload"])
+                    pending["health_at"] = health["stamp"]
+                except ValueError:
+                    pending["health"] = None
     return runs
 
 

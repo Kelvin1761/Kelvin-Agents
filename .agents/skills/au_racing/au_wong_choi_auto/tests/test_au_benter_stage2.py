@@ -230,7 +230,25 @@ def test_run_day_prior_only_idempotent_and_sp_not_in_p(tmp_path, monkeypatch):
     assert json.loads((other / path.name).read_text())['p'] == json.loads(before)['p']
     core.select_prerace_snapshot = lambda *a: (snap, datetime(2026, 12, 18, 1, tzinfo=timezone.utc), datetime(2026, 12, 18, 2, tzinfo=timezone.utc))
     (snap / 'manifest.json').write_text(json.dumps({'created_at': '2026-12-18T01:00:00+00:00'}))
-    assert b.run_day('2026-12-18', data_root=tmp_path, output_root=tmp_path / 'late', log_root=logs)['written'] == 0
+    odds = meeting / 'Odds.json'
+    document = json.loads(odds.read_text())
+    for reason, times in [('score_after_quote', ['10:00']), ('no_eligible_early_quote', ['10:30']),
+                          ('no_unique_early_quote', ['10:00', '10:00']), ('odds_meeting_mismatch', ['10:30']),
+                          ('invalid_odds_file', []),
+                          ('missing_odds_file', None)]:
+        if times is None:
+            odds.unlink()
+        elif reason == 'invalid_odds_file':
+            odds.write_text('{')
+        else:
+            snaps = [dict(document['snapshots'][0], captured_at=f'2026-12-18T{t}:00+11:00') for t in times]
+            venue = 'Elsewhere' if reason == 'odds_meeting_mismatch' else document['venue']
+            odds.write_text(json.dumps(dict(document, venue=venue, snapshots=snaps)))
+        late = tmp_path / reason
+        assert b.run_day('2026-12-18', data_root=tmp_path, output_root=late, log_root=logs)['written'] == 0
+        status = json.loads((late / 'AU_Benter_Stage2_Status.jsonl').read_text())
+        for arm in ('sb_early', 'sb_place_early'):
+            assert status['arms'][arm]['skip_reasons'] == {reason: 1}
 
 
 def test_unknown_runner_status_rejects_whole_field():

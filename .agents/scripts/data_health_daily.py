@@ -1101,6 +1101,8 @@ def au_sectional_check(now: float, *, root: Path | None = None, runs: Path | Non
             summary.append(f"逐段對到 {splits['verified_races']}/{total} 場、{splits['verified_runners']} 匹"
                            f"（往績有首段 200 米 {splits['runner_first']} 匹、正中 200 米 {splits['runner_middle']} 匹、"
                            f"末段 200 米 {splits['runner_last']} 匹，同一仗三段齊 {splits['runner_all_three_same_run']} 匹）")
+            if splits.get('cell_placeholder'):
+                summary.append(f"來源標記欠分段 {splits['cell_placeholder']} 格")
             if splits['cell_invalid']:
                 summary.append(f"異常分段 {splits['cell_invalid']} 格，冇計入覆蓋")
         if legacy:

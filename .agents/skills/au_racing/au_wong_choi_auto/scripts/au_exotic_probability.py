@@ -34,8 +34,7 @@ def early_market(path, day, race, numbers, race_start, venue=None):
     """Use the same sealed T-10 quote selection as stage2."""
     try:
         evidence = _odds_evidence(path)
-        document = evidence['document']
-        if document.get('date') != day or venue is None or stage2.normalise_name(str(document.get('venue') or '')) != stage2.normalise_name(venue):
+        if venue is None or not stage2.sb_meeting_matches(evidence, day, venue):
             return None
         quote = stage2.select_sb_quote(evidence, race_start=race_start, meeting_day=day)
         prices = quote['races'].get(str(race), {}) if quote else {}
@@ -454,13 +453,12 @@ def race_exotics(meeting_dir, race_no, now):
         catalogue = [json.loads(line) for line in (LOG_ROOT / day / 'catalogue.jsonl').read_text().splitlines() if line.strip()]
         venue = re.sub(r'\s+Race\s+\d+.*$', '', meeting_dir.name[11:], flags=re.I)
         start = stage2.sb_race_start(catalogue, day, venue, race_no)
+        if not stage2.sb_meeting_matches(evidence, day, venue):
+            result['reason'] = 'odds_meeting_mismatch'
+            return result
         quote = stage2.select_sb_quote(evidence, race_start=start, meeting_day=day, now=now)
         if not quote or start is None or now >= start:
             result['reason'] = 'no_eligible_early_quote'
-            return result
-        if (evidence['document'].get('date') != day or
-                stage2.normalise_name(str(evidence['document'].get('venue') or '')) != stage2.normalise_name(venue)):
-            result['reason'] = 'odds_meeting_mismatch'
             return result
         quoted = quote.get('races', {}).get(str(race_no), {})
         if not isinstance(quoted, dict):

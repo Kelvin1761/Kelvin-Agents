@@ -2532,3 +2532,77 @@ def test_structured_authorization_arguments_in_error_only(tmp_path):
     data = json.loads(path.read_text())
     assert 'fixture_' not in json.dumps(data)
     assert data['args'] == {'retries': 2}
+
+
+def test_hkjc_domain_accepts_only_approved_dev_columns(tmp_path):
+    """Kelvin 12-29「D26 得」：只限研究欄，日期到 2024-07-31。"""
+    assert str(cq.domain_dev_end('hkjc')) == '2024-07-31'
+
+    def check(header, row):
+        path = tmp_path / 'hk.csv'
+        path.write_text(','.join(header) + '\n' + ','.join(row) + '\n', encoding='utf-8')
+        cq.validate_domain_csv(path, 'hkjc', cq.domain_dev_end('hkjc'), set())
+
+    good = ['date', 'race', 'n', 'pos', 'debut', 'f_draw_score', 'x_rating', 'x_l1_pos', 'x_l6_same_surf']
+    row = ['2024-07-14', '3', '5', '2', '0', '60', '52', '4', '1']
+    check(good, row)
+    for bad in ('name', 'raw', 'x_l7_pos', 'x_win_odds', 'x_l1_sp', 'x_market', 'f_total_score', 'x_anything'):
+        with pytest.raises(ValueError, match='column not allowed'):
+            check([*good, bad], [*row, '1'])
+    with pytest.raises(ValueError, match='non-dev date'):
+        check(good, ['2024-09-08', *row[1:]])
+
+
+def test_hkjc_keeps_empty_domain_jobs_and_limits_explicit_domain(tmp_path):
+    script = tmp_path / 'run.py'
+    script.write_text('print(1)')
+    shard = tmp_path / 'dev_0.csv'
+    shard.write_text('date,race,x_rating\n2024-07-31,1,60\n')
+    args = dict(script=str(script), input=[str(shard)])
+    for _ in range(2):
+        assert cq.validate_job(args, 'legacy', 0, 1, 1)[0]['domain'] == ''
+        with pytest.raises(ValueError, match='EXP-20261229-03'):
+            cq.validate_job(dict(args, domain='hkjc'), 'EXP-20261229-03', 0, 1, 1)
+
+
+@pytest.mark.parametrize('day,value', [('2020-08-31', '60'), ('2100-01-01', '60'),
+                                      ('2024-07-14', 'LUCKY HORSE'), ('2024-07-14', 'NaN')])
+def test_hkjc_validates_dev_window_and_numeric_cells(tmp_path, day, value):
+    path = tmp_path / 'dev.csv'
+    path.write_text(f'date,race,x_rating\n{day},1,{value}\n')
+    with pytest.raises(ValueError):
+        cq.validate_domain_csv(path, 'hkjc', cq.domain_dev_end('hkjc'), set())
+
+
+def test_hkjc_deadline_remains_fixed_if_legacy_default_moves(tmp_path, monkeypatch):
+    from datetime import date
+    monkeypatch.setattr(cq.colab_job, 'DEFAULT_HOLDOUT_AFTER', date(2026, 11, 30))
+    assert cq.domain_dev_end('hkjc') == date(2024, 7, 31)
+    path = tmp_path / 'dev.csv'
+    path.write_text('date,race,x_rating\n2024-08-01,1,60\n')
+    with pytest.raises(ValueError, match='cutoff'):
+        cq.validate_domain_csv(path, 'hkjc', date(2024, 8, 1), set())
+
+
+def test_hkjc_approved_fold_survives_relocation_but_rejects_changed_members(tmp_path, monkeypatch):
+    import shutil
+    stage = tmp_path / 'stage'
+    stage.mkdir()
+    script, csv = stage / 'run.py', stage / 'dev_0.csv'
+    script.write_text('print(1)')
+    csv.write_text('date,race,n,pos,x_rating\n2020-09-01,1,1,,\n2024-07-31,2,1,,60\n')
+    members = [(p.name, cq.colab_job.inspect_file(p)['sha256']) for p in (script, csv)]
+    monkeypatch.setattr(cq, 'HKJC_VIEW_PACKS', {cq.colab_job.member_digest(members)})
+    retry = tmp_path / 'retry'
+    shutil.copytree(stage, retry)
+    for root in (stage, retry):
+        args = dict(script=str(root / script.name), input=[str(root / csv.name)], domain='hkjc')
+        assert cq.validate_job(args, 'views', 0, 1, 1)[0]['holdout_after'] == '2024-07-31'
+    for member in (retry / script.name, retry / csv.name):
+        original = member.read_bytes()
+        member.write_bytes(original.replace(b'60', b'61') if member.suffix == '.csv' else b'print(2)')
+        with pytest.raises(ValueError, match='EXP-20261229-03'):
+            cq.validate_job(args, 'views', 0, 1, 1)
+        member.write_bytes(original)
+    with pytest.raises(ValueError, match='EXP-20261229-03'):
+        cq.validate_job({**args, 'input': args['input'] * 2}, 'views', 0, 1, 1)

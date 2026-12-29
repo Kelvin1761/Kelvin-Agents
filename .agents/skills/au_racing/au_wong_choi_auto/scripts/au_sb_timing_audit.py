@@ -15,37 +15,28 @@ import au_early_prices
 from au_bsp import LOG_ROOT
 
 
-def timing(pool, disk, cutoff, race, start, evidence, day):
+def timing(pool, disk, cutoff, race, start, evidence, day, venue, *, check_field=False):
     if start is None:
         return 'missing_start'
     limit = start - timedelta(minutes=10)
     if stage._select_race_snapshot(pool, race, limit) is None:
         return 'no_prerace_score'
-    if evidence is None:
-        return 'missing_odds_file'
-    quote = stage.select_sb_quote(evidence, race_start=start, meeting_day=day)
-    if quote is None:
-        return 'no_unique_early_quote'
-    at = quote['captured_at']
-    if stage._select_race_snapshot(disk, race, min(at, limit), strict_lt=cutoff):
-        return 'timing_match_only'
-    times = [created for created, rows in disk.values() if race in rows]
-    if times and min(times) > at:
-        return 'score_after_quote'
-    return 'no_unique_eligible_score'
+    _, reason = stage.select_sb_race_score(disk, cutoff, race, start, evidence, day, venue, check_field=check_field)
+    return reason
 
 
-def audit(day):
+def audit(day, *, root=None, check_field=False, meetings=None):
     if day < stage.SB_V2_SWITCH_DAY:
         raise ValueError('Date precedes SB v2')
-    root = stage.model_probability.default_root('au')
+    root = root if root is not None else stage.model_probability.default_root('au')
     odds = au_early_prices.odds_index(root)
     core = stage.model_probability._core()
     catalogue = LOG_ROOT / day / 'catalogue.jsonl'
     entries = [json.loads(line) for line in catalogue.read_bytes().splitlines() if line.strip()]
     counts = Counter()
+    folders = meetings if meetings is not None else stage.model_probability.meeting_list('au', root)
     meetings = {}
-    for folder in stage.model_probability.meeting_list('au', root):
+    for folder in folders:
         if folder.name[:10] != day:
             continue
         pool, disk, cutoff = stage._meeting_snapshot_pool(core, folder, datetime.now(timezone.utc))
@@ -54,7 +45,7 @@ def audit(day):
         races = {}
         for race in sorted({r for _, rows in pool.values() for r in rows}):
             start = stage.sb_race_start(entries, day, venue, race)
-            races[race] = timing(pool, disk, cutoff, race, start, evidence, day)
+            races[race] = timing(pool, disk, cutoff, race, start, evidence, day, venue, check_field=check_field)
         meetings[folder.name] = races
         counts.update(races.values())
     return {'day': day, 'scored_races': counts, 'meetings': meetings,

@@ -79,6 +79,9 @@ def _rows(*extra):
 
 def test_unnumbered_withdrawal_is_proven_by_name_or_still_rejected():
     blank = {'draw': '', 'lbw': '', 'running_positions': '', 'finish_time': '', 'win_odds': ''}
+    numbered = {'horse_no': '4', 'horse_name': 'Horse4(G192)', 'pos': '', **blank}
+    assert model._race(_field_logic(), _rows(numbered)) == model._race(
+        _field_logic(), _rows({**numbered, 'pos': '退出'}))
     # 封盤後先退出：官方列冇馬號，退出碼＋馬名對到封盤馬 4 → 當退出
     assert 'delta' in model._race(_field_logic(), _rows({'horse_no': '', 'horse_name': 'Horse4', 'pos': 'WV'}))
     # 封盤外嘅退出馬（冇馬號、名次空白、五欄齊空白）→ 唔影響場；封盤馬 4 照舊要有賽果列

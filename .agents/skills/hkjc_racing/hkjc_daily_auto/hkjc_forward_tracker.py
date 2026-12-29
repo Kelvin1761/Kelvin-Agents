@@ -529,6 +529,7 @@ def _foreign_standard_races(root: Path, since: str):
     if str(scripts) not in sys.path:
         sys.path.insert(0, str(scripts))
     from hkjc_shadow_monitor import _prerace_snapshot
+    from hkjc_result_position import is_confirmed_race, is_numbered_withdrawal, normalize_horse_name
     for meeting in _meetings(root, since):
         try:
             snapshot, _ = _prerace_snapshot(meeting)
@@ -545,6 +546,14 @@ def _foreign_standard_races(root: Path, since: str):
                            for r in race['results'] if isinstance(r, dict) and r.get('horse_no') is not None}
                 withdrawn = {n for n, pos in results.items() if pos in {'退出', 'W'}
                              or pos.startswith(('WV', 'WX'))}
+                for row in race['results']:
+                    if is_numbered_withdrawal(row):
+                        n = str(row['horse_no']).strip()
+                        if (not is_confirmed_race(race, meeting.name[:10], meeting.name[11:], number)
+                                or normalize_horse_name(row['horse_name']) != normalize_horse_name(horses[n].get('horse_name'))
+                                or sum(str(r.get('horse_no')).strip() == n for r in race['results']) != 1):
+                            raise ValueError('unverified withdrawal')
+                        withdrawn.add(n)
                 # A missing result must not silently remove a pre-race runner.
                 starters = (set(horses) | set(results)) - withdrawn
                 scored = logic.get('foreign_scored') or {}

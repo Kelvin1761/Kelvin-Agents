@@ -45,7 +45,7 @@ def load_sb_evidence(path):
             'bytes': len(raw)}
 
 
-def select_sb_quote(evidence, *, race_start, meeting_day, now=None):
+def select_sb_quote(evidence, *, race_start, meeting_day, now=None, diagnostic=None):
     """Select one unambiguous snapshot, before examining its race prices."""
     try:
         day = date.fromisoformat(meeting_day) if isinstance(meeting_day, str) else meeting_day
@@ -55,17 +55,21 @@ def select_sb_quote(evidence, *, race_start, meeting_day, now=None):
             return None
         cutoff = datetime.combine(day, datetime.min.time(), SYD).replace(hour=10, minute=30)
         candidates = []
+        invalid_clock = False
         for snapshot in evidence['document']['snapshots']:
             try:
                 captured = _time(snapshot['captured_at'])
-                if captured.tzinfo is None or captured.utcoffset() is None:
-                    continue
                 if (captured.astimezone(SYD).date() == day and captured < cutoff
                         and captured <= race_start - timedelta(minutes=10)
                         and (now is None or captured <= now)):
                     candidates.append((captured, snapshot))
             except (ValueError, TypeError, KeyError, AttributeError):
-                continue
+                invalid_clock = True
+        if diagnostic is not None:
+            if invalid_clock or not evidence['document']['snapshots']:
+                diagnostic['reason'] = 'no_unique_early_quote'
+            elif not candidates:
+                diagnostic['reason'] = 'no_eligible_early_quote'
         if not candidates:
             return None
         latest = max(t for t, _ in candidates)
@@ -79,6 +83,54 @@ def select_sb_quote(evidence, *, race_start, meeting_day, now=None):
                 'sb_snapshot_sha256': hashlib.sha256(canonical).hexdigest()}
     except (TypeError, ValueError, KeyError, AttributeError, OverflowError):
         return None
+
+
+def sb_meeting_matches(evidence, day, venue):
+    doc = evidence['document']
+    return doc.get('date') == day and normalise_name(str(doc.get('venue') or '')) == normalise_name(venue)
+
+
+def sb_field_issue(quote, race, rows):
+    """Explain a rejected field only. Never remove scratched runners to manufacture a match."""
+    races = quote.get('races')
+    prices = races.get(str(race)) if isinstance(races, dict) else None
+    if not isinstance(prices, dict) or not prices:
+        return 'invalid_prices'
+    scored = {str(row['horse_no']) for row in rows}
+    if scored == prices.keys():
+        return None
+    fields = quote.get('field')
+    field = fields.get(str(race)) if isinstance(fields, dict) else None
+    if isinstance(field, dict):
+        declared, scratched = field.get('runners'), field.get('scratched')
+        if all(isinstance(items, list) and all(type(n) is int and n > 0 for n in items)
+               and len(set(items)) == len(items) for items in (declared, scratched)):
+            declared, scratched = set(map(str, declared)), set(map(str, scratched))
+            if (scratched <= declared and declared - scratched == prices.keys()
+                    and prices.keys() < scored <= declared):
+                return 'scratched_field_mismatch'
+    return 'runner_mismatch'
+
+
+def select_sb_race_score(disk, cutoff, race, start, evidence, day, venue, *, now=None, check_field=False):
+    """Use the same quote and scoring cutoff for both arms and the timing audit."""
+    if evidence is None:
+        return None, 'missing_odds_file'
+    if not sb_meeting_matches(evidence, day, venue):
+        return None, 'odds_meeting_mismatch'
+    diagnostic = {}
+    quote = select_sb_quote(evidence, race_start=start, meeting_day=day, now=now, diagnostic=diagnostic)
+    if quote is None:
+        return None, diagnostic.get('reason', 'no_unique_early_quote')
+    at = quote['captured_at']
+    selected = _select_race_snapshot(disk, race, min(at, start - timedelta(minutes=10)), strict_lt=cutoff)
+    if selected:
+        issue = sb_field_issue(quote, race, selected[1]) if check_field else None
+        return selected, issue or 'timing_match_only'
+    if diagnostic:
+        return None, diagnostic['reason']
+    times = [created for created, rows in disk.values() if race in rows]
+    return None, 'score_after_quote' if times and min(times) > at else 'no_unique_eligible_score'
 
 
 def matching_win(catalogues, day, venue, race):
@@ -680,8 +732,7 @@ def compute_stage2(arm, meeting, race, cutoff, *, preview_books=None, diagnostic
         evidence = race.get('sb_evidence')
         if day_s < SB_V2_SWITCH_DAY:
             evidence = None
-        if evidence and (evidence['document'].get('date') != day_s or
-                         normalise_name(str(evidence['document'].get('venue') or '')) != normalise_name(race['venue'])):
+        if evidence and not sb_meeting_matches(evidence, day_s, race['venue']):
             return {'source': {'skip_reason': 'odds_meeting_mismatch'}, 'pi': None, 'p': None}
         k = places_paid(len(rows)) if arm == 'sb_place_early' else None
         quote = select_sb_quote(evidence, race_start=race.get('race_start'), meeting_day=day_s,
@@ -690,9 +741,10 @@ def compute_stage2(arm, meeting, race, cutoff, *, preview_books=None, diagnostic
             return {'source': {'skip_reason': 'no_eligible_quote_or_snapshot'}, 'pi': None, 'p': None}
         market = 'Sportsbet-FixedPlace' if k else 'Sportsbet-FixedWin'
         try:
+            issue = sb_field_issue(quote, race['number'], rows)
+            if issue:
+                return {'source': {'skip_reason': issue}, 'pi': None, 'p': None}
             runners = quote['races'][str(race['number'])]
-            if set(runners) != {str(x['horse_no']) for x in rows}:
-                return {'source': {'skip_reason': 'runner_mismatch'}, 'pi': None, 'p': None}
             sp = {}
             for x in rows:
                 item = runners[str(x['horse_no'])]
@@ -776,7 +828,7 @@ def compute_stage2(arm, meeting, race, cutoff, *, preview_books=None, diagnostic
 
 def _place_predictions(day_s, meeting, race, rows, snap, created, hashes, prior,
                        sb_evidence, race_start, start_evidence, log_root, old_predictions, old_results, predictions,
-                       sb_bundle=None, counts=None, recorder=None, place_params=None):
+                       *, sb_bundle, sb_skip_reason, counts=None, recorder=None, place_params=None):
     venue = re.sub(r'\s+Race\s+\d+.*$', '', meeting.name[11:], flags=re.I)
     written = 0
     for arm in ('bf_place_t10', 'sb_place_early'):
@@ -785,7 +837,7 @@ def _place_predictions(day_s, meeting, race, rows, snap, created, hashes, prior,
         if arm == 'sb_place_early':
             if sb_bundle is None:
                 if counts is not None:
-                    _skipped(counts, arm, 'before_switch' if day_s < SB_V2_SWITCH_DAY else 'no_eligible_scoring_snapshot')
+                    _skipped(counts, arm, sb_skip_reason)
                 continue
             rows, snap, created, hashes = sb_bundle
         diagnostic = {} if arm == 'bf_place_t10' else None
@@ -939,10 +991,14 @@ def run_day(day: date | str, *, data_root: Path | None = None,
         race_numbers = sorted({r for _created, race_map in pool.values() for r in race_map})
         races = {}
         early_path = odds_index.get(meeting.name)
+        odds_error = None
         try:
             sb_evidence = load_sb_evidence(early_path) if early_path and day_s >= SB_V2_SWITCH_DAY else None
+        except FileNotFoundError:
+            sb_evidence = None
         except (OSError, ValueError, TypeError):
             sb_evidence = None
+            odds_error = 'invalid_odds_file'
         for race in race_numbers:
             venue = re.sub(r'\s+Race\s+\d+.*$', '', meeting.name[11:], flags=re.I)
             race_start = sb_race_start(catalogues, day_s, venue, race)
@@ -973,28 +1029,29 @@ def run_day(day: date | str, *, data_root: Path | None = None,
                     counts[arm]['candidates'] += 1
                     _skipped(counts, arm, 'duplicate_scoring_runners')
                 continue
-            venue = re.sub(r'\s+Race\s+\d+.*$', '', meeting.name[11:], flags=re.I)
-            race_start = sb_race_start(catalogues, day_s, venue, race)
-            quote = select_sb_quote(sb_evidence, race_start=race_start, meeting_day=day_s) if sb_evidence else None
+            sb_selected, sb_skip_reason = select_sb_race_score(disk_pool, cutoff, race, race_start, sb_evidence, day_s, venue)
+            if day_s < SB_V2_SWITCH_DAY:
+                sb_skip_reason = 'before_switch'
+            elif odds_error:
+                sb_skip_reason = odds_error
             sb_bundle = None
-            if quote:
-                sb_selected = _select_race_snapshot(
-                    disk_pool, race, min(quote['captured_at'], effective_cutoff), strict_lt=cutoff)
-                if sb_selected:
-                    sb_created, sb_rows = sb_selected
-                    matches = [path for path, (at, mapping) in disk_pool.items()
-                               if at == sb_created and mapping.get(race) == sb_rows]
-                    if len(matches) == 1:
-                        sb_snap = matches[0]
-                        sb_files = [sb_snap / 'manifest.json', *sorted(sb_snap.glob('*Auto_Scoring.csv'))]
-                        sb_hashes = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sb_files}
-                        sb_bundle = (sb_rows, sb_snap, sb_created, sb_hashes)
+            if sb_selected:
+                sb_created, sb_rows = sb_selected
+                matches = [path for path, (at, mapping) in disk_pool.items()
+                           if at == sb_created and mapping.get(race) == sb_rows]
+                if len(matches) == 1:
+                    sb_snap = matches[0]
+                    sb_files = [sb_snap / 'manifest.json', *sorted(sb_snap.glob('*Auto_Scoring.csv'))]
+                    sb_hashes = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sb_files}
+                    sb_bundle = (sb_rows, sb_snap, sb_created, sb_hashes)
+                else:
+                    sb_skip_reason = 'no_unique_eligible_score'
             for arm in ('bf_t10', 'sb_early'):
                 counts[arm]['candidates'] += 1
                 arm_rows, arm_snap, arm_created, arm_hashes = rows, snap, created, hashes
                 if arm == 'sb_early':
                     if sb_bundle is None:
-                        _skipped(counts, arm, 'before_switch' if day_s < SB_V2_SWITCH_DAY else 'no_eligible_scoring_snapshot')
+                        _skipped(counts, arm, sb_skip_reason)
                         continue
                     arm_rows, arm_snap, arm_created, arm_hashes = sb_bundle
                 diagnostic = {} if arm == 'bf_t10' else None
@@ -1033,7 +1090,7 @@ def run_day(day: date | str, *, data_root: Path | None = None,
                     _skipped(counts, arm, 'already_sealed')
             written += _place_predictions(day_s, meeting, race, rows, snap, created, hashes, prior,
                                           sb_evidence, race_start, start_evidence, log_root, old_predictions, old_results, predictions,
-                                          sb_bundle=sb_bundle, counts=counts,
+                                          sb_bundle=sb_bundle, sb_skip_reason=sb_skip_reason, counts=counts,
                                           recorder=recorder, place_params=place_params)
         # Settlement is deliberately read only after all predictions in this meeting.
         result_file = core.find_existing_results_file('au', meeting)
