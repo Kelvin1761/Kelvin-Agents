@@ -123,17 +123,17 @@ def check_output(path, config, sample=None):
         for number, line in enumerate(stream, 1):
             sha.update(line)
             race = json.loads(line)
-            key = (race["meeting"], race["number"])
+            race_id = (race["meeting"], race["number"])
             here = {k: v for k, v in race.items() if k not in RACE_FIELDS}
-            if key in seen:
-                raise ValueError(f"line {number}: repeated race {key}")
-            if key not in expected or race["date"] != race["meeting"][:10] or not race["horses"]:
-                raise ValueError(f"line {number}: race {key} does not belong to this job")
+            if race_id in seen:
+                raise ValueError(f"line {number}: repeated race {race_id}")
+            if race_id not in expected or race["date"] != race["meeting"][:10] or not race["horses"]:
+                raise ValueError(f"line {number}: race {race_id} does not belong to this job")
             if stamp is None:
                 stamp = here
             elif here != stamp:
                 raise ValueError(f"line {number}: engine or source stamp changed inside the job")
-            seen.add(key)
+            seen.add(race_id)
             horses += len(race["horses"])
     want = {sample} if sample else expected
     if seen != want:
