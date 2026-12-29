@@ -5165,6 +5165,38 @@ test('trial model renders results, empty states, escapes names and switches tabs
   assert.match(loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,hkjc_trial_model:{status:'unavailable'}}).renderTrialModel(),/暫時讀唔到資料/);
 });
 
+test('HK trial row shows the engine trial delta only when non-zero', () => {
+  const h = (no, rank, extra) => ({no:String(no),name:`馬${no}`,p:.3,rank_blend:rank,rank_new:rank,rank_current:rank,...extra});
+  const html = loadTemplateFunctions({...EMPTY_DASHBOARD_DATA, hkjc_trial_model:{meetings:[{date:'2026-12-23',races:[{race:'1',
+    horses:[h(1,1,{trial_score_delta:6.7}),h(2,2,{trial_score_delta:-1.24}),h(3,3,{trial_score_delta:0}),h(4,4,{trial_score_delta:0.04}),h(5,5,{trial_score_delta:'6.7'}),h(6,6,{})]}]}]}}).renderTrialModel();
+  assert.match(html, /1 馬1<\/strong><small>原有第 1・試驗第 1・試閘 \+6\.7<\/small>/);
+  assert.match(html, /2 馬2<\/strong><small>原有第 2・試驗第 2・試閘 -1\.2<\/small>/);
+  for (const n of [3,4,5]) assert.match(html, new RegExp(`${n} 馬${n}<\\/strong><small>原有第 ${n}・試驗第 ${n}<\\/small>`));   // 0、四捨五入係 0、唔係數字都唔出
+  assert.match(html, /6 馬6<\/strong><small>原有第 6・試驗第 6<\/small>/);   // 舊資料冇呢欄照常顯示
+  assert.match(html, /先足額加返試閘分/);
+});
+
+test('NBA history tab shows pre-game projection vs actual from the tracking feed, missing as 未有', () => {
+  const empty = {n:0,missing:0,pred:null,actual:null,abs_error:null};
+  const block = (pts, dnp) => ({dnp, stats:{pts, reb:{n:0,missing:2,pred:null,actual:null,abs_error:null}, ast:empty, fg3m:empty, min:{n:3,missing:0,pred:31.25,actual:29.5,abs_error:2.75}}});
+  const review = {status:'valid', window:{from:'2026-12-16',to:'2026-12-29'},
+    trailing:block({n:12,missing:1,pred:18.4,actual:20.06,abs_error:4.5},2),
+    days:[{day:'2026-12-29',...block({n:5,missing:0,pred:0,actual:21,abs_error:21},1)},{day:'<bad>',...block(empty,0)}]};
+  const render = projection => { const api = loadTemplateFunctions({...EMPTY_DASHBOARD_DATA, sports_feed:{sports:{nba:{tracking:{status:'valid',records:[],...(projection ? {projection_review:projection} : {})}}}}});
+    api.setSportsTab('archive'); return api.renderSportsWorkspace('nba'); };
+  const html = render(review);
+  assert.match(html, /<h2>賽前預計對實際<\/h2>/);
+  assert.match(html, /出單嗰刻封存嘅估計/); assert.match(html, /上場時間按球季數據估/);
+  assert.match(html, /近 14 日：2026-12-16 至 2026-12-29 · 冇上陣 2 人（唔入平均）/);
+  assert.match(html, /<th scope="row">得分<\/th><td>18\.4<\/td><td>20\.1<\/td><td>4\.5<\/td><td>12 · 未有 1<\/td>/);
+  assert.match(html, /<th scope="row">籃板<\/th><td>未有<\/td><td>未有<\/td><td>未有<\/td><td>0 · 未有 2<\/td>/);   // 缺值唔當 0
+  assert.match(html, /<th scope="row">上場時間<\/th><td>31\.3<\/td><td>29\.5<\/td><td>2\.8<\/td><td>3<\/td>/);
+  assert.match(html, /2026-12-29 · 冇上陣 1 人[\s\S]*<th scope="row">得分<\/th><td>0<\/td><td>21<\/td>/);   // 真係 0 就寫 0
+  assert.doesNotMatch(html, /&lt;bad&gt;|<bad>/);
+  assert.match(render({status:'empty',days:[],trailing:null}), /未有已結算嘅封存預計/);
+  assert.doesNotMatch(render(null), /賽前預計對實際/);   // 舊 feed 冇呢欄：唔出
+});
+
 test('HK trial results describe the displayed blend ranking', () => {
   const data = {...EMPTY_DASHBOARD_DATA, hkjc_trial_model:{meetings:[{date:'2026-12-23',races:[{race:'9',
     horses:[{no:'12',name:'A',rank_blend:1,rank_new:2,rank_current:1,p:.3},{no:'5',name:'B',rank_blend:2,rank_new:1,rank_current:2,p:.4}],

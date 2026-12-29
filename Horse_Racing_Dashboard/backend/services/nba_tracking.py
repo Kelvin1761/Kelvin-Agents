@@ -3,7 +3,7 @@
 One first formal or steady research candidate per date/game. Never reprice a record.
 The market ledger supplies only verified final outcomes, never recommendations.
 """
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import math
@@ -291,6 +291,79 @@ def _estimate_fields(row, sidecar, leg=None):
     if len(matches) == 1 and all(_number(matches[0].get(k)) and matches[0][k] >= 0 for k in MILESTONE_STATS):
         return {'new_base_estimates': {k: matches[0][k] for k in MILESTONE_STATS}}
     return {}
+
+
+# 賽前預計對實際（Kelvin 2026-12-29）：只顯示，唔郁揀注、結算。一個定義：其他地方要用就 import 呢兩個函數。
+PROJECTION_STATS = ('pts', 'reb', 'ast', 'fg3m', 'min')
+PROJECTION_WINDOW_DAYS = 14
+PROJECTION_SOURCE = {
+    'pts': 'new_base_estimates', 'reb': 'new_base_estimates', 'ast': 'new_base_estimates', 'fg3m': 'new_base_estimates',
+    'min': 'pts_leg_explain_expect_minutes', 'actual': 'nba_market_ledger_settlement'}
+DNP_STATUS = '↩️ VOID_DNP'   # verify_props_hits.participation 判嘅冇上陣；結算行原樣寫低
+
+
+def projection_pairs(day, tag, sidecar, actuals):
+    """一場（出單嗰刻嘅封存 sidecar）：每個有封存腿嘅球員，每項 (預計, 實際)。
+
+    預計：得分／籃板／助攻／三分 = sidecar `new_base_estimates`（同「點解揀」一樣經 `_estimate_fields` 對身份）；
+    上場時間 = 該球員得分腿 `explain.expect.minutes`（出單時賽季擬合上場時間；新底冇上場時間）。
+    實際：`actuals`（盤口帳已核實結算，同一場、同一球員、同一項）。只計球員有封存腿嗰幾項。
+    冇封存值或者未結算 = None，唔當 0；冇上陣另出一行 `dnp`；成場作廢唔計。"""
+    nba = Path(__file__).resolve().parents[3] / '.agents' / 'skills' / 'nba'
+    if str(nba) not in sys.path:
+        sys.path.insert(0, str(nba))
+    from nba_reflector.scripts.verify_props_hits import parse_minutes
+    by_player = {}
+    for leg in sidecar.get('legs') or []:
+        if isinstance(leg, dict) and leg.get('player') and leg.get('market') in MILESTONE_STATS:
+            by_player.setdefault(leg['player'], {}).setdefault(leg['market'], leg)
+    out = []
+    for player, legs in by_player.items():
+        settled = {m: actuals.get((tag, player, m)) or {} for m in legs}
+        if any(r.get('verify_status') == '↩️ VOID_GAME' for r in settled.values()):
+            continue
+        if any(r.get('verify_status') == DNP_STATUS for r in settled.values()):
+            out.append({'day': day, 'game_tag': tag, 'player': player, 'dnp': True})
+            continue
+        estimates = _estimate_fields(legs.get('pts') or next(iter(legs.values())), sidecar).get('new_base_estimates') or {}
+        played = {m: r for m, r in settled.items() if r.get('outcome') in ('hit', 'miss')}
+        for market in legs:
+            actual = played.get(market, {}).get('actual')
+            out.append({'day': day, 'game_tag': tag, 'player': player, 'stat': market,
+                        'pred': estimates.get(market), 'actual': actual if _number(actual) else None})
+        if 'pts' in legs:
+            minutes = ((legs['pts'].get('explain') or {}).get('expect') or {}).get('minutes')
+            actual = parse_minutes(played['pts'].get('minutes')) if 'pts' in played else None
+            out.append({'day': day, 'game_tag': tag, 'player': player, 'stat': 'min',
+                        'pred': minutes if _number(minutes) and minutes >= 0 else None,
+                        'actual': actual if _number(actual) else None})
+    return out
+
+
+def projection_summary(pairs):
+    """`projection_pairs` 嘅行 → 每日同近 14 日：平均預計、平均實際、平均差（絕對值）、球員場數。
+
+    兩邊都有數先入平均；缺一邊入 `missing`（頁面寫「未有」）。近 14 日 = 最近一個有完整數嘅賽日往前 14 日（包埋嗰日）。"""
+    def block(rows):
+        stats = {}
+        for stat in PROJECTION_STATS:
+            rows_of = [r for r in rows if r.get('stat') == stat]
+            done = [r for r in rows_of if r['pred'] is not None and r['actual'] is not None]
+            n = len(done)
+            mean = (lambda f: round(sum(f(r) for r in done) / n, 2)) if n else (lambda f: None)
+            stats[stat] = {'n': n, 'missing': len(rows_of) - n, 'pred': mean(lambda r: r['pred']),
+                           'actual': mean(lambda r: r['actual']), 'abs_error': mean(lambda r: abs(r['pred'] - r['actual']))}
+        return {'stats': stats, 'dnp': sum(1 for r in rows if r.get('dnp'))}
+    complete = [r['day'] for r in pairs if r.get('pred') is not None and r.get('actual') is not None]
+    if not complete:
+        return {'status': 'empty', 'source': PROJECTION_SOURCE, 'days': [], 'trailing': None}
+    end = max(complete)
+    start = (datetime.strptime(end, '%Y-%m-%d') - timedelta(days=PROJECTION_WINDOW_DAYS - 1)).strftime('%Y-%m-%d')
+    window = [r for r in pairs if start <= r['day'] <= end]
+    return {'status': 'valid', 'source': PROJECTION_SOURCE, 'window': {'from': start, 'to': end},
+            'trailing': block(window),
+            'days': [{'day': day, **block([r for r in window if r['day'] == day])}
+                     for day in sorted({r['day'] for r in window}, reverse=True)]}
 
 
 def _why(row, sidecar, leg=None, *, include_estimates=True):
@@ -881,6 +954,7 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
     featured_trial = None
     featured_bases = {}
     published_tags = set()
+    projection = []
     for day in sorted(set(folders) | ledger_days):
         sources = folders.get(day, [])
         settlements, actuals, excluded = {}, {}, set()
@@ -1024,6 +1098,11 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
                 if not sidecar:
                     warnings.append(f'publication_read_warning:{day}:{tag}')
                     continue
+                if not cards_only:   # 賽前預計對實際：用第一份已核實發佈（出單嗰刻）；壞咗都唔影響精選
+                    try:
+                        projection.extend(projection_pairs(day, tag, sidecar, actuals))
+                    except (ImportError, ValueError, TypeError, KeyError, AttributeError, OSError):
+                        warnings.append(f'projection_unavailable:{day}:{tag}')
                 odds = json.loads(odds_path.read_text())
                 if featured_trial and day > featured_trial['day']:
                     featured_trial = None
@@ -1230,6 +1309,7 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
     result['ou_sgm_value_baseline'] = _ou_sgm_baseline(roots, ledger_root, result['ou_sgm_value_records'], 'ou_sgm_value_v1.jsonl')
     result['featured_v2'] = _featured_v2(ledger_root, cache_dir)
     result['recal_forward'] = _recal_forward(ledger_root, cache_dir)
+    result['projection_review'] = projection_summary(projection)
     return result
 
 
