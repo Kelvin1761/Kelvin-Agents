@@ -107,12 +107,34 @@ def frozen_age(ns, raw, y, Z, diff, scoring_day, inputs, colab, report, input_sh
     return evidence['ok']
 
 
+def freeze_payload(ns, raw, y, Z, diff, names, tr, rounds, filled):
+    """Serialize the fixed A fit. Shared by the original freeze and the December refreeze."""
+    import json
+    import lightgbm as lgb
+    m = ns['booster'](y, Z, diff, tr, rounds)
+    info = m.dump_model()['tree_info']
+
+    def nodes(n):
+        yield n
+        for k in ('left_child', 'right_child'):
+            if k in n:
+                yield from nodes(n[k])
+    if len(info) != rounds or not all(n.get('decision_type', '<=') == '<=' for x in info for n in nodes(x['tree_structure'])):
+        raise SystemExit('樹數唔啱或者有唔支援嘅分裂')
+    model = dict(experiment='EXP-20261227-02', arm='A', columns=names, diff=dict(zip(names, map(bool, diff))), filled=filled,
+                 rounds=rounds, tours=sorted(raw.tour.astype(str).unique()), tiers=sorted(raw.tier.fillna('').astype(str).unique()),
+                 train_date_from=str(raw.date[tr].min()), train_date_to=str(raw.date[tr].max()), train_rows=int(tr.sum()),
+                 cutoff_rule='全部有賽果嘅行；開始日早過預測日 14 日或以上（同按日重訓 daily_folds）', lightgbm=lgb.__version__, params=ns['LGB'],
+                 trees=[x['tree_structure'] for x in info])
+    blob = json.dumps(model, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
+    return blob, ns['odd'](m, Z, diff)
+
+
 def main(args):
     flags = {a.split('=')[0]: (a.split('=', 1)[1] if '=' in a else True) for a in args if a.startswith('--')}
     table, colab_path, out = (Path(a) for a in [a for a in args if not a.startswith('--')][:3])
     import numpy as np
     import pandas as pd
-    import lightgbm as lgb
     sys.path.insert(0, str(ROOT / 'tennis-wong-choi/src'))
     from tennis_wc.model import ml_alone
 
@@ -158,24 +180,8 @@ def main(args):
     start_day = ns['START_DAY']
     if not (start_day[tr].max() < np.datetime64(LIVE_FROM) - np.timedelta64(13, 'D')):
         raise SystemExit('訓練段有開始日唔夠早過上線日 14 日')
-    m = ns['booster'](y, Z, diff, tr, rounds)
-    info = m.dump_model()['tree_info']
-
-    def nodes(n):
-        yield n
-        for k in ('left_child', 'right_child'):
-            if k in n:
-                yield from nodes(n[k])
-    if len(info) != rounds or not all(n.get('decision_type', '<=') == '<=' for x in info for n in nodes(x['tree_structure'])):
-        raise SystemExit('樹數唔啱或者有唔支援嘅分裂')
-    model = dict(experiment='EXP-20261227-02', arm='A', columns=names, diff=dict(zip(names, map(bool, diff))), filled=[*s['fill'], 'z_serve_edge'],
-                 rounds=rounds, tours=sorted(raw.tour.astype(str).unique()), tiers=sorted(raw.tier.fillna('').astype(str).unique()),
-                 train_date_from=str(t.date[tr].min()), train_date_to=str(t.date[tr].max()), train_rows=int(tr.sum()),
-                 cutoff_rule='全部有賽果嘅行；開始日早過預測日 14 日或以上（同按日重訓 daily_folds）', lightgbm=lgb.__version__, params=ns['LGB'],
-                 trees=[x['tree_structure'] for x in info])
-    blob = json.dumps(model, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
-    model_back = json.loads(blob)
-    lgb_z = ns['odd'](m, Z, diff)
+    blob, lgb_z = freeze_payload(ns, raw, y, Z, diff, names, tr, rounds, [*s['fill'], 'z_serve_edge'])
+    model_back = model = json.loads(blob)
     py_z = np.array([ml_alone.score(list(row), model_back) for row in Z])
     report['python_vs_lightgbm'] = float(np.abs(py_z - lgb_z).max())
     feats = np.array([ml_alone.features(r, model_back) for r in raw.to_dict('records')], float)
