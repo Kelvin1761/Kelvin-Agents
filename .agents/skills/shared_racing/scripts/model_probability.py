@@ -32,9 +32,11 @@ from __future__ import annotations
 
 import argparse
 import ast
+import copy
 import hashlib
 import json
 import math
+import os
 import re
 import subprocess
 import sys
@@ -399,13 +401,45 @@ def collect_meeting(platform: str, meeting_dir: Path, core=None) -> tuple[list[d
     return races, ("snapshot" if snapshot else "meeting_dir")
 
 
-def collect(platform: str, root: Path, until: str | None = None, *, fail_offline: bool = False) -> tuple[list[dict], dict]:
+def _source_state(meeting_dir: Path, names) -> tuple | None:
+    """AU 場次來源狀態；離線或者讀唔到 → None（即係要重新完整讀）。
+
+    合約（K303）：同一個 run 內，封存咗嘅快照當不可變（有 SHA 嘅第一次讀已核對；舊快照冇 SHA），唔再逐檔睇（外置碟逐檔要成分鐘）。
+    仲會變嘅嘢全部要睇：場次夾頂層（賽果、搬遷標記），同兩個快照資料夾仲喺唔喺度、有冇多咗或者少咗快照。
+    """
+    from wongchoi_paths import prediction_snapshot_dir
+
+    try:
+        with os.scandir(meeting_dir) as it:
+            state = sorted((e.name, st.st_size, st.st_mtime_ns, st.st_ino) for e in it for st in (e.stat(),))
+        for name in names:
+            directory = prediction_snapshot_dir(meeting_dir, name)
+            state.append((str(directory), tuple(sorted(os.listdir(directory))) if directory.is_dir() else None))
+    except (OSError, ValueError, SnapshotArchiveOffline):
+        return None
+    return tuple(state)
+
+
+def collect(platform: str, root: Path, until: str | None = None, *, fail_offline: bool = False,
+            cache: dict | None = None) -> tuple[list[dict], dict]:
+    """`cache`（只限 AU）：同一個 run 連續收集幾日時由呼叫者傳入，來源檔冇變就唔使重讀（K303）。"""
+    if platform != "au":
+        cache = None      # HKJC 賽果同部署紀錄喺場次夾以外，`_source_state` 睇唔到
     core = _core()
     races, sources = [], defaultdict(int)
     for m in meeting_list(platform, root):
         if until and m.name[:10] >= until:
             continue
-        got, src = collect_meeting(platform, m, core)
+        before = _source_state(m, core.SNAPSHOT_DIRS) if cache is not None else None
+        saved = cache.pop(str(m), None) if cache is not None else None
+        if saved and before is not None and saved[0] == before:
+            got, src = copy.deepcopy(saved[1]), "snapshot"
+            cache[str(m)] = saved
+        else:
+            got, src = collect_meeting(platform, m, core)
+            # 讀之前同讀之後一樣先記住：途中有人改過就下次再讀
+            if src == "snapshot" and got and before is not None and _source_state(m, core.SNAPSHOT_DIRS) == before:
+                cache[str(m)] = (before, copy.deepcopy(got))
         if platform == "hkjc" and src == "no_results" and m.name[:10] < default_target(platform):
             print(f"❌ missing HKJC results: {m.name}", file=sys.stderr)
             sources["missing_results"] += 1

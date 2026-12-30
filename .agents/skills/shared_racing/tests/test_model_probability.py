@@ -214,6 +214,125 @@ class ModelProbabilityTests(unittest.TestCase):
         self.assertEqual(out["model_changed_from"], "OLD")
         self.assertEqual(out["reference_all_models"]["status"], "ok")
 
+class SharedHistoryCacheTests(unittest.TestCase):
+    """K303：同一個 run 補幾日，來源冇變嘅場次只讀一次；變咗、離線、未齊就照舊重讀。"""
+
+    def setUp(self):
+        import tempfile
+        from unittest import mock
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.meetings, self.calls, self.src = [], [], {}
+        for d in (20, 21, 22):
+            m = self.root / f"2026-12-{d} Track"
+            snap = m / "_prediction_snapshots" / "s1"
+            snap.mkdir(parents=True)
+            (snap / "manifest.json").write_text("{}")
+            (snap / "Race_1_Auto_Scoring.csv").write_text("a")
+            (m / "Race_Results_x.json").write_text("1")
+            loser = m / "_prediction_snapshots" / "s0"      # 落選快照
+            loser.mkdir()
+            (loser / "Race_Snapshot_Scope.json").write_text("per_race")
+            self.meetings.append(m)
+
+        def fake(platform, m, core=None):
+            self.calls.append(m.name)
+            src = self.src.get(m.name, "snapshot")
+            n = int((m / "Race_Results_x.json").read_text())
+            snap = str(m / "_prediction_snapshots" / "s1")
+            return ([{"date": m.name[:10], "rows": [{"n": i}], "snapshot_path": snap} for i in range(n)]
+                    if src == "snapshot" else []), src
+
+        from types import SimpleNamespace
+        core = SimpleNamespace(SNAPSHOT_DIRS=("Prediction_Snapshots", "_prediction_snapshots"))
+        for name, value in (("meeting_list", lambda *a: self.meetings), ("_core", lambda: core),
+                            ("collect_meeting", fake)):
+            p = mock.patch.object(MP, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def run_collect(self, cache, until="2026-12-23", platform="au", **kw):
+        self.calls.clear()
+        got = MP.collect(platform, self.root, until=until, cache=cache, **kw)
+        return got, list(self.calls)
+
+    def test_reads_once_and_matches_uncached(self):
+        cache, seen = {}, []
+        for until in ("2026-12-22", "2026-12-23", "2026-12-21"):
+            want, _ = self.run_collect(None, until)
+            got, calls = self.run_collect(cache, until)
+            self.assertEqual(got, want)
+            seen += calls
+            for race in got[0]:
+                race["rows"][0]["n"] = 99      # 呼叫者改咗唔可以污染下一日
+        self.assertEqual(sorted(seen), [m.name for m in self.meetings])
+
+    def test_changed_sources_are_read_again(self):
+        m = self.meetings[0]
+        snap = m / "_prediction_snapshots" / "s1"
+        def new_snapshot():
+            (snap.parent / "s2").mkdir()
+            (snap.parent / "s2" / "manifest.json").write_text("{}")
+        def lose_snapshot():
+            (snap.parent / "s0" / "Race_Snapshot_Scope.json").unlink()
+            (snap.parent / "s0").rmdir()
+        for change in (lose_snapshot, lambda: (m / "Race_Results_x.json").write_text("2 "), new_snapshot):
+            cache = {}
+            self.run_collect(cache)
+            change()
+            got, calls = self.run_collect(cache)
+            self.assertEqual(calls, [m.name])
+            self.assertEqual(got, self.run_collect(None)[0])
+
+    def test_empty_results_are_not_remembered(self):
+        m = self.meetings[0]
+        (m / "Race_Results_x.json").write_text("0")
+        cache = {}
+        self.run_collect(cache)
+        self.assertEqual(self.run_collect(cache)[1], [m.name])
+
+    def test_offline_or_corrupt_after_first_read_still_raises(self):
+        m = self.meetings[0]
+        for src, exc in (("offline", MP.SnapshotArchiveOffline), ("corrupt", MP.SnapshotCorrupt)):
+            cache = {}
+            self.src.clear()
+            self.run_collect(cache)
+            self.assertIn(str(m), cache)
+            (m / f"_prediction_snapshots.{src}.json").write_text("x")      # 場次夾有嘢變
+            self.src[m.name] = src
+            with self.assertRaises(exc):
+                self.run_collect(cache, fail_offline=True)
+
+    def test_change_during_read_is_not_remembered(self):
+        from unittest import mock
+        m, inner, cache = self.meetings[0], MP.collect_meeting, {}
+
+        def reading(platform, meeting, core=None):
+            got = inner(platform, meeting, core)
+            if meeting == m:                       # 讀完舊賽果、未記住之前先補齊
+                (m / "Race_Results_x.json").write_text("2 ")
+            return got
+
+        with mock.patch.object(MP, "collect_meeting", reading):
+            self.run_collect(cache)
+        self.assertNotIn(str(m), cache)
+        self.assertEqual(self.run_collect(cache)[0], self.run_collect(None)[0])
+
+    def test_unreadable_marker_means_read_again(self):
+        from unittest import mock
+        import wongchoi_paths
+        with mock.patch.object(wongchoi_paths, "prediction_snapshot_dir", side_effect=ValueError("symlink")):
+            cache = {}
+            self.run_collect(cache)
+            self.assertEqual(cache, {})
+
+    def test_hkjc_ignores_cache(self):
+        cache = {}
+        self.run_collect(cache, platform="hkjc")
+        self.assertEqual(cache, {})
+        self.assertEqual(len(self.run_collect(cache, platform="hkjc")[1]), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

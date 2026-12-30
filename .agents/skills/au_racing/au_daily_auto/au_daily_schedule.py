@@ -2436,9 +2436,10 @@ def step_benter_stage2(runlog: RunLog, review_day: date) -> None:
         if str(scripts) not in sys.path:
             sys.path.insert(0, str(scripts))
         import au_benter_stage2 as stage2
+        history_cache: dict = {}   # 補跑幾日共用，歷史場次只讀一次（K303）
         for day in stage2.retry_days(AU_RACING, review_day):
             try:
-                result = stage2.run_day(day)
+                result = stage2.run_day(day, history_cache=history_cache)
                 if result['status'] == 'offline':
                     runlog.warn(f"Benter shadow {day}: 資料離線，稍後重試")
                 runlog.step('benter-stage2', result['status'], detail=result)

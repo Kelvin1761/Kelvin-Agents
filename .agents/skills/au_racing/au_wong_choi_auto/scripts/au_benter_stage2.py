@@ -948,7 +948,8 @@ def _settle_places(day_s, meeting, races, results, predictions, results_path):
 
 
 def run_day(day: date | str, *, data_root: Path | None = None,
-            output_root: Path | None = None, log_root: Path | None = None) -> dict:
+            output_root: Path | None = None, log_root: Path | None = None,
+            history_cache: dict | None = None) -> dict:
     """Reconstruct only observable pre-cutoff inputs; never use results for the field."""
     import au_early_prices
     from au_bsp import LOG_ROOT
@@ -961,7 +962,7 @@ def run_day(day: date | str, *, data_root: Path | None = None,
         _status(out, day_s, 'offline')
         return {'day': day_s, 'status': 'offline', 'written': 0}
     try:
-        history, _ = model_probability.collect('au', root, until=day_s, fail_offline=True)
+        history, _ = model_probability.collect('au', root, until=day_s, fail_offline=True, cache=history_cache)
         # The filtering is repeated here as a defence against future changes to collect.
         prior = [r for r in engine_races(history) if r['date'] < day_s]
         prior = model_probability.current_model_races(

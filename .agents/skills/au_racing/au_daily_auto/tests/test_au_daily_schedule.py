@@ -2765,8 +2765,10 @@ def test_benter_retry_exception_does_not_skip_today(monkeypatch):
     from datetime import date
     from types import SimpleNamespace
     calls = []
-    def run_day(day):
+    caches = []
+    def run_day(day, history_cache=None):
         calls.append(day)
+        caches.append(history_cache)
         if day.day == 15:
             raise ValueError('retry failed')
         return {'day': str(day), 'status': 'ok'}
@@ -2775,6 +2777,7 @@ def test_benter_retry_exception_does_not_skip_today(monkeypatch):
     log = SimpleNamespace(warn=lambda *a: None, step=lambda *a, **k: None)
     S.step_benter_stage2(log, date(2026, 12, 16))
     assert calls == [date(2026, 12, 15), date(2026, 12, 16)]
+    assert caches[0] is not None and caches[0] is caches[1]   # 幾日共用同一份歷史（K303）
 
 def test_midday_waits_for_morning(monkeypatch, tmp_path):
     monkeypatch.setattr(S, "LOG_DIR", tmp_path)
