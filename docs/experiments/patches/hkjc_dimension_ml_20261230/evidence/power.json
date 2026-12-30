@@ -1,0 +1,130 @@
+{
+  "baseline": "engine",
+  "source_sha256": "eae8e457c6e158698ba3feacca06da7338cf9fae0660413b230da3fc2e704224",
+  "rows": 40010,
+  "races": 3321,
+  "strata": {
+    "broad": {
+      "rate_top3": 0.24970580134705425,
+      "alpha_per_point": 0.13276912745889627,
+      "delta_points": 0.804365475322123,
+      "runs": [
+        {
+          "seed": 0,
+          "verdict": "REJECT",
+          "dlogloss": [
+            -0.00012,
+            -0.00036,
+            0.00013
+          ],
+          "error": null
+        },
+        {
+          "seed": 1,
+          "verdict": "REJECT",
+          "dlogloss": [
+            -0.00021,
+            -0.00047,
+            3e-05
+          ],
+          "error": null
+        },
+        {
+          "seed": 2,
+          "verdict": "REJECT",
+          "dlogloss": [
+            -0.00022,
+            -0.00049,
+            4e-05
+          ],
+          "error": null
+        },
+        {
+          "seed": 3,
+          "verdict": "PASS",
+          "dlogloss": [
+            -0.00037,
+            -0.00063,
+            -0.00011
+          ],
+          "error": null
+        },
+        {
+          "seed": 4,
+          "verdict": "REJECT",
+          "dlogloss": [
+            -0.00021,
+            -0.00045,
+            5e-05
+          ],
+          "error": null
+        }
+      ],
+      "coverage": 0.5,
+      "gap_pp": 2,
+      "pass_rate": 0.2,
+      "qualifies": false
+    },
+    "debut": {
+      "rate_top3": 0.24970580134705425,
+      "alpha_per_point": 0.13276912745889627,
+      "delta_points": 0.7856503193290061,
+      "runs": [
+        {
+          "seed": 0,
+          "verdict": "REJECT",
+          "dlogloss": [
+            -1e-05,
+            -0.00011,
+            9e-05
+          ],
+          "error": null
+        },
+        {
+          "seed": 1,
+          "verdict": "REJECT",
+          "dlogloss": [
+            -5e-05,
+            -0.00016,
+            5e-05
+          ],
+          "error": null
+        },
+        {
+          "seed": 2,
+          "verdict": "REJECT",
+          "dlogloss": [
+            -6e-05,
+            -0.00016,
+            5e-05
+          ],
+          "error": null
+        },
+        {
+          "seed": 3,
+          "verdict": "REJECT",
+          "dlogloss": [
+            -9e-05,
+            -0.0002,
+            3e-05
+          ],
+          "error": null
+        },
+        {
+          "seed": 4,
+          "verdict": "REJECT",
+          "dlogloss": [
+            -0.0001,
+            -0.0002,
+            1e-05
+          ],
+          "error": null
+        }
+      ],
+      "coverage": 0.046613346663334165,
+      "gap_pp": 2,
+      "pass_rate": 0.0,
+      "qualifies": false
+    }
+  }
+}

@@ -183,6 +183,35 @@ def test_activation_plan_routes_colab_queue_runtime() -> None:
     assert activation_plan([".agents/scripts/tests/test_colab_followup.py"])["production_sync_domains"] == []
 
 
+def test_activation_plan_routes_central_job_root_scripts() -> None:
+    import re
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[4]
+    # 正常：每個 launchd run_*.sh／install_*.sh 直接跑嘅 .agents/scripts/*.py 都要有路由
+    found = set()
+    for sh in (root / ".agents/skills").rglob("*.sh"):
+        if sh.name.startswith(("run_", "install_")):
+            found.update(re.findall(r"\.agents/scripts/([A-Za-z0-9_]+\.py)", sh.read_text(encoding="utf-8")))
+    assert {"self_repair.py", "worktree_gc.py", "offsite_backup.py"} <= found   # 掃描冇失效
+    for name in sorted(found):
+        assert activation_plan([f".agents/scripts/{name}"])["production_sync_domains"] == ["au"], name
+    # 同目錄 import 嘅模組
+    for name in ("job_freshness", "self_repair_triage", "unsaved_work_audit", "offsite_receipt"):
+        assert activation_plan([f".agents/scripts/{name}.py"])["production_sync_domains"] == ["au"], name
+    # 矛盾／唔相關：測試、同名唔同目錄、文件、冇列名嘅工具都唔觸發
+    for path in (
+        ".agents/scripts/tests/test_self_repair.py",
+        ".agents/scripts/self_repair.md",
+        ".agents/scripts/sub/self_repair.py",
+        "other/.agents/scripts/self_repair.py",
+    ):
+        assert activation_plan([path])["production_sync_domains"] == [], path
+    # 重跑：同一輸入結果一致
+    paths = [".agents/scripts/self_repair.py", ".agents/scripts/cold_tier.py"]
+    assert activation_plan(paths) == activation_plan(paths + paths)
+
+
 def test_activation_plan_does_not_guess_for_unlisted_root_script() -> None:
     plan = activation_plan([".agents/scripts/unrelated_utility.py"])
 

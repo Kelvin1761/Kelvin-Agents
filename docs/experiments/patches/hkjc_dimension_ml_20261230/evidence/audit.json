@@ -1,0 +1,81 @@
+{
+  "rows": 40010,
+  "races": 3321,
+  "excluded": [
+    941,
+    1254
+  ],
+  "seasons": {
+    "2020": 835,
+    "2021": 834,
+    "2022": 829,
+    "2023": 823
+  },
+  "changed": {
+    "stability": {
+      "changed_runners": 2555,
+      "changed_races": 1787,
+      "score_levels": 4593
+    },
+    "race_shape": {
+      "changed_runners": 1,
+      "changed_races": 1,
+      "score_levels": 789
+    },
+    "horse_health": {
+      "changed_runners": 467,
+      "changed_races": 430,
+      "score_levels": 43
+    },
+    "distance_fit": {
+      "changed_runners": 2362,
+      "changed_races": 1698,
+      "score_levels": 4
+    },
+    "class_advantage": {
+      "changed_runners": 162,
+      "changed_races": 12,
+      "score_levels": 36
+    },
+    "sectional": {
+      "changed_runners": 0,
+      "changed_races": 0,
+      "score_levels": 4732
+    },
+    "form_line": {
+      "changed_runners": 0,
+      "changed_races": 0,
+      "score_levels": 24
+    },
+    "trackwork": {
+      "changed_runners": 0,
+      "changed_races": 0,
+      "score_levels": 1
+    },
+    "trainer_signal": {
+      "changed_runners": 16064,
+      "changed_races": 1378,
+      "score_levels": 2715
+    }
+  },
+  "jockey": {
+    "races": 3321,
+    "runners": 39939,
+    "named": 39939,
+    "claim_runners": 0,
+    "low": [
+      7325,
+      -1.985368087581782,
+      0.7807968413129734
+    ],
+    "high": [
+      4310,
+      2.4874387994472884,
+      1.422058671595474
+    ],
+    "chi2": 178.37870177321176,
+    "groups": 39,
+    "pairs": 54,
+    "correlation": 0.4449687181398556
+  }
+}

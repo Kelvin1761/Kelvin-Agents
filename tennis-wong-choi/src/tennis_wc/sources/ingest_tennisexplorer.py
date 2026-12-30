@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta
 import json
+import logging
 from zoneinfo import ZoneInfo
 
 from tennis_wc.store.db import get_connection
@@ -50,6 +51,7 @@ def ingest_tennisexplorer_results(
         "unmatched": 0,
         "ambiguous": 0,
         "errors": [],
+        "warnings": [],
     }
     for match_date in _date_range(start_date, end_date or start_date):
         summary["dates"] += 1
@@ -63,11 +65,12 @@ def ingest_tennisexplorer_results(
         stored = _store_results(match_date, results)
         for key in ("imported", "unmatched", "ambiguous"):
             summary[key] += stored[key]
+        summary["warnings"].extend(stored["warnings"])
     return summary
 
 
 def _store_results(match_date: str, results: list[ParsedResult]) -> dict:
-    counts = {"imported": 0, "unmatched": 0, "ambiguous": 0}
+    counts = {"imported": 0, "unmatched": 0, "ambiguous": 0, "warnings": []}
     if not results:
         return counts
     now = utc_now()
@@ -83,10 +86,12 @@ def _store_results(match_date: str, results: list[ParsedResult]) -> dict:
         fixtures = conn.execute(
             f"""
             SELECT m.id, m.player_a_id, m.player_b_id, m.start_time_utc,
-                   pa.name AS player_a_name, pb.name AS player_b_name
+                   pa.name AS player_a_name, pb.name AS player_b_name,
+                   t.name AS tournament_name
             FROM matches m
             JOIN players pa ON pa.id = m.player_a_id
             JOIN players pb ON pb.id = m.player_b_id
+            LEFT JOIN tournaments t ON t.id = m.tournament_id
             WHERE m.match_date IN ({",".join("?" for _ in window)})
             """,
             tuple(window),
@@ -96,9 +101,17 @@ def _store_results(match_date: str, results: list[ParsedResult]) -> dict:
             return counts
         # 後備只准用已經過咗開波時間嘅場次：未打嘅波唔會有賽果。
         fixtures = [f for f in fixtures if _start_fits_source_day(f["start_time_utc"], match_date, POSTPONED_SLACK)]
-        same_day = [f for f in fixtures if _start_fits_source_day(f["start_time_utc"], match_date)]
         for result in results:
-            fixture, direction, verdict = _pick_fixture(result, fixtures, same_day)
+            # I526 最源頭：賽果 draw_kind 同場次類型明確唔符就唔入候選；draw_kind 不明照舊
+            pool = [f for f in fixtures if _draw_fits(result, f)]
+            same_day = [f for f in pool if _start_fits_source_day(f["start_time_utc"], match_date)]
+            fixture, direction, verdict = _pick_fixture(result, pool, same_day)
+            if verdict == "clash":
+                line = (f"tennisexplorer {match_date}: {result.player_a_name} v {result.player_b_name} "
+                        f"同日場次 {fixture[0]} 同較早場次 {fixture[1]} 都夾，唔揀，留待下次")
+                counts["warnings"].append(line)
+                logging.getLogger(__name__).warning(line)
+                verdict = "ambiguous"
             if verdict != "ok":
                 counts[verdict] += 1
                 continue
@@ -153,6 +166,21 @@ def _start_fits_source_day(start_time_utc, match_date: str, late_slack=LATE_STAR
     return day_start - late_slack <= start < day_end + EARLY_START_SLACK
 
 
+def _fixture_draw_kind(fixture) -> str:
+    """場次類型：同 daily_view._is_doubles 一樣（賽事名有 Doubles 或球員名係 A/B 組合）。"""
+    if ("doubles" in str(fixture["tournament_name"] or "").lower()
+            or "/" in str(fixture["player_a_name"] or "") or "/" in str(fixture["player_b_name"] or "")):
+        return "DOUBLES"
+    return "SINGLES"
+
+
+def _draw_fits(result: ParsedResult, fixture) -> bool:
+    """I526：賽果 draw_kind 明確（SINGLES／DOUBLES）先比；不明 = 照舊唔當錯。"""
+    if result.draw_kind not in ("SINGLES", "DOUBLES"):
+        return True
+    return _fixture_draw_kind(fixture) == result.draw_kind
+
+
 def _pick_fixture(result: ParsedResult, fixtures, same_day) -> tuple:
     """先喺開波時間吻合嘅場次搵；完全冇先用返原定較早、之後先打嘅場次。
 
@@ -162,7 +190,25 @@ def _pick_fixture(result: ParsedResult, fixtures, same_day) -> tuple:
     # 未知開波時間 ≠ 確認同日：揀中呢種就要同改期候選一齊過歧義檢查，唔准反超有時間嘅場次。
     if picked[2] == "unmatched" or (picked[2] == "ok" and _start_time(picked[0]["start_time_utc"]) is None):
         return _best_fixture(result, fixtures)
+    if picked[2] == "ok":
+        # I526 撞期：較早場次（改期候選）都過門檻兼同類型 = 兩日都可能，唔理分差，唔揀
+        same_ids = {f["id"] for f in same_day}
+        kind = _fixture_draw_kind(picked[0])
+        for rival in fixtures:
+            if (rival["id"] not in same_ids and _fixture_draw_kind(rival) == kind
+                    and _pair_score(result, rival)[0] >= MIN_PAIR_SCORE):
+                return (picked[0]["id"], rival["id"]), None, "clash"
     return picked
+
+
+def _pair_score(result: ParsedResult, fixture) -> tuple:
+    return match_pair_score(
+        result.player_a_name,
+        result.player_b_name,
+        fixture["player_a_name"],
+        fixture["player_b_name"],
+        preserve_ambiguous_score=True,
+    )
 
 
 def _best_fixture(result: ParsedResult, fixtures) -> tuple:
@@ -171,13 +217,7 @@ def _best_fixture(result: ParsedResult, fixtures) -> tuple:
     best_direction = None
     runner_up = 0.0
     for fixture in fixtures:
-        score, direction = match_pair_score(
-            result.player_a_name,
-            result.player_b_name,
-            fixture["player_a_name"],
-            fixture["player_b_name"],
-            preserve_ambiguous_score=True,
-        )
+        score, direction = _pair_score(result, fixture)
         if score > best_score:
             runner_up = best_score
             best, best_score, best_direction = fixture, score, direction

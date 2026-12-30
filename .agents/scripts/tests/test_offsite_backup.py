@@ -964,6 +964,99 @@ def _health_offsite(st: dict):
     return proc.returncode, proc.stdout
 
 
+def _put_attempt(tmp_path, day, num, rec):
+    """寫一份 attempt；dict 會補齊 offsite_receipt 要求嘅時間欄（started_at 同日、completed_at 之後）。"""
+    import json
+    d = tmp_path / "control" / "runs" / "central" / day / "offsite-backup"
+    d.mkdir(parents=True, exist_ok=True)
+    if isinstance(rec, dict):
+        rec = {"started_at": f"{day}T01:00:00+00:00", "status": rec.get("state"), **rec}
+        if rec["state"] != "running":
+            rec.setdefault("completed_at", f"{day}T02:00:00+00:00")
+        rec = json.dumps(rec)
+    (d / f"attempt-{num}.json").write_text(rec)
+    return d / f"attempt-{num}.json"
+
+
+def _status_env(monkeypatch, tmp_path, with_state=False, attempt=None, state_bytes=None):
+    """本機造 state／attempt，status() 只讀本機。attempt = (日, 號, dict)。"""
+    import json
+    key = tmp_path / "k.key"
+    key.write_text("secret-key\n")
+    cfg = {"backend": f"local:{tmp_path / 'remote'}", "key_file": str(key)}
+    (tmp_path / "offsite.json").write_text(json.dumps(cfg))
+    monkeypatch.setattr(ob, "CONFIG", tmp_path / "offsite.json")
+    monkeypatch.setattr(ob, "STATE", tmp_path / "state.json")
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path / "control"))
+    if state_bytes is not None:
+        (tmp_path / "state.json").write_bytes(state_bytes)
+    elif with_state:
+        ident = json.dumps([cfg["backend"], ob._key_fingerprint(key)], separators=(",", ":"))
+        prof = {"backend": cfg["backend"], "last_success": "2026-12-29T00:00:00+00:00"}
+        (tmp_path / "state.json").write_text(json.dumps({"profiles": {ident: prof}}))
+    if attempt:
+        _put_attempt(tmp_path, *attempt)
+    return _utc("2026-12-29 12:00")
+
+
+def test_status_local_state_fields_normal_not_flagged(monkeypatch, tmp_path):
+    now = _status_env(monkeypatch, tmp_path, with_state=True, attempt=("2026-12-29", 1, {"state": "ok"}))
+    st = ob.status(now=now)
+    assert (st["state_valid"], st["last_attempt_state"]) == (True, "ok")
+    assert "publication_pending" not in st             # 本機分唔到，唔輸出
+    rc, out = _health_offsite(st)
+    assert "❌" not in out and "publication_pending" not in out
+
+
+def test_status_missing_data_is_not_flagged(monkeypatch, tmp_path):
+    now = _status_env(monkeypatch, tmp_path)           # 冇 state、冇 attempt
+    st = ob.status(now=now)
+    assert st["state_valid"] is None and st["last_attempt_state"] is None
+    _, out = _health_offsite(st)
+    assert "狀態檔無法核實" not in out and "最近一次執行" not in out
+
+
+def test_status_corrupt_state_flags(monkeypatch, tmp_path):
+    now = _status_env(monkeypatch, tmp_path, state_bytes=b"{not json")
+    st = ob.status(now=now)
+    assert st["state_valid"] is False
+    rc, out = _health_offsite(st)
+    assert rc == 20 and "state_valid=false" in out
+
+
+def test_status_non_utf8_state_does_not_crash(monkeypatch, tmp_path):
+    now = _status_env(monkeypatch, tmp_path, state_bytes=b'{"a": "\xff\xfe"}')
+    st = ob.status(now=now)                            # 唔可以拋 UnicodeDecodeError
+    assert st["state_valid"] is False
+
+
+@pytest.mark.parametrize("s2,s10,expect", [("ok", "failed", "failed"), ("failed", "ok", "ok")])
+def test_status_attempt_numeric_order_uses_receipt(monkeypatch, tmp_path, s2, s10, expect):
+    """attempt-2 同 attempt-10 狀態相反：要揀 10（數值），字串排序會揀 2。舊日紀錄唔影響。"""
+    now = _status_env(monkeypatch, tmp_path, attempt=("2026-12-28", 1, {"state": "failed" if expect == "ok" else "ok"}))
+    _put_attempt(tmp_path, "2026-12-29", 2, {"state": s2})
+    _put_attempt(tmp_path, "2026-12-29", 10, {"state": s10})
+    st = ob.status(now=now)
+    assert st["last_attempt_state"] == expect
+    rc, out = _health_offsite(st)
+    if expect == "failed":
+        assert rc == 20 and "最近一次執行狀態：failed" in out
+    else:
+        assert "最近一次執行狀態" not in out
+
+
+def test_status_running_alive_vs_dead_pid_and_unreadable_attempt(monkeypatch, tmp_path):
+    now = _status_env(monkeypatch, tmp_path, with_state=True,
+                      attempt=("2026-12-29", 1, {"state": "running", "pid": os.getpid()}))
+    assert ob.status(now=now)["last_attempt_state"] == "running"
+    f = _put_attempt(tmp_path, "2026-12-29", 1, {"state": "running", "pid": 99999999})   # 中途被殺
+    assert ob.status(now=now)["last_attempt_state"] == "invalid"
+    f.write_text("garbage")
+    assert ob.status(now=now)["last_attempt_state"] == "invalid"
+    # 重跑：status 冇副作用，連續兩次一樣
+    assert ob.status(now=now) == ob.status(now=now)
+
+
 # 悉尼：2026-12 係夏令（UTC+11）；2027-04-04 星期日 03:00 轉返標準時間（UTC+10）；2027-10-03 星期日 02:00 轉夏令。
 @pytest.mark.parametrize("drill_at,now,overdue", [
     (None, "2026-12-28 10:00", None),                     # 從未演練：照舊寫法（只報未做過，唔計逾期）

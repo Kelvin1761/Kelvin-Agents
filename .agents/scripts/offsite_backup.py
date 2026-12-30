@@ -1057,8 +1057,43 @@ def _drill_due(now: datetime) -> datetime:
         day -= timedelta(days=7)
 
 
+def _state_valid() -> bool | None:
+    """狀態檔：冇檔 = None（未跑過，唔當壞）；讀唔到／唔係 JSON object = False。淨讀本機。"""
+    try:
+        raw = STATE.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):      # 含 UnicodeDecodeError（非 UTF-8）
+        return False
+    try:
+        return isinstance(json.loads(raw), dict)
+    except ValueError:
+        return False
+
+
+def _last_attempt_state(now: datetime) -> str | None:
+    """最近一次 attempt（用 offsite_receipt.latest，同 job_freshness 同一套）：ok／failed／running／invalid；
+    冇紀錄 = None。只補一樣：running 但 pid 已死 = 中途被殺，當 invalid。"""
+    from offsite_receipt import latest
+    root = Path(os.environ.get("WONGCHOI_CONTROL_STATE_ROOT", HOME / "WongChoiData" / "WongChoiControl"))
+    rec = latest(root, now.timestamp())
+    if rec is None:
+        return None
+    if rec["state"] != "running":
+        return rec["state"]
+    try:
+        pid = json.loads(Path(rec["path"]).read_text(encoding="utf-8")).get("pid")
+        os.kill(int(pid), 0)
+    except PermissionError:
+        return "running"                # 活住但屬別人
+    except (OSError, ValueError, TypeError, OverflowError, AttributeError):
+        return "invalid"
+    return "running"
+
+
 def status(now: datetime | None = None) -> dict:
-    """健康檢查用：configured／fresh／drill（drill_overdue：未演練過 = None，照舊由 last_drill_ok 報）。"""
+    """健康檢查用：configured／fresh／drill（drill_overdue：未演練過 = None，照舊由 last_drill_ok 報）。
+    state_valid／last_attempt_state 由本機檔案得出。"""
     now = now or datetime.now(timezone.utc)
     state = read_state()
     prof = None
@@ -1076,6 +1111,8 @@ def status(now: datetime | None = None) -> dict:
            "last_drill_ok": (drill or {}).get("ok"),
            "last_drill_at": (drill or {}).get("at"),
            "last_drill_backup_incomplete": bool((drill or {}).get("backup_incomplete"))}
+    out["state_valid"] = _state_valid()
+    out["last_attempt_state"] = _last_attempt_state(now)
     if out["last_success"]:
         age = (now - datetime.fromisoformat(out["last_success"])).total_seconds() / 3600
         out["age_hours"] = round(age, 1)

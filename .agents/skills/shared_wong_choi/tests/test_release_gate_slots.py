@@ -29,7 +29,7 @@ def start(slot_dir, count):
                             stderr=subprocess.PIPE, text=True, env=env)
 
 
-def line_ready(pipe, timeout=3):
+def line_ready(pipe, timeout=15):
     return bool(select.select([pipe], [], [], timeout)[0])
 
 

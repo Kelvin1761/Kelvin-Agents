@@ -767,8 +767,6 @@ bad = False
 warn = False
 if s.get("state_valid") is False:
     print("  ❌ 狀態檔無法核實（state_valid=false）"); bad = True
-if s.get("publication_pending"):
-    print("  ❌ 上一次備份發布未完成（publication_pending）"); bad = True
 attempt_state = s.get("last_attempt_state")
 if attempt_state in ("failed", "invalid"):
     print(f"  ❌ 最近一次執行狀態：{attempt_state}"); bad = True

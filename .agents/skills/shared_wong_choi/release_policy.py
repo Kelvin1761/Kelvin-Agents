@@ -92,6 +92,25 @@ _NBA_ROOT_RUNTIME_PREFIXES = (".agents/scripts/nba_ml/",)
 # and synced nothing. Central jobs share the AU lane, as central_wong_choi does.
 _COLAB_ROOT_RUNTIME_PREFIX = ".agents/scripts/colab_"
 
+# Other `.agents/scripts/*.py` run directly by central launchd jobs (run_*.sh
+# under central_wong_choi/scripts, install_offsite_backup.sh, the per-domain
+# wongchoi_self_update call) plus the same-directory modules they import.
+# Exact names only: unrelated tooling beside them must not trigger a sync.
+_CENTRAL_ROOT_RUNTIME_PATHS = frozenset(
+    f".agents/scripts/{name}.py"
+    for name in (
+        # executed directly
+        "wongchoi_self_update", "offsite_backup", "offload_prediction_snapshots",
+        "cold_tier", "compress_data_root", "worktree_gc", "weekly_scorecard",
+        "research_supply", "data_health_daily", "codex_delegate",
+        "missed_slot_catchup", "self_repair",
+        # imported from the same directory by the above
+        "unsaved_work_audit", "job_freshness", "self_repair_triage",
+        "self_repair_shadow", "self_repair_classify", "offsite_receipt",
+        "au_postrun_health", "fixed_quote_health", "experiment_branch_audit",
+    )
+)
+
 
 def _normalise(path: str) -> str:
     raw = path.replace("\\", "/")
@@ -191,6 +210,8 @@ def activation_plan(paths: Iterable[str]) -> dict:
         if lowered.startswith(_NBA_ROOT_RUNTIME_PREFIXES):
             domains.add("nba")
         if lowered.startswith(_COLAB_ROOT_RUNTIME_PREFIX) and lowered.endswith(".py"):
+            domains.add("au")
+        if lowered in _CENTRAL_ROOT_RUNTIME_PATHS:
             domains.add("au")
         if any(
             marker in lowered
