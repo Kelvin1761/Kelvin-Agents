@@ -13,6 +13,7 @@ from hkjc_result_position import result_position, is_dead_heat, normalize_horse_
 
 HK = ZoneInfo("Asia/Hong_Kong")
 WIN_CODE_VERSION = 'hkjc-win-code-v2'
+POST_TIME_SWITCH_DAY = '2026-12-31'  # I529：官方推遲開跑就用最後時間，唔再成場剔
 HKJC_WIN_V2_SWITCH_DAY = '2026-12-20'
 SCRATCH_CODES = frozenset({'WV', 'WV-A', 'WX', 'WX-A', 'SCR'})
 
@@ -455,12 +456,15 @@ def compute_stage2(arm, meeting, race, cutoff):
     return {'names': names, 'f': f, 'pi': pi, 'p': p, 'quote': quote}
 
 
-def scoring_candidates(snapshot_root, *, as_of=None, reject_conflicts=True):
-    """Return verified T-10 candidates, excluding races with conflicting post times."""
+def scoring_candidates(snapshot_root, *, as_of=None, conflicts=None):
+    """Return verified T-10 candidates, using each race's latest sealed post time.
+
+    ``conflicts``（可選 set）會收到因開跑時間有衝突而成場剔走嘅場號。
+    """
     from learning_racing_time import sealed_race_times
     from wongchoi_paths import is_snapshot_staging_dir
 
-    candidates = {}
+    candidates, seen = {}, {}
     for manifest_path in sorted(snapshot_root.glob('*/manifest.json')) if snapshot_root else []:
         if is_snapshot_staging_dir(manifest_path.parent):
             continue
@@ -475,6 +479,11 @@ def scoring_candidates(snapshot_root, *, as_of=None, reject_conflicts=True):
             raw = (manifest_path.parent / 'Race_Start_Times.sealed.json').read_bytes()
             if hashlib.sha256(raw).hexdigest() != entries['Race_Start_Times.sealed.json']:
                 continue
+            # 開跑時間證據唔靠評分檔：冇嗰場評分檔嘅快照都可以證明官方改咗時間
+            for key in json.loads(raw)['races']:
+                times = sealed_race_times(raw, manifest['created_at'], int(key))
+                if times:
+                    seen.setdefault(int(key), []).append((created, times[0]))
             for logic in manifest_path.parent.glob('Race_*_Logic.json'):
                 number = int(logic.name.split('_')[1])
                 logic_bytes = logic.read_bytes()
@@ -486,12 +495,34 @@ def scoring_candidates(snapshot_root, *, as_of=None, reject_conflicts=True):
                 candidates.setdefault(number, []).append((created, times[0], logic, manifest_path, logic_bytes))
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
-    return unambiguous_candidates(candidates) if reject_conflicts else candidates
+    kept = resolve_post_times(candidates, seen)
+    if conflicts is not None:
+        conflicts.update(candidates.keys() - kept.keys())
+    return kept
 
 
-def unambiguous_candidates(candidates):
-    return {number: rows for number, rows in candidates.items()
-            if len({row[1] for row in rows}) == 1}
+def resolve_post_times(candidates, seen):
+    """每場揀一個開跑時間，只留寫住嗰個時間嘅快照，咁時間同證據一定係同一份。
+
+    ``seen`` 係全部驗證過嘅（建立時間, 開跑時間），包括過咗截點、唔可以用嚟評分嘅快照。
+    由 POST_TIME_SWITCH_DAY 起只接受官方一路推遲：用截點前最後嘅時間。任何一張將時間改早、
+    或者同一刻有兩個時間，就成場剔，免得用咗已經過時嘅截點。之前嘅賽日照舊規則，唔補封舊場。
+    """
+    kept = {}
+    for number, rows in candidates.items():
+        times = {row[1] for row in rows}
+        if min(times).astimezone(HK).date().isoformat() < POST_TIME_SWITCH_DAY:
+            if len(times) == 1:
+                kept[number] = rows
+            continue
+        history = sorted(set(seen[number]))
+        if any(b[1] < a[1] or (b[0] == a[0] and b[1] != a[1]) for a, b in zip(history, history[1:])):
+            continue
+        post = max(start for created, start in history if created <= start - timedelta(minutes=10))
+        rows = [row for row in rows if row[1] == post]
+        if rows:   # 最後時間嗰張冇評分檔：唔退返用舊時間
+            kept[number] = rows
+    return kept
 
 
 def run_for_meeting(meeting_dir: Path, *, data_root: Path | None = None) -> dict:
@@ -515,9 +546,9 @@ def run_for_meeting(meeting_dir: Path, *, data_root: Path | None = None) -> dict
     except SnapshotArchiveOffline:
         snapshot_root = None
         report['skipped'].append({'reason': 'snapshot_offline'})
-    all_candidates = scoring_candidates(snapshot_root, reject_conflicts=False)
-    snapshot_candidates = unambiguous_candidates(all_candidates)
-    for number in all_candidates.keys() - snapshot_candidates.keys():
+    conflicts = set()
+    snapshot_candidates = scoring_candidates(snapshot_root, conflicts=conflicts)
+    for number in sorted(conflicts):
         report['skipped'].append({'race': number, 'reason': 'conflicting_post_times'})
     races = {str(number): max(rows, key=lambda row: row[0])
              for number, rows in snapshot_candidates.items()}

@@ -44,10 +44,18 @@ class Stages:
             status = "failed"
             if not source:
                 raise
-            self.errors.append({"source": label, "error": f"{type(exc).__name__}: {exc}"})
             report = getattr(exc, "report", None)
             if label in ("rankings_atp", "rankings_wta") and isinstance(report, dict):
                 self.imports[label] = {"imported_rows": report.get("imported_rows"), "held_rows": len(report.get("held") or [])}
+                from tennis_wc.sources.ingest_rankings import RankingIdentityHoldError
+                imported = report.get("imported_rows")
+                # 安全嘅行已入庫，只係少數球員身份撞名扣起：記降級，唔當來源失敗。
+                # 0／None 入庫即係冇嘢可用，照舊當失敗。
+                if isinstance(exc, RankingIdentityHoldError) and type(imported) is int and imported > 0:
+                    status = "degraded"
+                    self.warnings.append(_ranking_identity_summary(label, report.get("held") or []))
+                    return None
+            self.errors.append({"source": label, "error": f"{type(exc).__name__}: {exc}"})
             return None
         finally:
             self.timings.append({"stage": label, "status": status,
@@ -61,6 +69,18 @@ class Stages:
             self.imports[label] = {key: result.get(key) for key in ("matches", "player_rows", "ranking_rows", "held_identity_conflicts")}
         self.warnings.extend(_degradations(label, result))
         return result
+
+
+def _ranking_identity_summary(label: str, held: list) -> dict:
+    """Same shape as the history ``identity_conflicts_summary`` below, so monitor / health readers count it."""
+    counts: dict = {}
+    for row in held:
+        row = row if isinstance(row, dict) else {}
+        key = (str(row.get("provider_player_id")), None, str(row.get("player_name")))
+        counts[key] = counts.get(key, 0) + 1
+    return {"source": label, "warning": "identity_conflicts_summary", "held_identity_conflicts": len(held),
+            "held_by_identity": [{"provider_id": k[0], "old_name": k[1], "new_name": k[2], "count": n}
+                                 for k, n in counts.items()]}
 
 
 def _degradations(label: str, result) -> list[dict]:

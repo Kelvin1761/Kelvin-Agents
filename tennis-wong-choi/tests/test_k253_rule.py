@@ -495,6 +495,22 @@ def test_cap3_frozen_verdict_prevents_reopening(mem):
     assert S.record(mem, '2026-12-30', '21:00', NOW, candidates=[cand(1, 1)], state=state)['cap3'] == []
 
 
+def test_cap3_broken_state_stops_but_is_not_called_frozen(mem):
+    broken = {'cap3:250': {'verdict': 'CONTINUE_TO_600'}}   # 殘缺：共用驗證器判無效
+    assert not F.frozen_core().check(broken['cap3:250'], F.shadow_spec(250)).valid
+    note = S.stop_note(S.ARMS['cap3'], broken, as_of='2026-12-30')
+    assert note == "判決紀錄唔齊，待核對，暫停收新注" and "凍結" not in note
+    # 停收行為唔變
+    _cap3_rows(mem, 10)
+    assert S.record(mem, '2026-12-30', '21:00', NOW, candidates=[cand(1, 1)], state=broken)['cap3'] == []
+    # 有效凍結判決照舊寫「判決凍結後唔再收」
+    sample = [[i, 'WON' if i < 125 else 'LOST', 1.0 if i < 125 else -1.0] for i in range(250)]
+    perf = F.performance([{'result_status': x[1], 'unit_profit': x[2]} for x in sample])
+    valid = {'cap3:250': {'settled': 250, 'sample': sample, 'performance': perf,
+                          'verdict': 'CONTINUE_TO_600', 'message': 'm'}}
+    assert "判決凍結後唔再收新注" in S.stop_note(S.ARMS['cap3'], valid, as_of='2026-12-30')
+
+
 def test_k253_before_boundary_preserves_old_tier_and_rule(db, monkeypatch):
     monkeypatch.setattr(F, 'RULE', F.K253_RULE)
     pool = [cand(10, 2), cand(11, 1)]
@@ -518,6 +534,21 @@ def test_inventory_qualifying_does_not_include_quarterfinal(monkeypatch):
     assert inventory._qualifying('Qualifying')
     assert not inventory._qualifying('Quarterfinal')
     assert not inventory._qualifying(None)
+
+
+@pytest.mark.parametrize("code_has_result,expected", [(True, 1), (False, 0)])
+def test_inventory_history_duplicate_needs_code_match_result(db, monkeypatch, code_has_result, expected):
+    from collections import Counter
+    from pathlib import Path
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / 'docs/experiments/patches/tennis_k253_rule_20261228'))
+    import inventory
+    per_t = {5: {"name": "801-2026", "tiers": Counter(), "months": Counter()}}
+    match_info = {5: {"tournament_id": 5, "player_a_id": 1, "player_b_id": 2, "match_date": "2026-12-30"}}
+    # 編號場冇盤口冇預測、正名孿生場有盤口；只有編號場自己有賽果先算歷史重複行
+    out, = inventory._internal_codes(db, per_t, match_info, {1}, {5} if code_has_result else set(),
+                                     set(), set(), set(), 0.8)
+    assert out["history_duplicate_rows"] == expected
+    assert out["with_results"] == int(code_has_result) and out["with_odds"] == 0
 
 
 def test_request_inventory_distinguishes_preclose(monkeypatch):

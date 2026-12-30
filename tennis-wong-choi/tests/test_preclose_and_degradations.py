@@ -336,7 +336,52 @@ def test_partial_ranking_import_counts_survive_stage_exception():
         raise RankingIdentityHoldError(report)
     stages.run("rankings_atp", ingest)
     assert stages.imports["rankings_atp"] == {"imported_rows": 94, "held_rows": 6}
-    assert stages.errors[0]["source"] == "rankings_atp"
+
+
+def test_ranking_identity_holds_with_imported_rows_are_degraded_not_failed():
+    from tennis_wc import monitor
+    from tennis_wc.run import Stages
+    from tennis_wc.sources.ingest_rankings import RankingIdentityHoldError
+
+    held = [{"provider_player_id": "W1", "player_name": "A B", "tour": "WTA", "error": "conflict"}] * 2 + [
+        {"provider_player_id": "W2", "player_name": "C D", "tour": "WTA", "error": "conflict"}]
+    report = {"imported_rows": 97, "held": held, "raw_response_id": 1, "hold_response_id": 2}
+    stages = Stages()
+    stages.run("rankings_wta", lambda: (_ for _ in ()).throw(RankingIdentityHoldError(report)))
+    assert stages.errors == []
+    assert stages.timings[-1] == {"stage": "rankings_wta", "status": "degraded", "seconds": stages.timings[-1]["seconds"]}
+    assert stages.imports["rankings_wta"] == {"imported_rows": 97, "held_rows": 3}
+    assert stages.warnings == [{"source": "rankings_wta", "warning": "identity_conflicts_summary",
+                                "held_identity_conflicts": 3, "held_by_identity": [
+                                    {"provider_id": "W1", "old_name": None, "new_name": "A B", "count": 2},
+                                    {"provider_id": "W2", "old_name": None, "new_name": "C D", "count": 1}]}]
+    # 同歷史來源嘅 summary 一樣格式，monitor 計得到。
+    assert monitor.diagnostic_warning_counts(stages.warnings)["held_identity_conflicts_total"] == 3
+
+
+@pytest.mark.parametrize("imported", [0, None])
+def test_ranking_identity_holds_without_imported_rows_still_fail(imported):
+    from tennis_wc.run import Stages
+    from tennis_wc.sources.ingest_rankings import RankingIdentityHoldError
+
+    report = {"imported_rows": imported, "held": [{"error": "conflict"}], "raw_response_id": 1, "hold_response_id": 2}
+    stages = Stages()
+    stages.run("rankings_atp", lambda: (_ for _ in ()).throw(RankingIdentityHoldError(report)))
+    assert stages.errors[0]["source"] == "rankings_atp" and stages.warnings == []
+    assert stages.timings[-1]["status"] == "failed"
+    assert stages.imports["rankings_atp"]["held_rows"] == 1
+
+
+def test_other_ranking_exception_with_report_still_fails():
+    from tennis_wc.run import Stages
+
+    class Other(RuntimeError):
+        report = {"imported_rows": 50, "held": [{"error": "x"}]}
+
+    stages = Stages()
+    stages.run("rankings_atp", lambda: (_ for _ in ()).throw(Other("boom")))
+    assert stages.errors[0]["error"].startswith("Other:") and stages.warnings == []
+    assert stages.timings[-1]["status"] == "failed"
 
 
 def test_string_errors_in_stage_result_become_warnings():

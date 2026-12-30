@@ -156,7 +156,7 @@ def _internal_codes(conn, per_t, match_info, with_odds, with_results, with_pred,
                     pair_names[t[0]] += 1
                 # 重複行：編號嗰行只有賽果、冇盤口冇預測，同場正名嗰行有
                 twin_live = any(int(x["id"]) in with_odds or int(x["id"]) in with_pred for x in named)
-                if mid not in with_odds and mid not in with_pred and twin_live:
+                if mid in with_results and mid not in with_odds and mid not in with_pred and twin_live:
                     history_dup += 1
                 if len(examples) < 5:
                     x = named[0]

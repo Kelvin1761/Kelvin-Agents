@@ -702,6 +702,83 @@ def test_conflicting_post_times_skip_preview_and_win_seal(tmp_path, monkeypatch)
     assert {'race': 1, 'reason': 'conflicting_post_times'} in report['skipped']
 
 
+def _resolve(day, *pairs):
+    from datetime import timedelta
+    seen = [(m.timestamp(f'{day}T{c}:00+08:00'), m.timestamp(f'{day}T{p}:00+08:00')) for c, p in pairs]
+    rows = [(c, p, i) for i, (c, p) in enumerate(seen) if c <= p - timedelta(minutes=10)]
+    kept = m.resolve_post_times({6: rows}, {6: seen})
+    return [row[2] for row in kept[6]] if 6 in kept else None
+
+
+def test_postponed_race_uses_latest_sealed_time_from_switch_day():
+    new = '2026-12-31'
+    assert _resolve(new, ('20:55', '21:15'), ('08:00', '21:10'), ('20:51', '21:15')) == [0, 2]
+    # 過咗原截點先再推遲：保守用截點前嗰個時間
+    assert _resolve(new, ('08:00', '21:10'), ('21:14', '21:20')) == [0]
+    # 改早、先遲後早、早咗又遲返、截點後先改早、同刻兩個時間：全部成場剔
+    for pairs in ([('08:00', '21:15'), ('20:51', '21:10')],
+                  [('08:00', '21:10'), ('20:25', '21:15'), ('21:01', '21:10')],
+                  [('08:00', '21:15'), ('20:25', '21:10'), ('20:40', '21:15')],
+                  [('08:00', '21:15'), ('21:01', '21:10')],
+                  [('20:51', '21:10'), ('20:51', '21:15')]):
+        assert _resolve(new, *pairs) is None, pairs
+    # 截點前最後時間嗰張冇評分檔：剔，唔退返舊時間
+    at = lambda clock: m.timestamp(f'{new}T{clock}:00+08:00')
+    scored = [(at('18:10'), at('21:00')), (at('20:33'), at('21:05'))]
+    assert m.resolve_post_times({6: scored}, {6: scored + [(at('20:44'), at('21:10'))]}) == {}
+    # 切換日之前一字不變
+    assert _resolve('2026-12-30', ('08:00', '21:10'), ('20:51', '21:15')) is None
+    assert _resolve('2026-12-30', ('08:00', '21:15'), ('21:01', '21:15'), ('21:06', '21:10')) == [0, 1]
+
+
+def test_postponed_race_seals_win_and_place_with_the_new_time(tmp_path, monkeypatch):
+    import hashlib
+    import shutil
+    import hkjc_benter_place as place
+    monkeypatch.setattr(m, 'POST_TIME_SWITCH_DAY', '2026-12-16')
+    import hkjc_benter_stage2 as imported_stage
+    monkeypatch.setattr(imported_stage, 'POST_TIME_SWITCH_DAY', '2026-12-16')
+    meeting = _integration_meeting(tmp_path, monkeypatch)
+    snap = meeting / 'Prediction_Snapshots' / 'one'
+    old_post = json.loads((snap / 'Race_Start_Times.sealed.json').read_text())['races']['1']
+    earlier = snap.parent / 'zero'
+    shutil.copytree(snap, earlier)
+    from datetime import timedelta
+    before = (m.timestamp(old_post) - timedelta(minutes=5)).isoformat()
+    manifest = json.loads((earlier / 'manifest.json').read_text())
+    created = (m.timestamp(manifest['created_at']) - timedelta(minutes=5)).isoformat()
+    times = json.loads((earlier / 'Race_Start_Times.sealed.json').read_text())
+    times['races']['1'] = before
+    times['decision_at'] = manifest['created_at'] = created
+    (earlier / 'Race_Start_Times.sealed.json').write_text(json.dumps(times))
+    for entry in manifest['files']:
+        entry['sha256'] = hashlib.sha256((earlier / entry['name']).read_bytes()).hexdigest()
+    (earlier / 'manifest.json').write_text(json.dumps(manifest))
+    received = []
+    monkeypatch.setattr(place, 'run_for_meeting', lambda meeting, day, venue, output, races, *a, **k: received.append(races))
+    assert m.run_for_meeting(meeting, data_root=tmp_path)['sealed'] == 1
+    seal = m._read_records(tmp_path / 'HKJC_Benter_Stage2.jsonl')[0]
+    assert m.timestamp(seal['post_time']) == m.timestamp(old_post)
+    assert Path(seal['snapshot_path']).name == 'one'
+    assert [row[2].parent.name for row in received[0]['1']] == ['one']
+
+    # 之後一張冇評分檔、但將時間改早嘅快照，都要令成場剔走
+    late = snap.parent / 'late'
+    shutil.copytree(earlier, late)
+    for logic in late.glob('Race_*_Logic.json'):
+        logic.unlink()
+    manifest = json.loads((late / 'manifest.json').read_text())
+    manifest['files'] = [e for e in manifest['files'] if not e['name'].endswith('_Logic.json')]
+    times = json.loads((late / 'Race_Start_Times.sealed.json').read_text())
+    times['decision_at'] = manifest['created_at'] = (m.timestamp(old_post) - timedelta(minutes=9)).isoformat()
+    (late / 'Race_Start_Times.sealed.json').write_text(json.dumps(times))
+    for entry in manifest['files']:
+        entry['sha256'] = hashlib.sha256((late / entry['name']).read_bytes()).hexdigest()
+    (late / 'manifest.json').write_text(json.dumps(manifest))
+    conflicts = set()
+    assert m.scoring_candidates(snap.parent, conflicts=conflicts) == {} and conflicts == {1}
+
+
 def test_backfill_before_switch_and_cross_day_retry(tmp_path, monkeypatch):
     from datetime import datetime as real_datetime
     meeting = _integration_meeting(tmp_path, monkeypatch, '甲')

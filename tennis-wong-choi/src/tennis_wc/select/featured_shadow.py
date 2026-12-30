@@ -98,6 +98,9 @@ def stop_note(arm: ShadowArm | None, state: dict | None = None, *, as_of: str | 
     if arm.stopped_since and as_of >= arm.stopped_since:
         return f"已停（K253，{arm.stopped_since} 起唔再收新注；紀錄保留）"
     if arm.stop_after and f"{arm.name}:{arm.stop_after}" in (state or {}):
+        # 判決紀錄殘缺（共用驗證器判無效）：照保守停收，但唔可以講成已凍結判決。
+        if not featured.frozen_core().check(state[f"{arm.name}:{arm.stop_after}"], featured.shadow_spec(arm.stop_after)).valid:
+            return "判決紀錄唔齊，待核對，暫停收新注"
         return f"已停（K253：{arm.stop_after} 注判決凍結後唔再收新注，唔會判 {featured.FORWARD_FINAL_VERDICT}；紀錄保留）"
     return None
 
@@ -224,6 +227,7 @@ def record(conn, match_date: str, run_label: str, now: datetime | None = None,
                          (arm.name, match_date, run_label, run_id))
             added[arm.name] = []
             continue
+        # 有 key 就停收，包括殘缺紀錄（保守；總板／dashboard 由 stop_note 寫「判決紀錄唔齊，待核對」）。
         frozen = active_stop and f'{arm.name}:{arm.stop_after}' in state
         if frozen:
             added[arm.name] = []
