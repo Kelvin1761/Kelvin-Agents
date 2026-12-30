@@ -603,11 +603,13 @@ def _read_rows(path: Path) -> list[dict]:
         return [json.loads(line) for line in fh if line.strip()]
 
 
-def _status(root: Path, day: str, status: str, arms=None) -> None:
+def _status(root: Path, day: str, status: str, arms=None, missing_start=None) -> None:
     path = root / 'AU_Benter_Stage2_Status.jsonl'
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open('a', encoding='utf-8') as fh:
         row = {'day': day, 'status': status, 'arms': arms or _arm_counts()}
+        if missing_start:
+            row['missing_start'] = missing_start
         fh.write(json.dumps(row, sort_keys=True) + '\n')
 
 
@@ -983,6 +985,7 @@ def run_day(day: date | str, *, data_root: Path | None = None,
         start_evidence = None
     written = 0
     pending_catalogue = False
+    missing_start = []
     counts = _arm_counts()
     # The market archive and the calibration inputs are specific to this day.
     recorder = RecorderBook()
@@ -1004,6 +1007,7 @@ def run_day(day: date | str, *, data_root: Path | None = None,
             race_start = sb_race_start(catalogues, day_s, venue, race)
             if race_start is None:
                 pending_catalogue = True
+                missing_start.append([meeting.name, race])
                 continue
             effective_cutoff = race_start - timedelta(minutes=10)
             selected_race = _select_race_snapshot(pool, race, effective_cutoff)
@@ -1114,5 +1118,10 @@ def run_day(day: date | str, *, data_root: Path | None = None,
             _settle_places(day_s, meeting, races, core.load_structured_results('au', result_file),
                            predictions, results_path)
     status = 'pending_catalogue' if pending_catalogue else 'ok'
-    _status(out, day_s, status, counts)
+    # 開跑時間表只喺賽日即場記錄；賽日過咗、檔案讀到而仲欠嘅場次（斷網漏錄）永遠補唔返。
+    # 唔再當「等緊」日日重試，缺口照寫低畀健康檢查列數；成日讀唔到檔就照舊等。
+    gap = bool(pending_catalogue and catalogues and date.fromisoformat(day_s) < datetime.now(SYD).date())
+    if gap:
+        status = 'ok'
+    _status(out, day_s, status, counts, missing_start=missing_start if gap else None)
     return {'day': day_s, 'status': status, 'written': written}

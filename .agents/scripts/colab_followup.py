@@ -121,6 +121,16 @@ def judge_one(root, folder, doc):
     return {**doc, 'status': 'error' if doc['tries'] >= MAX_TRIES else 'waiting', 'text': (err.strip().splitlines() or ['冇輸出'])[-1][:300]}
 
 
+def readable(text):
+    """通知只留人睇得明嘅行：判官印嘅 JSON、超長數字行全部留喺 output.txt，唔發 Telegram。"""
+    keep = [v for v in text.splitlines() if v.strip() and len(v) <= 300 and not re.match(r'\s*[\[{\]}"]', v)]
+    short = '\n'.join(keep)
+    while len(short) > 1500 and len(keep) > 1:      # 由頭逐行減，唔好切開一行
+        keep = keep[1:]
+        short = '\n'.join(keep)
+    return short or '數字已經記低，總指揮會整理好先講結論。'
+
+
 ORPHAN_WAIT = 12 * 3600            # 先登記後入隊係正常次序，留半日先當打錯
 
 
@@ -157,7 +167,7 @@ def run(root, send):
                     count += 1
                 if doc['status'] in ('judged', 'error') and not doc['sent']:
                     head = '🔬 Colab 實驗有結果（只係研究，評分冇改）' if doc['status'] == 'judged' else '⚠️ Colab 實驗跑完但判唔到'
-                    if send(f"{head}\n{doc['title']}\n\n{doc['text'][-1500:]}"):
+                    if send(f"{head}\n{doc['title']}\n\n{readable(doc['text'])}"):
                         write(state, {**doc, 'sent': True})
             except Exception as exc:  # noqa: BLE001 - 一張單壞唔可以拖冧其他
                 print(f'followup {state.parent.name}: {type(exc).__name__}: {redact(str(exc))}')

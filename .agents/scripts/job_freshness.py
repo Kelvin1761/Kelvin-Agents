@@ -926,6 +926,10 @@ def _au_benter_output_health(root: Path, today: date, lines: list[dict]) -> tupl
         if row.get('status') != 'ok':
             warnings.append(f'AU Benter {day} 未解決狀態：{row.get("status") or "未知"}')
             continue
+        if lost := row.get('missing_start'):
+            # 賽日冇錄到開跑時間（例如斷網）：補唔返。翌日報一次警，之後只列數。
+            note = f'{day} 開跑時間漏錄 {len(lost)} 場（補唔返）'
+            summaries.append(note) if historical else warnings.append('AU Benter ' + note)
         arms = row.get('arms')
         if not isinstance(arms, dict):
             errors.append(f'AU Benter {day} 沒有各臂 status')
