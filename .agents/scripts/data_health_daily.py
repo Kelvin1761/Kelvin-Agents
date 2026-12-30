@@ -210,27 +210,52 @@ def tennis_history_coverage(source_provider: str, group: str = "ATP", db: Path |
     return _iso_ts(f"{row[0]}T00:00:00Z") if row and row[0] else None
 
 
-def tennis_activity(now: float, db: Path | None = None) -> tuple[bool | None, str]:
-    """Sportsbet fixtures for Sydney today, using actual start where available."""
+def _tennis_today(con, now: float) -> tuple[str, list]:
+    """(悉尼今日, 今日賽事 match id)。實際開賽時間優先，冇先用 match_date；前後一日都要睇，跨日開賽先唔會漏。"""
     from zoneinfo import ZoneInfo
     zone = ZoneInfo("Australia/Sydney")
     today = datetime.fromtimestamp(now, zone).date()
     start = datetime.combine(today, datetime.min.time(), zone).timestamp()
     end = datetime.combine(today + timedelta(days=1), datetime.min.time(), zone).timestamp()
-    con = _ro(db)
-    try:
-        rows = con.execute("SELECT match_date, start_time_utc FROM matches WHERE COALESCE(fixture_status, 'ACTIVE') <> 'NOT_LISTED' AND match_date BETWEEN ? AND ?",
-                           ((today - timedelta(days=1)).isoformat(), (today + timedelta(days=1)).isoformat())).fetchall()
-        captures = con.execute("SELECT fetched_at FROM raw_api_responses WHERE provider_name='sportsbet' AND endpoint='/mock/odds' AND entity_external_id=? AND status_code < 400", (today.isoformat(),)).fetchall()
-    finally:
-        con.close()
-    for day, actual in rows:
+    ids = []
+    for match_id, day, actual in con.execute(
+            "SELECT id, match_date, start_time_utc FROM matches WHERE COALESCE(fixture_status, 'ACTIVE') <> 'NOT_LISTED' AND match_date BETWEEN ? AND ?",
+            ((today - timedelta(days=1)).isoformat(), (today + timedelta(days=1)).isoformat())):
         ts = _iso_ts(actual)
         if (ts is not None and start <= ts < end) or (ts is None and day == today.isoformat()):
-            return True, "Sportsbet 賽程有今日比賽"
+            ids.append(match_id)
+    return today.isoformat(), ids
+
+
+def tennis_activity(now: float, db: Path | None = None) -> tuple[bool | None, str]:
+    """Sportsbet fixtures for Sydney today, using actual start where available."""
+    con = _ro(db)
+    try:
+        today, ids = _tennis_today(con, now)
+        captures = con.execute("SELECT fetched_at FROM raw_api_responses WHERE provider_name='sportsbet' AND endpoint='/mock/odds' AND entity_external_id=? AND status_code < 400", (today,)).fetchall()
+    finally:
+        con.close()
+    if ids:
+        return True, "Sportsbet 賽程有今日比賽"
     if any((ts := _iso_ts(row[0])) is not None and now - 6 * H <= ts <= now for row in captures):
         return False, "最近 6 小時成功抓取 Sportsbet 列表，今日零場"
     return None, "冇最近 6 小時成功 Sportsbet 列表抓取紀錄，未能確認"
+
+
+def tennis_event_pages_expected(now: float, db: Path | None = None) -> tuple[bool, str]:
+    """今日有冇賽事要抓逐場盤口頁。級別用抓取嗰份 `tier_policy`；未明 = 照抓，所以都計有。"""
+    src = str(REPO / "tennis-wong-choi" / "src")
+    if src not in sys.path:
+        sys.path.append(src)
+    from tennis_wc.sources.ingest_odds import tier_policy
+    con = _ro(db)
+    try:
+        con.row_factory = sqlite3.Row
+        _, ids = _tennis_today(con, now)
+        wanted = sum(tier_policy(con, i) != "skip" for i in ids)
+    finally:
+        con.close()
+    return bool(wanted), f"今日 {len(ids)} 場，{wanted} 場要抓逐場頁"
 
 
 def tennis_group_activity(now: float, group: str, db: Path | None = None) -> tuple[bool, str]:
@@ -711,7 +736,10 @@ def build_sources(now: float | None = None, runs: Path | None = None) -> list[So
 
     return [
         # ── 網球（raw_api_responses：每個 provider 最後一次成功抓取；WTA 官方數據 2026-11-06 起刻意唔用 —— EXP-20261026-04 REJECT／EXP-20261127-70，唔登記）
-        Source("tennis", "Sportsbet 賽前盤口", 30, lambda: T("sportsbet", "/event-odds%")),
+        # 列表頁（/mock/odds 係歷史命名，內容係真 Sportsbet 列表）每日都抓；逐場頁只有主要賽事先抓（K253），今日全部 UTR／ITF 就唔算停
+        Source("tennis", "Sportsbet 賽前盤口", 30, lambda: T("sportsbet", "/mock/odds")),
+        Source("tennis", "Sportsbet 逐場盤口（主要賽事）", 30, lambda: T("sportsbet", "/event-odds"),
+               active=lambda: tennis_event_pages_expected(now_)),
         Source("tennis", "TennisMyLife 抓取（HTTP）", 30, lambda: T("tennismylife_history")),
         Source("tennis", "TennisMyLife 匯入覆蓋（ATP 最新賽日）", TML_COVERAGE_MAX_LAG_DAYS * 24,
                lambda: tennis_history_coverage("tennismylife_history", "ATP"),

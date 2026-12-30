@@ -311,7 +311,7 @@ def _db(tmp_path):
     con.execute("CREATE TABLE raw_api_responses (id INTEGER PRIMARY KEY, provider_name TEXT, endpoint TEXT, status_code INT, fetched_at TEXT, response_json TEXT, entity_external_id TEXT)")
     con.execute("CREATE TABLE player_match_history (id INTEGER PRIMARY KEY, source_provider TEXT, provider_match_id TEXT, "
                 "player_id INT, tour TEXT, match_date TEXT, created_at TEXT, tournament_level TEXT, UNIQUE(source_provider, provider_match_id, player_id))")
-    con.execute("CREATE TABLE matches (source_provider TEXT, match_date TEXT, start_time_utc TEXT, tour TEXT, tournament_id INT, fixture_status TEXT DEFAULT 'ACTIVE')")
+    con.execute("CREATE TABLE matches (id INTEGER PRIMARY KEY, source_provider TEXT, match_date TEXT, start_time_utc TEXT, tour TEXT, tournament_id INT, fixture_status TEXT DEFAULT 'ACTIVE')")
     con.execute("CREATE TABLE tournament_levels (tournament_id INT, tour TEXT, level TEXT)")
     con.execute("CREATE TABLE betfair_price_snapshots (id INTEGER PRIMARY KEY, market_id TEXT, fetched_at TEXT)")
     con.commit()
@@ -1270,3 +1270,30 @@ def test_required_schedule_missing_paused_and_missing_again_alerts(tmp_path, mon
     assert len(sent) == 1
     D.write_and_notify(report(False), telegram=True)
     assert len(sent) == 2
+
+
+@pytest.mark.parametrize("match_date,start,policy,expected", [
+    ("2026-12-31", None, "skip", ("ok", "dormant")),
+    ("2026-12-31", None, "fetch", ("ok", "dead")),
+    ("2026-12-31", None, "unknown", ("ok", "dead")),
+    ("2026-12-30", "2026-12-30T23:00:00Z", "fetch", ("ok", "dead")),       # 跨日：悉尼 12-31 朝早先開
+    ("2026-12-31", "2026-12-31T22:00:00Z", "fetch", ("ok", "dormant")),    # 其實係悉尼聽日
+])
+def test_tennis_odds_sources_split_listing_and_event_pages(tmp_path, monkeypatch, match_date, start, policy, expected):
+    """12-28 起全部 UTR／ITF 嘅日子唔抓逐場頁，舊檢查當來源死咗（12-30 假警報）；主要賽事或者級別未明照要有。"""
+    now = datetime(2026, 12, 31, 7, 45, tzinfo=ZoneInfo("Australia/Sydney")).timestamp()
+    db, con = _db(tmp_path)
+    con.execute("INSERT INTO matches (match_date,start_time_utc,fixture_status) VALUES (?,?,'ACTIVE')", (match_date, start))
+    con.executemany("INSERT INTO raw_api_responses (provider_name,endpoint,status_code,fetched_at) VALUES ('sportsbet',?,200,?)", [
+        ("/event-odds", "2026-12-28T22:00:00Z"), ("/mock/odds", "2026-12-30T12:00:00Z"), ("/event-odds-preclose", "2026-12-30T20:00:00Z")])
+    con.commit()
+    monkeypatch.setattr(D, "_tennis_db", lambda: db)
+    monkeypatch.syspath_prepend(str(D.REPO / "tennis-wong-choi" / "src"))
+    monkeypatch.setattr("tennis_wc.sources.ingest_odds.tier_policy", lambda _con, _match_id: policy)
+    sources = [s for s in D.build_sources(now, tmp_path) if s.name.startswith("Sportsbet") and s.domain == "tennis"]
+    status = lambda: tuple(r["status"] for r in D.check_sources(sources, now, {"tennis": (True, "")}))
+    assert status() == expected
+    con.execute("DELETE FROM raw_api_responses WHERE endpoint='/mock/odds'")
+    con.execute("UPDATE raw_api_responses SET fetched_at='2026-12-30T20:00:00Z'")
+    con.commit()
+    assert status()[0] == "dead"             # 逐場頁新鮮都唔可以掩蓋列表斷線
