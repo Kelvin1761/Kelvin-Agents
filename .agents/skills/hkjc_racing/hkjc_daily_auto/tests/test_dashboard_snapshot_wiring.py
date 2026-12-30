@@ -111,3 +111,18 @@ def test_failed_fetch_skips_deploy(monkeypatch, tmp_path):
     rc, _ = sched.publish_dashboard_meetings(tmp_path)
     assert rc != 0
     assert len(calls) == 1 and "fetch_live_snapshot.py" in str(calls[0])
+
+
+def test_only_a_successful_prediction_upload_creates_a_receipt(monkeypatch, tmp_path):
+    import json
+    snapshot = tmp_path / "Prediction_Snapshots" / "retry"
+    monkeypatch.setattr(sched, "build_dashboard_snapshot", lambda *a: tmp_path / "merged.json")
+    monkeypatch.setattr(sched, "run_cmd", lambda *a, **kw: (1, "upload failed"))
+    receipts = tmp_path / "Prediction_Deployments"
+    assert sched.publish_dashboard_meetings(tmp_path, prediction=snapshot)[0] == 1
+    assert not receipts.exists()
+    monkeypatch.setattr(sched, "run_cmd", lambda *a, **kw: (0, "published"))
+    assert sched.publish_dashboard_meetings(tmp_path, prediction=snapshot)[0] == 0
+    assert sched.publish_dashboard_meetings(tmp_path)[0] == 0  # results refresh
+    records = [json.loads(path.read_bytes()) for path in receipts.glob("*.json")]
+    assert [row["snapshot"] for row in records] == [str(snapshot.relative_to(tmp_path))]

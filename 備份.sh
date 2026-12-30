@@ -94,8 +94,12 @@ done
 
 check_disk "${SOURCES[@]}" || { echo "❌ 備份中途外置碟唔見咗，唔寫完成時間" >&2; exit 1; }
 if [ "$STATUS" -eq 0 ]; then
-  date '+%Y-%m-%d %H:%M:%S %Z' > "$DEST/.last_backup"
-  echo "備份時間記錄喺 $DEST/.last_backup"
+  # 寫唔到（碟滿、唯讀、權限）就要報錯：唔係健康檢查會一直睇住舊時間，以為備份冇跑過或者照當舊嗰次（I473）
+  if date '+%Y-%m-%d %H:%M:%S %Z' > "$DEST/.last_backup"; then
+    echo "備份時間記錄喺 $DEST/.last_backup"
+  else
+    echo "❌ 檔案已同步，但寫唔到備份時間 $DEST/.last_backup" >&2; STATUS=1
+  fi
 else
   echo "❌ 檔案同步未全部成功，唔更新完成時間"
 fi

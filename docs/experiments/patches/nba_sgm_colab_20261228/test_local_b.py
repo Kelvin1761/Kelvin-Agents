@@ -766,3 +766,283 @@ def test_repair_inputs_bound_to_b_registration(monkeypatch, name):
     sha = B.sha
     monkeypatch.setattr(B, "sha", lambda p: "0" * 64 if p == HERE / name else sha(p))
     assert B.code_hash() != original
+
+
+def test_official_and_book_tips_are_verified_against_their_own_sources():
+    import native_b as N
+
+    g = games(1)[0]
+    decision = B.D.stamp(g["decision_at"], "decision")
+    book_tip = B.D.stamp(g["tip_at"], "book")
+    official = book_tip - timedelta(minutes=10)
+    shots = {g["game"]: (decision, {"event_start_time": book_tip.isoformat()}, {})}
+    base = dict(target_date=g["day"], game_tag=g["game"], snapshot_id="one", combo_id="1",
+                tip_off=official.isoformat(), tip_source="official_schedule")
+    legs = [dict(player=r["player"], market=B.MARKET[r["stat"]], line=3) for r in g["rows"][:2]]
+    at = (decision - timedelta(seconds=1)).isoformat()
+    source = [dict(base, row_type="sgm_obs", legs=legs),
+              dict(base, row_type="sgm_price_obs", legs=2, captured_at=at, requested_at=at,
+                   sportsbet_sgm_price=2.3, status="ok")]
+    rows, _ = N.quote_rows(source, shots, {g["game"]: official})
+    assert rows[0]["tip_at"] == book_tip.isoformat()
+    for wrong in ({}, {g["game"]: book_tip}, {g["game"]: decision}):
+        with pytest.raises(ValueError):
+            N.quote_rows(source, shots, wrong)
+    book_rows = [dict(r, tip_off=book_tip.isoformat(), tip_source="sportsbet_event_start") for r in source]
+    with pytest.raises(ValueError):
+        N.quote_rows(book_rows, shots, {g["game"]: decision})
+    for row in source:
+        row["tip_off"] = decision.isoformat()
+    with pytest.raises(ValueError):
+        N.quote_rows(source, shots, {g["game"]: decision})
+
+
+def test_i493_only_calls_the_two_bankers(monkeypatch):
+    items = games(30)
+    orig = B.slips
+    seen = set()
+
+    def banker(g, arm, w, factors):
+        seen.add(arm)
+        assert arm in ("banker_old", "i493")
+        return orig(g, arm, w, factors)
+
+    monkeypatch.setattr(B, "slips", banker)
+    result = B.evaluation(items, [], {}, book_for(items), frozen={})
+    assert set(result["arms"]) == {"i493"} and seen == {"banker_old", "i493"}
+
+
+def test_i493_archived_m3_only_fills_identical_pregame_market():
+    g = games(1)[0]
+    row = dict(date=g["day"], game=g["game"], decision_at=g["decision_at"], player="P", team="A",
+               stat="PTS", line="3.0", inputs_asof="2026-10-20T20:59:00+11:00", price="1.4",
+               player_id="7", why="no_archived_m3_or_id", p_s4="", p_ms4="", outcome="void")
+    old = dict(row, p_s4=".8", p_ms4=str(model.ms2_prob("PTS", 1.4, .8)), player_id="", outcome="hit")
+    B.restore_dev_m3([row], [old])
+    assert row["why"] == "" and row["p_s4"] == ".8" and row["outcome"] == "void" and row["player_id"] == "7"
+    B.restore_dev_m3([row], [old])
+    for change in ({"price": "1.41"}, {"player_id": "8"}, {"p_s4": ".7"},
+                   {"inputs_asof": g["decision_at"]}, {"decision_at": g["tip_at"]}):
+        with pytest.raises(ValueError):
+            B.restore_dev_m3([row], [dict(old, **change)])
+    with pytest.raises(ValueError):
+        B.restore_dev_m3([row], [old, old])
+
+
+def test_i493_confirm_requires_explicit_open_registration_and_approval(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(B.D, "open_december", lambda *args, **kw: calls.append("open"))
+    base = ["i493-confirm", "--out", str(tmp_path / "out"), "--dev-m3", str(tmp_path / "missing")]
+    flags = ["--open-december-once", "--registration", str(tmp_path / "reg"),
+             "--registration-sha", "a" * 64, "--approval", "synthetic"]
+    for omitted in ("--open-december-once", "--approval", "--registration-sha", "--registration"):
+        args = flags.copy()
+        i = args.index(omitted)
+        del args[i:i + (1 if omitted == "--open-december-once" else 2)]
+        with pytest.raises(SystemExit):
+            B.i493_main(base + args)
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz):
+            return cls(2027, 1, 2, 23, 59, tzinfo=tz)
+
+    monkeypatch.setattr(B, "datetime", Clock)
+    with pytest.raises(B.D.DecemberLocked):
+        B.i493_main(base + flags)
+    assert calls == [] and not (tmp_path / "out").exists()
+
+
+def test_latest_legacy_response_without_request_time_cannot_supply_a_price():
+    import native_b as N
+    g = games(1)[0]
+    decision, tip = (B.D.stamp(g[k], k) for k in ("decision_at", "tip_at"))
+    earlier = (decision - timedelta(minutes=5)).isoformat()
+    newer = (decision - timedelta(seconds=1)).isoformat()
+    base = dict(target_date=g["day"], game_tag=g["game"], tip_off=g["tip_at"], snapshot_id="1", combo_id="c")
+    legs = [dict(player=r["player"], market=B.MARKET[r["stat"]], line=3) for r in g["rows"][:2]]
+    identity = dict(base, row_type="sgm_obs", legs=legs)
+    real = dict(base, row_type="sgm_price_obs", legs=2, captured_at=earlier, requested_at=earlier,
+                status="ok", sportsbet_sgm_price=2.2)
+    legacy = dict(real, captured_at=newer)
+    del legacy["requested_at"]
+    shots = {g["game"]: (decision, {"event_start_time": g["tip_at"]}, {})}
+    rows, audit = N.quote_rows([identity, real, legacy], shots)
+    assert audit["no_request_time"] == 1
+    quotes = [(B.D.stamp(r["quoted_at"], "q").timestamp(), tip.timestamp(), r["status"], r["sgm_price"]) for r in rows]
+    assert B.before_quote(quotes[:1], decision.timestamp(), tip.timestamp()) == 2.2
+    assert B.before_quote(quotes, decision.timestamp(), tip.timestamp()) is None
+    with pytest.raises(ValueError, match="response before"):
+        N.quote_rows([identity, dict(real, requested_at=newer)], shots)
+
+
+def test_i493_reuses_whole_game_fallback_even_for_a_nonselected_line(monkeypatch):
+    from nba_engine import new_base
+    g = games(1)[0]
+    rows = g["rows"]
+    all_legs = [r["leg"] for r in rows]
+    for r in rows:
+        r["leg"].player_id = r["player_id"]
+        r["leg"].live_formula = "m3"
+        r["leg"].p_new_base = .999  # pre-existing snapshot value must not survive a failed reconstruction
+    g.update(required={l.player_id: l.team for l in all_legs}, all_legs=all_legs,
+             package={"meta": {"history_date_to": "10/19/2026"}}, rows=rows[:2])
+    monkeypatch.setattr(B.forecast.F, "game_context", lambda *a, **kw: {})
+    pmf = np.array([.1, .1, .1, .7])
+    monkeypatch.setattr(new_base, "game_probabilities", lambda *a, **kw: (
+        {l.player_id: {l.stat: pmf} for l in all_legs}, {}, None, "frozen"))
+    assert B.i493_overlay(g, {"A": 1, "B": 2})
+    assert all(r["i493"] == model.ms2_prob(r["stat"], r["price"], .7) for r in g["rows"])
+    all_legs[-1].line = 4
+    assert not B.i493_overlay(g, {"A": 1, "B": 2})
+    assert all(r["i493"] == r["old"] for r in g["rows"])
+
+
+@pytest.mark.parametrize("n,priced,days,pending,identical,passes", [
+    (125, 100, 15, False, False, True), (126, 100, 15, False, False, False),
+    (120, 99, 15, False, False, False), (125, 100, 14, False, False, False),
+    (125, 100, 15, True, False, False), (125, 100, 15, False, True, False),
+])
+def test_i493_confirmation_thresholds(monkeypatch, n, priced, days, pending, identical, passes):
+    # Only artificial November dates. The first case hits all three sample boundaries exactly.
+    g = games(1)[0]
+    gameset = [dict(g, day=str(date(2026, 11, 5) + timedelta(days=i % days)), i=i) for i in range(n)]
+    if pending:
+        g["rows"][0]["state"] = "pending"
+
+    def card(game, combo, arm, factors, book):
+        state = "win" if arm == "i493" or identical else "one_miss"
+        available = game["i"] < priced
+        return dict(id=state, state=state, p=.55, price=2.2 if available else None, ratio=.95,
+                    money=B.S._money(state, 2.2) if available else None)
+
+    monkeypatch.setattr(B, "slips", lambda *args: [])
+    monkeypatch.setattr(B, "ticket", card)
+    arm = B.evaluation(gameset, [], {}, {}, frozen={})["arms"]["i493"]
+    assert arm["passed"] is passes
+    assert arm["vs"]["banker_old"]["plain"]["n"] == priced
+
+
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_i493_registration_replay_and_shared_once_only_claim(tmp_path, monkeypatch, interrupt):
+    import json, native_b
+    from nba_daily_auto import nba_market_ledger
+
+    ledger_root = tmp_path / "market"
+    ledger = ledger_root / "ledger"
+    ledger.mkdir(parents=True)
+    m3 = tmp_path / "dev.csv"
+    m3.write_text("October/November fixture")
+    reg, out, lock = [tmp_path / name for name in ("rehearsal.json", "final.json", "shared.lock")]
+    monkeypatch.setattr(B, "DEV_M3_SHA", B.sha(m3))
+    monkeypatch.setattr(nba_market_ledger, "read_root", lambda: ledger_root)
+    monkeypatch.setattr(B.D, "record_path", lambda: lock)
+    monkeypatch.setattr(B, "confirmation_ready", lambda now: None)
+    calls = []
+
+    def report(files, analysis, window, directory, dev_m3=None):
+        if window == "dev":
+            assert all(d < B.D.DEC and d not in B.D.HOLDOUT for d in files)
+            assert dev_m3 != m3 and B.sha(dev_m3) == B.sha(m3)
+        else:
+            assert lock.is_file() and B.forecast.CONFIRM_OPEN.get() and dev_m3 is None
+            assert list(files) == list(native_b.paths(ledger, "confirm"))
+            assert min(files) == "2026-12-08" and max(files) == "2026-12-31" and len(files) == 24
+            assert all(p.parent != ledger for p in files.values())
+            assert files["2026-12-08"].read_text() == "synthetic fixture"
+            if interrupt:
+                raise ValueError("simulated interruption")
+        calls.append(window)
+        return {"window": window}
+
+    monkeypatch.setattr(B, "i493_report", report)
+    base = ["--dev-m3", str(m3)]
+    B.i493_main(["i493-dev", *base, "--out", str(reg)])
+    good = reg.read_bytes()
+    (ledger / "2026-12-08.jsonl").write_text("synthetic fixture")
+    confirm = ["i493-confirm", *base, "--out", str(out), "--open-december-once",
+               "--approval", "test only", "--registration", str(reg), "--registration-sha"]
+    reg.write_text("{}")
+    with pytest.raises(B.D.DecemberLocked, match="digest"):
+        B.i493_main(confirm + ["0" * 64])
+    with pytest.raises(B.D.DecemberLocked, match="reproduced"):
+        B.i493_main(confirm + [B.sha(reg)])
+    assert not lock.exists() and not out.exists()
+    reg.write_bytes(good)
+    if interrupt:
+        with pytest.raises(ValueError, match="simulated interruption"):
+            B.i493_main(confirm + [B.sha(reg)])
+        assert not out.exists()
+    else:
+        B.i493_main(confirm + [B.sha(reg)])
+        assert json.loads(out.read_text())["registration_sha"] == B.sha(reg)
+    assert lock.exists() and not B.forecast.CONFIRM_OPEN.get()
+    count = len(calls)
+    with pytest.raises(B.D.DecemberLocked):
+        B.i493_main(confirm + [B.sha(reg)])
+    assert len(calls) == count
+
+
+def test_native_calendar_cannot_lose_a_day_with_published_legs(tmp_path, monkeypatch):
+    import native_b as N
+    import json
+
+    g = games(1)[0]
+    day = g["day"]
+    ledger = tmp_path / (day + ".jsonl")
+    row = dict(row_type="model_obs", game_tag=g["game"], target_date=day,
+               snapshot_created_at=g["decision_at"], snapshot_role="production")
+    monkeypatch.setattr(B, "published_sheets", lambda *args: {})
+    ledger.write_text(json.dumps(row))
+    with pytest.raises(ValueError, match="published"):
+        N.project({day: ledger}, tmp_path, "dev", tmp_path / "legs", tmp_path / "quotes")
+    # A refresh on a day without a 21:00 card is not a missing production sheet.
+    ledger.write_text(json.dumps(dict(row, snapshot_role="final_refresh")))
+    N.project({day: ledger}, tmp_path, "dev", tmp_path / "legs", tmp_path / "quotes")
+
+
+def test_i493_dev_never_hashes_a_daily_ledger_as_the_m3_archive(tmp_path, monkeypatch):
+    from nba_daily_auto import nba_market_ledger
+    ledger = tmp_path / "ledger"
+    ledger.mkdir()
+    source = ledger / "2026-12-08.jsonl"
+    source.write_text("sentinel")
+    alias = tmp_path / "dev.csv"
+    alias.symlink_to(source)
+    monkeypatch.setattr(nba_market_ledger, "read_root", lambda: tmp_path)
+    real = Path.read_bytes
+
+    def guarded(path):
+        if path.resolve() == source:
+            pytest.fail("read December before the shared opening")
+        return real(path)
+
+    monkeypatch.setattr(Path, "read_bytes", guarded)
+    with pytest.raises(ValueError, match="outside"):
+        B.i493_main(["i493-dev", "--dev-m3", str(alias), "--out", str(tmp_path / "dev.json")])
+
+
+@pytest.mark.parametrize("reference_price,passes", [(4.0, True), (4.01, False)])
+def test_i493_more_wins_still_requires_nonnegative_plain_lower_bound(monkeypatch, reference_price, passes):
+    g = games(1)[0]
+    items = [dict(g, day=str(date(2026, 11, 5) + timedelta(days=i // 8)), i=i) for i in range(120)]
+
+    def card(game, combo, arm, factors, book):
+        candidate = arm == "i493"
+        won = game["i"] % 4 < (2 if candidate else 1)
+        state, price = ("win" if won else "loss"), (2.0 if candidate else reference_price)
+        return dict(id=arm, state=state, price=price, p=.5, ratio=1, money=B.S._money(state, price))
+
+    monkeypatch.setattr(B, "slips", lambda *args: [])
+    monkeypatch.setattr(B, "ticket", card)
+    arm = B.evaluation(items, [], {}, {}, frozen={})["arms"]["i493"]
+    comparison = arm["vs"]["banker_old"]
+    assert comparison["hit"]["ci_family"] == [.25, .25]
+    assert comparison["plain"]["ci_family"][0] == pytest.approx((4.0 - reference_price) / 4)
+    assert arm["passed"] is passes
+
+
+def test_quote_window_includes_90_minutes_but_excludes_the_decision_instant():
+    decision, tip = 5400, 9000
+    rows = [(-.001, tip, "ok", 3), (0, tip, "ok", 2), (decision, tip, "ok", 4)]
+    assert B.before_quote(rows, decision, tip) == 2
+    assert B.before_quote([rows[0], rows[-1]], decision, tip) is None

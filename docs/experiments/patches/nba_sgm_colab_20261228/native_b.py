@@ -5,7 +5,6 @@ import os
 import tempfile
 import csv
 from collections import Counter, defaultdict
-from datetime import date, timedelta
 import json
 from pathlib import Path
 import sys
@@ -22,15 +21,7 @@ STAT = {market: stat for stat, market in B.MARKET.items()}
 
 
 def paths(root, window):
-    start, end = ("2026-10-21", "2026-11-30") if window == "dev" else B.CONFIRM
-    current, end = date.fromisoformat(start), date.fromisoformat(end)
-    days = {}
-    while current <= end:
-        day = current.isoformat()
-        if day not in B.D.HOLDOUT:
-            days[day] = root / (day + ".jsonl")
-        current += timedelta(days=1)
-    return days
+    return {day: root / (day + ".jsonl") for day in B.registered_days(window)}
 
 
 def ticket_name(legs):
@@ -47,7 +38,7 @@ def ticket_name(legs):
     return B.S.ticket_id(keys)
 
 
-def quote_rows(rows, shots):
+def quote_rows(rows, shots, official_starts=None):
     identities, quotes, audit = {}, [], Counter()
     for r in rows:
         if r["row_type"] != "sgm_obs":
@@ -65,8 +56,14 @@ def quote_rows(rows, shots):
         if not r.get("tip_off") or r.get("tip_unknown") or r.get("post_tip") or r.get("late_write"):
             audit["timing_unverified"] += 1
             continue
-        if B.D.stamp(r["tip_off"], "ledger tip") != B.D.stamp(book["event_start_time"], "snapshot tip"):
-            raise ValueError("recorded ticket belongs to different start time")
+        tip = B.D.stamp(r["tip_off"], "ledger tip")
+        book_tip = B.D.stamp(book["event_start_time"], "snapshot tip")
+        official = (official_starts or {}).get(tag)
+        expected = official if r.get("tip_source") == "official_schedule" else book_tip
+        deadline = min(book_tip, official or book_tip)
+        if tip != expected or decision >= deadline:
+            raise ValueError(f"{r['target_date']} {tag}: recorded ticket belongs to different start time")
+
         if kind == "sgm_price_obs":
             name = identities.get((tag, r["snapshot_id"], r["combo_id"]))
             if name is None:
@@ -75,9 +72,12 @@ def quote_rows(rows, shots):
             if len(name.split("|")) != r["legs"]:
                 raise ValueError("identity/count disagreement")
             at = r["captured_at"]
-            if B.D.stamp(r["requested_at"], "request") > B.D.stamp(at, "capture"):
-                raise ValueError("response before request")
             status, price = r["status"], r.get("sportsbet_sgm_price")
+            if not r.get("requested_at"):
+                status = "unverified"
+                audit["no_request_time"] += 1
+            elif B.D.stamp(r["requested_at"], "request") > B.D.stamp(at, "capture"):
+                raise ValueError("response before request")
         elif kind == "sgm_value_obs":
             legs = r.get("legs") or []
             name = ticket_name(legs)
@@ -107,13 +107,16 @@ def quote_rows(rows, shots):
             price = q.get("decimal_odds")
             if status == "ok" and r.get("sportsbet_sgm_price") not in (None, price):
                 raise ValueError("reported and bound price disagree")
+        if B.D.stamp(at, "capture") >= deadline:
+            audit["post_tip_capture"] += 1
+            continue
         quotes.append(
             dict(
                 date=r["target_date"],
                 game=tag,
                 legs=name,
                 quoted_at=at,
-                tip_at=r["tip_off"],
+                tip_at=book["event_start_time"],
                 status=status,
                 sgm_price=price if status == "ok" else None,
             )
@@ -224,31 +227,47 @@ def _write_projection(files, analysis, window, legs_path, quotes_path):
         byday[day][tag] = sheet
     if set(byday) - set(files):
         raise ValueError("missing day in ledger registration")
+    if set(files) - set(B.registered_days(window)):
+        raise ValueError("ledger date outside registered window")
     counts = Counter()
     with legs_path.open("x", newline="") as legs, quotes_path.open("x", newline="") as quotes:
         lw = csv.DictWriter(legs, B.MARKET_FIELDS)
         qw = csv.DictWriter(quotes, B.D.QUOTES)
         lw.writeheader()
         qw.writeheader()
-        for day, slate in sorted(byday.items()):
-            with files[day].open() as f:
-                rows = [json.loads(line) for line in f]
+        for day, path in sorted(files.items()):
+            slate = byday[day]
+            try:
+                with path.open() as f:
+                    rows = [json.loads(line) for line in f]
+            except FileNotFoundError:
+                if slate:
+                    raise
+                continue
             if any(r.get("target_date") != day for r in rows):
                 raise ValueError("ledger calendar contamination")
-            shots = {}
+            # A lost snapshot must not quietly remove its tickets from the denominator.
+            observed = {(r["game_tag"], r["snapshot_created_at"]) for r in rows
+                        if r["row_type"] == "model_obs" and r.get("snapshot_role") == "production"}
+            for tag, stamp in observed:
+                at = B.D.stamp(stamp, "ledger decision")
+                if B.in_decision_window(day, at) and (tag not in slate or at < slate[tag][2]):
+                    raise ValueError(f"{day} {tag}: first published snapshot missing")
+            shots, official_starts = {}, {}
             for tag, (snap, manifest, at) in slate.items():
                 entries = {e["name"]: e for e in manifest["files"]}
                 book = B._sealed(snap, entries, f"Sportsbet_Odds_{tag}.json")
                 sidecar = B._sealed(snap, entries, f"Game_{tag}_Full_Analysis.md{B.SIDECAR_SUFFIX}")
+                package = B._sealed(snap, entries, f"nba_game_data_{tag}.json")
+                official_starts[tag] = B.D.stamp(package["meta"]["date"], "sealed schedule")
                 if any(
                     any(l.get(f) in (None, "") for f in ("player_id", "p_s4", "p_ms4"))
                     for l in sidecar["legs"]
                 ):
-                    package = B._sealed(snap, entries, f"nba_game_data_{tag}.json")
                     rebuilt, _ = B.build_legs(book, package)
                     sidecar = {**sidecar, "legs": recover_fields(sidecar["legs"], rebuilt)}
                 shots[tag] = (at, book, sidecar)
-            priced, audit = quote_rows(rows, shots)
+            priced, audit = quote_rows(rows, shots, official_starts)
             counts.update(audit)
             qw.writerows(priced)
             lw.writerows(native_legs(rows, shots, day))

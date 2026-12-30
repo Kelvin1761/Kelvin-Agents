@@ -1652,6 +1652,61 @@ class Round5Tests(Round3Tests):
         self.assertEqual(fp("夜班開始咗 5.0 個鐘都冇完成紀錄，當中斷或者卡死"),
                          fp("夜班開始咗但冇完成紀錄，行程已經唔喺度，當中斷"))
 
+    def test_interrupted_night_distinguishes_new_start(self):
+        def fp(start, exit_code, error):
+            return sr.SelfRepair._alert_details({"label": "tennis-wong-choi.night",
+                "reason": "夜班開始咗但冇完成紀錄，行程已經唔喺度，當中斷",
+                "cause": {"state": "interrupted", "started_at": start, "exit": exit_code,
+                          "error": error, "message": "RankingIdentityHoldError: details"}})[1]
+        self.assertEqual(fp("2026-12-29T23:00:00", 0, "RankingIdentityHoldError"),
+                         fp("2026-12-29T23:00:00", -9, None))
+        self.assertNotEqual(fp("2026-12-29T23:00:00", 0, None),
+                            fp("2026-12-30T23:00:00", -9, None))
+
+    def test_tennis_stuck_then_dead_end_to_end_sends_one_alert(self):
+        """I275 端到端：夜班卡死發咗一次，之後行程死埋（launchd 唔再跑、退出碼變）唔准多發；
+        反例：之後另一班真係失敗（新錯誤）照發。"""
+        import os
+        import subprocess
+        from unittest.mock import patch
+        from shared_wong_choi.research_liveness import probe_process_start_token
+        label = 'tennis-wong-choi.night'
+        status, log = self.tmp / 'tennis_night_status.json', self.tmp / 'tennis_daily_schedule.log'
+        log.write_text(f'[{sr._iso(NOW)}] Starting NIGHT 23:00 for x.\n')
+        row = {'state': 'running', 'started_at': sr._iso(NOW), 'completed_at': None, 'errors': [],
+               'pid': os.getpid(), 'process_start_token': probe_process_start_token(os.getpid())}
+        status.write_text(json.dumps(row))
+        fake = FakeSystem(self.tmp, {label: _info(running=True)})
+        stdout = self.tmp / 'night.stdout.log'
+        stdout.write_text(f'[{sr._iso(NOW + 60)}] RankingIdentityHoldError: ranking unavailable\n')
+        fake.plists[label].write_bytes(plistlib.dumps({'StandardOutPath': str(stdout)}))
+        fake.tail = lambda *a: sr.System.tail(fake, *a)
+        fake.read_json = lambda p: sr.System.read_json(fake, p)
+        with patch.dict(sr.job_freshness.REGISTRY, {label: ([str(status), str(log)], 26)}):
+            def sweep(hours):
+                now = NOW + hours * 3600
+                self.fresh[label] = sr.job_freshness.check(label, now, self.tmp)
+                return self.make(fake, now=now).run()
+            sweep(4.1)                                   # 卡死：行程仲喺度，超過四個鐘
+            self.assertEqual(len(fake.telegrams), 1, fake.telegrams)
+            gone = subprocess.Popen([sys.executable, '-c', 'pass'])
+            gone.wait()
+            status.write_text(json.dumps({**row, 'pid': gone.pid}))
+            fake.info[label] = _info(last_exit=-9)
+            item, = sweep(5.0).unknown                   # 死埋：仍然係同一件事
+            self.assertEqual(item['cause']['state'], 'interrupted')
+            self.assertEqual(len(fake.telegrams), 1, fake.telegrams)
+            sweep(6.0)
+            self.assertEqual(len(fake.telegrams), 1, fake.telegrams)
+            # 反例：之後一班真係失敗（有自己嘅錯誤）—— 新事故，要發
+            later = NOW + 20 * 3600
+            status.write_text(json.dumps({'state': 'failed', 'started_at': sr._iso(later), 'completed_at': sr._iso(later + 600),
+                                          'errors': ['RuntimeError: odds feed down'], 'exit_code': 1,
+                                          'pid': gone.pid, 'process_start_token': None}))
+            fake.info[label] = _info(last_exit=1)
+            sweep(21.0)
+            self.assertEqual(len(fake.telegrams), 2, fake.telegrams)
+
     def test_extreme_date_does_not_crash_self_repair_parser(self):
         from unittest.mock import patch
         class BrokenDate:

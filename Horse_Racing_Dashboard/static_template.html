@@ -1725,6 +1725,30 @@ body { background: var(--color-bg); }
   .hkr__control select { border-top: 10px solid transparent; border-bottom: 10px solid transparent; background-clip: padding-box; margin-top: -10px; margin-bottom: -10px; }
   /* 下拉凸出膠囊外 6px：兩行之間 12px 先唔會重疊。 */
   .hkr__controls { row-gap: 12px; }
+  /* I412 第三批：各旺財 32–40px 嘅掣。墊每邊最多凸 6px，全部落喺容器 padding（≥4px）或者
+     行距（≥6px）入面，唔會蓋到隔籬掣；容器有 overflow 嘅（分頁列）凸出 ≤ 容器 padding，唔會被剪。 */
+  .app-header__nav-capsule .nav-pill, .app-header__refresh, .wc-kelvin-nav,
+  .sports-tab, :is(.sports-shell--nba,.sports-shell--tennis) .tab, .sports-btn, .roi-more, .pf-seg,
+  .hkjc-insights .ins-tabs button, .hkjc-insights .ins-pills button, .hkjc-insights .ins-more,
+  .roi-modal__close, .pf-nav__btn, .au-meet__pin { position: relative; }
+  .app-header__nav-capsule .nav-pill::after, .app-header__refresh::after, .wc-kelvin-nav::after,
+  .sports-tab::after, :is(.sports-shell--nba,.sports-shell--tennis) .tab::after, .sports-btn::after, .roi-more::after, .pf-seg::after,
+  .hkjc-insights .ins-tabs button::after, .hkjc-insights .ins-pills button::after, .hkjc-insights .ins-more::after {
+    content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 44px; transform: translateY(-50%);
+  }
+  /* 細方掣（40×40／36×36）：四邊一齊擴到 44×44。返回頂部本身係 fixed，唔好加 position: relative。 */
+  .roi-modal__close::after { content: ""; position: absolute; inset: -2px; }
+  .back-to-top::after { content: ""; position: absolute; inset: -3px; }
+  .pf-nav__btn::after { content: ""; position: absolute; inset: -5px; }
+  .au-meet__pin::after { content: ""; position: absolute; inset: -4px; }
+}
+/* 已投注細掣只喺 ≤640px 加墊：呢度改賠率／退出 36px、名次 40px，中間 6px 標題 margin
+   啱啱夠兩個墊貼住（4 + 2）。641–768px 嗰兩粒係 26／30px，墊會重疊，唔加。 */
+@media (max-width: 640px) {
+  .bh-step--bet .bh-step-actions .bb, .bh-step--bet .br { position: relative; }
+  .bh-step--bet .bh-step-actions .bb::after, .bh-step--bet .br::after {
+    content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 44px; transform: translateY(-50%);
+  }
 }
 
 /* Floating controls */
@@ -9993,7 +10017,7 @@ function deepestOpen(node, indent) {
 //   戰術劇本 / 賽道幾何配套 / 近仗 Settled Pattern   narrative, not evidence
 const KV_DROP_ALWAYS = [/^最近正式賽果$/];
 const KV_DROP_BY_DIMENSION = [
-  [/狀態與穩定性|近績穩定性/, [/^近績序列$/, /^Last 10/, /^試閘交代$/]],
+  [/狀態與穩定性|近績穩定性/, [/^近績序列$/, /^(?:Last 10|近績字串)/, /^試閘交代$/]],
   [/速度考驗背景/, [/^試閘交代$/]],
   [/騎練訊號/, [/^Section內部權重$/, /^人馬歷史$/, /^騎師\s*\/\s*練馬師$/, /^試閘交代$/]],
   [/檔位形勢/, [/^戰術劇本/, /^賽道幾何配套$/, /^近仗 Settled Pattern$/]],

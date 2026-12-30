@@ -44,9 +44,19 @@ def _add_sys_path(path: Path) -> None:
 
 def _import_reflector_auto_stats():
     _add_sys_path(HKJC_REFLECTOR_SCRIPTS)
-    from reflector_auto_stats import run_stats
-
-    return run_stats
+    # `.agents/scripts` has an older file of the same name, so load this one by path.
+    import importlib.util
+    name = "hkjc_reflector_auto_stats"
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(name, HKJC_REFLECTOR_SCRIPTS / "reflector_auto_stats.py")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        try:
+            spec.loader.exec_module(module)
+        except BaseException:
+            sys.modules.pop(name, None)
+            raise
+    return sys.modules[name].run_stats
 
 
 def _import_au_review():
@@ -192,12 +202,22 @@ def au_prerace_cutoff(meeting_dir: Path) -> datetime | None:
     return day.replace(hour=AU_PRERACE_CUTOFF[0], minute=AU_PRERACE_CUTOFF[1], tzinfo=ZoneInfo("Australia/Sydney"))
 
 
-def select_prerace_snapshot(meeting_dir: Path, platform: str = "hkjc", *, names=SNAPSHOT_DIRS, required_glob="Race_*_Auto_Scoring.csv") -> tuple[Path | None, datetime | None, datetime | None]:
+def select_prerace_snapshot(
+    meeting_dir: Path, platform: str = "hkjc", *, names=SNAPSHOT_DIRS,
+    required_glob="Race_*_Auto_Scoring.csv", prefer_deployed: bool = True,
+) -> tuple[Path | None, datetime | None, datetime | None]:
     """→ (snapshot dir, its created_at, first post time / cutoff). None when none qualifies."""
+    directory, created, post, _deployment = _prerace_selection(meeting_dir, platform, names, required_glob, prefer_deployed=prefer_deployed)
+    return directory, created, post
+
+
+def _prerace_selection(meeting_dir, platform, names=SNAPSHOT_DIRS,
+                       required_glob="Race_*_Auto_Scoring.csv", *, prefer_deployed=True):
     post = first_post_time(meeting_dir) if platform == "hkjc" else au_prerace_cutoff(meeting_dir)
     if post is None:
-        return (None, None, None)
+        return None, None, None, None
     candidates = []
+    meeting_paths = {}
     # Resolve every directory first. An offline archive is an error even if
     # a different tree contains an otherwise valid candidate.
     # 壞咗嘅 manifest／scope 一律拋 SnapshotCorrupt：跳過 = 靜靜用咗舊版。
@@ -213,8 +233,19 @@ def select_prerace_snapshot(meeting_dir: Path, platform: str = "hkjc", *, names=
                 raise SnapshotCorrupt(f"{manifest}：建立時間冇時區")
             if created < post:
                 candidates.append((created, manifest.parent))
+                meeting_paths[manifest.parent] = str(Path(name) / manifest.parent.name)
 
     candidates = sort_snapshot_candidates(candidates)
+    deployment = None
+    if platform == "hkjc" and prefer_deployed and candidates:
+        _add_sys_path(SHARED_ROOT.parents[2])
+        from shared_wong_choi.hkjc_prediction_deployments import last_prerace_deployment
+
+        deployment = last_prerace_deployment(meeting_dir, candidates[-1][0], post)
+        if deployment:
+            at, deployed_path, _source = deployment
+            # Stable sort keeps the existing fallback order for all other candidates.
+            candidates.sort(key=lambda c: meeting_paths[c[1]] == deployed_path and c[0] <= at, reverse=True)
     for created, directory in candidates:
         scope_path = directory / "Race_Snapshot_Scope.json"
         sealed = SealedSnapshot(directory)
@@ -229,8 +260,9 @@ def select_prerace_snapshot(meeting_dir: Path, platform: str = "hkjc", *, names=
         if required:
             for filename in required:
                 sealed.read(filename)
-            return directory, created, post
-    return None, None, post
+            matched = deployment and meeting_paths[directory] == deployment[1] and created <= deployment[0]
+            return directory, created, post, deployment if matched else None
+    return None, None, post, None
 
 
 def _strip_score_suffix(label: str) -> str:
@@ -1836,7 +1868,7 @@ def run_unified_reflector(
     evaluated_version = None
     has_prerace_snapshot = False
     if platform in {"hkjc", "au"}:
-        snapshot, created, post = select_prerace_snapshot(resolved_meeting_dir, platform)
+        snapshot, created, post, deployment = _prerace_selection(resolved_meeting_dir, platform)
         if platform == "hkjc" and post is None:
             raise SystemExit("❌ 無法核實賽前快照：缺少首場開跑時間，跳過評分")
         if snapshot is not None:
@@ -1850,6 +1882,11 @@ def run_unified_reflector(
                 evaluated_version = (f"賽前快照 `{snapshot.parent.name}/{snapshot.name}`（建立 "
                                      f"{created.astimezone(HKT):%m-%d %H:%M} HKT；第一場 "
                                      f"{post.astimezone(HKT):%H:%M} HKT）" if post else f"賽前快照 `{snapshot.name}`")
+                if deployment:
+                    at, _, source = deployment
+                    evaluated_version += f"；已核實賽前部署（{source} {at.astimezone(HKT):%m-%d %H:%M:%S} HKT）"
+                else:
+                    evaluated_version += "；⚠️ 未能核實賽前部署，沿用開跑前最新快照"
         else:
             evaluated_version = ("⚠️ 搵唔到開跑前嘅快照 —— 評緊目錄現行版本，可能係開跑後重評，"
                                  "唔可以當賽前表現")

@@ -370,23 +370,28 @@ def hkjc_odds() -> dict:
     if _HK_ODDS is None:
         sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "hkjc_racing" / "hkjc_reflector" / "scripts"))
         import hkjc_history_replay_pit as pit
-        df = pit.load_all_rows_extended()
-        df = df[df["Odds"].notna() & df["Rank"].notna() & df["RaceNo"].notna()]
-        out, dup = {}, set()
-        for r in df.itertuples():
-            k = (str(r.Date)[:10], str(r.Venue), int(r.RaceNo), int(r.Rank))
-            if k in out:
-                dup.add(k)
-            out[k] = float(r.Odds)
-        for k in dup:
-            out.pop(k, None)
-        _HK_ODDS = out
+        _HK_ODDS = index_hkjc_odds(pit.load_all_rows_extended())
     return _HK_ODDS
 
 
-def load_hkjc(path) -> list[dict]:
-    """回放 jsonl → market_ruler 場次格式；每匹 `sp` = 賽果最終獨贏賠率（配唔到 = None → prepare 會剔走成場）。"""
-    odds = hkjc_odds()
+def index_hkjc_odds(df):
+    """Index only the supplied result rows, omitting ambiguous dead heats."""
+    df = df[df["Odds"].notna() & df["Rank"].notna() & df["RaceNo"].notna()]
+    out, dup = {}, set()
+    for r in df.itertuples():
+        k = (str(r.Date)[:10], str(r.Venue), int(r.RaceNo), int(r.Rank))
+        if k in out:
+            dup.add(k)
+        out[k] = float(r.Odds)
+    for k in dup:
+        out.pop(k, None)
+    return out
+
+
+def load_hkjc(path, *, odds=None) -> list[dict]:
+    """回放 → 市場尺；研究可傳已截期嘅賽果索引。配唔齊全場 → prepare 會剔走。"""
+    if odds is None:
+        odds = hkjc_odds()
     races = []
     with open(path, encoding="utf-8") as fh:
         for line in fh:

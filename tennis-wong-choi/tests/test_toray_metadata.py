@@ -169,7 +169,8 @@ def test_renamed_tournament_does_not_read_old_alias_row(tmp_path, monkeypatch):
         assert meta['surface'] is None and meta['tournament_level'] is None
 
 
-def test_feature_context_rejects_curated_row_after_unrelated_rename():
+def test_feature_context_rejects_curated_row_after_unrelated_rename(tmp_path, monkeypatch):
+    _867_db(tmp_path, monkeypatch, '2026-11-21T10:00:00Z')  # 自己開庫，唔靠前一個測試
     from tennis_wc.model.features.feature_builder import _match_context
     row = {"tour": "WTA", "level": "125", "surface": "Clay", "indoor_outdoor": None, "raw_response_id": 0,
            "source_provider": "curated_tournament_metadata", "created_at": "2026-11-21", "updated_at": "2026-11-21"}
@@ -180,7 +181,8 @@ def test_feature_context_rejects_curated_row_after_unrelated_rename():
     assert bad["surface"]["value"] is None and bad["level"]["value"] == "UNKNOWN"
 
 
-def test_feature_context_honours_as_of_for_in_place_backfill():
+def test_feature_context_honours_as_of_for_in_place_backfill(tmp_path, monkeypatch):
+    _867_db(tmp_path, monkeypatch, '2026-11-21T10:00:00Z')  # 自己開庫，唔靠前一個測試
     from tennis_wc.model.features.feature_builder import _match_context
     row = {"tour": "WTA", "level": "125", "surface": "Clay", "indoor_outdoor": None, "raw_response_id": 0,
            "source_provider": "curated_tournament_metadata", "created_at": "2026-11-21T00:00:00Z",

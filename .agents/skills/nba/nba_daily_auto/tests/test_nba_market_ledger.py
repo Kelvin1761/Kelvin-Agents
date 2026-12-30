@@ -899,7 +899,7 @@ def test_sgm_value_step_is_last_and_swallows_logging_failures(monkeypatch):
     import inspect
     import nba_daily_schedule as schedule
     source = inspect.getsource(schedule.run_pregame)
-    assert source.index('_send_featured_card(target_date, snapshot, log)') < source.rindex('_sgm_value_step(')
+    assert source.index('_send_featured_card(target_date, snapshot, log,') < source.rindex('_sgm_value_step(')
     class BadLog:
         def step(self, *args, **kwargs):
             raise RuntimeError('logging failed')

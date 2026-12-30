@@ -898,7 +898,7 @@ def _au_benter_output_health(root: Path, today: date, lines: list[dict]) -> tupl
             if (switch_day <= day <= today and (day < today or day.isoformat() in latest)
                     and (any(meeting.glob('Race_Results_*.json')) or (meeting / 'Race_Results_Reflector.md').is_file())):
                 completed_meetings.setdefault(day.isoformat(), set()).add(meeting.name)
-    summaries, warnings, errors = [], [], []
+    summaries, warnings, errors, missing_summaries = [], [], [], []
     recent_days = sorted(completed_meetings)[-7:]
     for day, row in latest.items():
         try:
@@ -926,6 +926,10 @@ def _au_benter_output_health(root: Path, today: date, lines: list[dict]) -> tupl
         if row.get('status') != 'ok':
             warnings.append(f'AU Benter {day} 未解決狀態：{row.get("status") or "未知"}')
             continue
+        if lost := row.get('missing_start'):
+            # 賽日冇錄到開跑時間（例如斷網）：補唔返。翌日報一次警，之後只列數。
+            note = f'{day} 開跑時間漏錄 {len(lost)} 場（補唔返）'
+            missing_summaries.append(note) if historical else warnings.append('AU Benter ' + note)
         arms = row.get('arms')
         if not isinstance(arms, dict):
             errors.append(f'AU Benter {day} 沒有各臂 status')
@@ -1006,9 +1010,10 @@ def _au_benter_output_health(root: Path, today: date, lines: list[dict]) -> tupl
             if skipped:
                 summaries.append(f"{day} {arm} " + ', '.join(f'{k} {v} 場' for k, v in sorted(reasons.items())) + breakdown)
     if errors:
-        return 'bad', '；'.join(errors + warnings)
+        return 'bad', '；'.join(errors + warnings + missing_summaries)
     if warnings:
-        return 'warn', '；'.join(warnings)
+        return 'warn', '；'.join(warnings + missing_summaries)
+    summaries = missing_summaries + summaries
     if summaries:
         return 'ok', 'AU Benter 跳場：' + '；'.join(summaries)
     return None

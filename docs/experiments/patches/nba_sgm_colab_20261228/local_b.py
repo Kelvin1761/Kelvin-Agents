@@ -4,7 +4,10 @@ import argparse
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
 from contextlib import contextmanager, ExitStack
+import hashlib
 import itertools
+import os
+import tempfile
 import json
 import math
 from pathlib import Path
@@ -24,7 +27,7 @@ import mix_sgm as S
 from mix_blend import loss, logit, sigmoid
 from nba_engine import model
 from nba_engine.banker import STRICT, FALLBACK, pool, allowed
-from nba_engine.legs import MARKET, build_legs
+from nba_engine.legs import MARKET, build_legs, _apply_official
 from nba_daily_auto.nba_market_ledger import SIDECAR_SUFFIX, _aware
 from nba_engine.books import bettable
 from nba_engine.slips.policies import policy
@@ -72,6 +75,18 @@ def before_quote(rows, decision, tip):
     return p if status == "ok" and bettable(p) else None
 
 
+def registered_days(window):
+    bounds = {"dev": ("2026-10-21", "2026-11-30"), "confirm": CONFIRM}
+    first, last = map(date.fromisoformat, bounds[window])
+    days = ((first + timedelta(days=i)).isoformat() for i in range((last - first).days + 1))
+    return [day for day in days if day not in D.HOLDOUT]
+
+
+def in_decision_window(day, at):
+    local = at.astimezone(D.SYDNEY)
+    return local.hour == 21 and local.date() + timedelta(days=1) == date.fromisoformat(day)
+
+
 def guard_window(window):
     if window not in ("confirm", "dev"):
         raise ValueError("unregistered window")
@@ -79,9 +94,40 @@ def guard_window(window):
         raise D.DecemberLocked("joint opening required")
 
 
-def markets(path, window, calendar=None):
+def restore_dev_m3(rows, archive):
+    """Join only pregame probabilities. Published IDs, prices and verified outcomes stay authoritative."""
+    def key(r):
+        return (r["date"], r["game"], D.stamp(r["decision_at"], "decision"),
+                r["team"], r["player"], r["stat"], float(r["line"]))
+
+    issued = {key(r): r for r in rows}
+    seen = set()
+    for src in archive:
+        if not src["p_ms4"]:
+            continue
+        k = key(src)
+        row = issued.get(k)
+        if k in seen or row is None:
+            raise ValueError("duplicate or unpublished M3 recovery")
+        seen.add(k)
+        if (float(row["price"]) != float(src["price"])
+                or D.stamp(row["inputs_asof"], "single capture") != D.stamp(src["inputs_asof"], "archive capture")
+                or (src["player_id"] and src["player_id"] != row["player_id"])
+                or any(row[f] and float(row[f]) != float(src[f]) for f in ("p_s4", "p_ms4"))):
+            raise ValueError("M3 recovery contradicts published market")
+        if row["player_id"] and row["why"] == "no_archived_m3_or_id":
+            row.update(p_s4=src["p_s4"], p_ms4=src["p_ms4"], why="")
+
+
+def markets(path, window, calendar=None, dev_m3=None):
     guard_window(window)
     rows = D.read_csv(path, MARKET_FIELDS, window)
+    if dev_m3 is not None:
+        if window != "dev":
+            raise ValueError("M3 archive is development only")
+        fields = ("date", "game", "decision_at", "tip_at", "inputs_asof", "player", "player_id",
+                  "team", "stat", "line", "price", "p_s4", "p_ms4")
+        restore_dev_m3(rows, D.read_csv(dev_m3, fields, "dev"))
     games = defaultdict(list)
     seen, audit = set(), Counter()
     for r in rows:
@@ -99,10 +145,7 @@ def markets(path, window, calendar=None):
         # Preserve the game and all leg rows, even when every line falls back or is unscorable.
         game = games[day, r["game"], r["decision_at"], r["tip_at"]]
         at, tip = (D.stamp(r[c], c) for c in ("decision_at", "tip_at"))
-        start = datetime.combine(
-            date.fromisoformat(day) - timedelta(days=1), datetime.min.time(), D.SYDNEY
-        ).replace(hour=21)
-        if not start <= at < start + timedelta(hours=1) or at >= tip:
+        if not in_decision_window(day, at) or at >= tip:
             raise ValueError("not production decision")
         if not r["p_ms4"]:
             audit["no_current/" + (r["why"] or "missing")] += 1
@@ -202,7 +245,8 @@ def game_input(identity, rows, sheet):
     cutoff = (us - timedelta(days=1)).strftime("%m/%d/%Y")
     meta = pkg["meta"]
     if (
-        meta["history_date_to"] != cutoff
+        D.stamp(at, "decision") >= D.stamp(meta["date"], "official tip")
+        or meta["history_date_to"] != cutoff
         or meta["roster_season"] != "2026-27"
         or forecast.history_cutoff_day(meta["date"]) != us
     ):
@@ -232,6 +276,7 @@ def game_input(identity, rows, sheet):
         package=pkg,
         rows=[r for r in rows if id(r["leg"]) in eligible],
         required=required,
+        all_legs=legs,
         all_count=len(rows),
     )
 
@@ -260,29 +305,35 @@ def overlay(game, dist, teams, confirm):
         r["minutes"] = r["leg"].minutes_l10 if missing else player["minutes"]
         r["games"], r["mins"] = ([], []) if missing else (player["games"], player["mins"])
     if confirm:
-        # Reproduce -03's market x new-base banker, using its own frozen model/formula and full-game fallback.
-        F = forecast.F
-        pkg = game["package"]
-        day = forecast.history_cutoff_day(game["tip_at"])
-        away, home = game["game"].split("_")
-        sides = {
-            "away": {"id": teams[away], "abbreviation": away},
-            "home": {"id": teams[home], "abbreviation": home},
-            "season": {"type": 2},
-        }
-        market_players = defaultdict(list)
-        for pid, team in game["required"].items():
-            market_players[team].append({"player_id": pid})
-        with forecast.history_window(day):
-            context = F.game_context(
-                "2026-27", pkg["meta"]["history_date_to"], day, sides, market_players, offline=True
-            )
-        from nba_engine import new_base
+        i493_overlay(game, teams)
 
-        pmf, _, _, _ = new_base.game_probabilities({"new_base": context}, required=game["required"])
-        for r in rows:
-            q = new_base.tail(pmf[r["player_id"]][r["stat"]], r["line"]) if pmf else None
-            r["i493"] = model.ms2_prob(r["stat"], r["price"], q) if q is not None else r["old"]
+
+def i493_overlay(game, teams):
+    # Reproduce -03's market x new-base banker, using its own frozen model/formula and full-game fallback.
+    F = forecast.F
+    pkg = game["package"]
+    day = forecast.history_cutoff_day(game["tip_at"])
+    away, home = game["game"].split("_")
+    sides = {
+        "away": {"id": teams[away], "abbreviation": away},
+        "home": {"id": teams[home], "abbreviation": home},
+        "season": {"type": 2},
+    }
+    market_players = defaultdict(list)
+    for pid, team in game["required"].items():
+        market_players[team].append({"player_id": pid})
+    with forecast.history_window(day):
+        context = F.game_context(
+            "2026-27", pkg["meta"]["history_date_to"], day, sides, market_players, offline=True
+        )
+    # build_legs may have populated these from the snapshot. Use only this reconstruction.
+    for leg in game["all_legs"]:
+        leg.p_new_base = None
+    _apply_official(game["all_legs"], {"new_base": context})
+    for row in game["rows"]:
+        q = row["leg"].p_new_base
+        row["i493"] = row["old"] if q is None else model.ms2_prob(row["stat"], row["price"], q)
+    return any(leg.p_new_base is not None for leg in game["all_legs"])
 
 
 def blend(r, arm, w):
@@ -408,6 +459,9 @@ def ticket(game, combo, arm, factors, book):
 def evaluation(games, arms, factors, book, frozen=None):
     prior, fits, legrows, observations = [], {}, defaultdict(list), []
     audits = Counter()
+    selectors = ["current", "market", *arms] if arms else []
+    if frozen is not None:
+        selectors += ["i493", "banker_old"]
     for day, items in itertools.groupby(sorted(games, key=lambda g: g["day"]), lambda g: g["day"]):
         today = list(items)
         cutoff = min(D.stamp(g["decision_at"], "decision").timestamp() for g in today)
@@ -421,9 +475,7 @@ def evaluation(games, arms, factors, book, frozen=None):
             audits["void"] += sum(r["state"] == "void" for r in rows)
             if day >= "2026-11-01" and all(w is not None for w in weights.values()):
                 cards = {}
-                for a in ["current", "market", *arms] + (
-                    ["i493", "banker_old"] if frozen is not None else []
-                ):
+                for a in selectors:
                     w = weights.get(a)
                     cards[a] = ticket(g, slips(g, a, w, factors), a, factors, book)
                 observations.append((day, cards))
@@ -458,6 +510,8 @@ def evaluation(games, arms, factors, book, frozen=None):
                 if not c or not b:
                     continue
                 counts["pairs"] += 1
+                if a == "i493":
+                    counts["changed"] += c["id"] != b["id"]
                 if "pending" not in (c["state"], b["state"]):
                     nums["hit"].append((d, int(c["state"] == "win") - int(b["state"] == "win")))
                     if "void" not in (c["state"], b["state"]):
@@ -518,21 +572,15 @@ def evaluation(games, arms, factors, book, frozen=None):
 def published_sheets(analysis, window):
     """Enumerate only the registered Sydney dates, before opening a dated snapshot directory."""
     guard_window(window)
-    start, end = ("2026-10-21", "2026-11-30") if window == "dev" else CONFIRM
-    day, last = date.fromisoformat(start), date.fromisoformat(end)
     expected = {}
-    while day <= last:
-        text = day.isoformat()
-        day += timedelta(days=1)
-        if text in D.HOLDOUT:
-            continue
+    for text in registered_days(window):
         folder = prediction_snapshot_dir(analysis / f"{text} NBA Analysis")
         for p in sorted(folder.glob("*/manifest.json")):
             manifest = json.loads(p.read_bytes())
             if manifest.get("snapshot_role") != "production" or manifest.get("target_date") != text:
                 continue
             at = D.stamp(manifest["created_at"], "decision").astimezone(D.SYDNEY)
-            if at.hour != 21 or at.date() + timedelta(days=1) != date.fromisoformat(text):
+            if not in_decision_window(text, at):
                 continue
             for tag in manifest["game_tags"]:
                 key = (text, tag)
@@ -562,14 +610,14 @@ def check_calendar(groups, calendar, window):
         raise ValueError("incomplete Oct warmup / Nov endpoint")
 
 
-def analyze(args, window, arms, frozen=None):
+def market_inputs(analysis, legs, quotes, window, dev_m3=None):
     guard_window(window)
-    sheets = published_sheets(args.analysis, window)
+    sheets = published_sheets(analysis, window)
     calendar = {k: v[2] for k, v in sheets.items()}
-    groups, audit = markets(args.legs, window, calendar)
+    groups, audit = markets(legs, window, calendar, dev_m3)
     check_calendar(groups, calendar, window)
     # Only the compatible schema is consumed. A header-only quote file means zero available quotes.
-    with args.quotes.open() as f:
+    with quotes.open() as f:
         import csv
 
         reader = csv.reader(f)
@@ -577,9 +625,15 @@ def analyze(args, window, arms, frozen=None):
         if not set(D.QUOTES) <= set(header) or len(header) != len(set(header)):
             raise ValueError("quote header")
         has_quotes = next(reader, None) is not None
-    book = S.load_quotes([(args.quotes, window)]) if has_quotes else {}
+    book = S.load_quotes([(quotes, window)]) if has_quotes else {}
     if window == "confirm" and any(not CONFIRM[0] <= d <= CONFIRM[1] for d, _, _ in book):
         raise ValueError("quotes outside registered dates")
+    return sheets, groups, audit, book
+
+
+def analyze(args, window, arms, frozen=None):
+    guard_window(window)
+    sheets, groups, audit, book = market_inputs(args.analysis, args.legs, args.quotes, window)
     prior = forecast.F.load_prior()
     teams = prior[2]
     import gzip
@@ -622,7 +676,7 @@ def analyze(args, window, arms, frozen=None):
                 for g, dist in zip(same, predictions):
                     out.write(json.dumps(dist, allow_nan=False) + "\n")
                     overlay(g, dist, teams, window == "confirm")
-                    del g["package"]
+                    del g["all_legs"], g["package"]
                     games.append(g)
             if cached is not None and next(cached, None) is not None:
                 raise ValueError("extra cached game")
@@ -634,8 +688,6 @@ def analyze(args, window, arms, frozen=None):
 @contextmanager
 def gzip_output(path):
     import gzip
-    import os
-    import tempfile
 
     fd, tmp = tempfile.mkstemp(dir=path.parent)
     os.close(fd)
@@ -648,8 +700,6 @@ def gzip_output(path):
 
 
 def code_hash():
-    import hashlib
-
     paths = [
         prepare.HERE / f
         for f in (
@@ -700,7 +750,126 @@ def eligible(report, bundle):
     return arms
 
 
+# The same frozen, development-only M3 reconstruction used in EXP-20261228-03.
+DEV_M3_SHA = "059160b5cdd87773c55cf9af7d66431297d05fb147b7dc5a86401a9308d910f0"
+
+
+def i493_report(files, analysis, window, directory, dev_m3=None):
+    guard_window(window)
+    import native_b
+    from nba_engine import new_base
+
+    legs, quotes = directory / "legs.csv", directory / "quotes.csv"
+    native_audit = native_b.project(files, analysis, window, legs, quotes)
+    sheets, groups, audit, book = market_inputs(analysis, legs, quotes, window, dev_m3)
+    teams = forecast.F.load_prior()[2]
+    new_base.load_model()  # Check the registered trees even if every game falls back.
+    games, counts = [], Counter()
+    for day, keys in itertools.groupby(sorted(groups), key=lambda k: k[0]):
+        for key in keys:
+            g = game_input(key, groups.pop(key), sheets[key[:2]])
+            if g["rows"]:
+                mixed = i493_overlay(g, teams)
+                counts["mixed" if mixed else "full_game_fallback"] += 1
+                for r in g["rows"]:
+                    r["fallback"] = not mixed
+            else:
+                counts["no_eligible_legs"] += 1
+            del g["all_legs"], g["package"]
+            games.append(g)
+        print(f"I493 {window} {day}: {len(games)} games", file=sys.stderr, flush=True)
+    res = evaluation(games, [], {}, book, frozen={})
+    arm = res["arms"]["i493"]
+    comparison = arm["vs"]["banker_old"]
+    for formula in S.FORMULAS:
+        for suffix in ("", "_candidate", "_reference"):
+            comparison.setdefault(formula + suffix, None)
+    manifests = {(day + "/" + path.name): manifest for (day, _), (path, manifest, _) in sheets.items()}
+    manifest_sha = hashlib.sha256(json.dumps(manifests, sort_keys=True).encode()).hexdigest()
+    verdict = "pass" if arm["passed"] else "not_confirmed"
+    return dict(
+        window=window,
+        verdict="rehearsal" if window == "dev" else verdict,
+        comparison=comparison,
+        games=dict(counts),
+        coverage=res["coverage"],
+        source_exclusions=dict(audit),
+        quote_audit=native_audit,
+        snapshots_sha=manifest_sha,
+        legs_sha=sha(legs),
+        quotes_sha=sha(quotes),
+    )
+
+
+def i493_main(argv):
+    import native_b
+    from nba_daily_auto.nba_market_ledger import read_root
+    from wongchoi_paths import NBA_ANALYSIS
+
+    confirm = argv[0] == "i493-confirm"
+    ap = argparse.ArgumentParser(prog="local_b.py " + argv[0], allow_abbrev=False)
+    ap.add_argument("--dev-m3", type=Path, required=True)
+    ap.add_argument("--out", type=Path, required=True)
+    if confirm:
+        ap.add_argument("--open-december-once", required=True, action="store_true")
+        ap.add_argument("--approval", required=True)
+        ap.add_argument("--registration", type=Path, required=True)
+        ap.add_argument("--registration-sha", required=True)
+    args = ap.parse_args(argv[1:])
+    ledger = read_root() / "ledger"
+    artifacts = [args.dev_m3, args.out]
+    if confirm:
+        artifacts.append(args.registration)
+    for path in artifacts:
+        if any(path.resolve().is_relative_to(root.resolve()) for root in (ledger, NBA_ANALYSIS)):
+            raise ValueError("research artifacts must be outside the ledger and published analysis")
+    if confirm:
+        confirmation_ready(datetime.now(D.SYDNEY))
+        if not args.approval.strip():
+            raise D.DecemberLocked("Kelvin approval text required")
+        if D.record_path().exists():
+            raise D.DecemberLocked("shared December opening already used")
+        if sha(args.registration) != args.registration_sha:
+            raise D.DecemberLocked("registration digest mismatch")
+    if args.out.exists() or args.out.is_symlink():
+        raise FileExistsError(args.out)
+    stamp = dict(hypotheses=["I493"], dates=list(CONFIRM), code=code_hash(),
+                 protocol=sha(prepare.HERE / "I493-preregistration.md"), dev_m3=DEV_M3_SHA)
+    with tempfile.TemporaryDirectory(dir=args.out.parent) as tmp:
+        work = Path(tmp)
+        # Score only the verified bytes, including when the source is replaced during a replay.
+        m3 = work / "dev-m3.csv"
+        m3.write_bytes(args.dev_m3.read_bytes())
+        if sha(m3) != DEV_M3_SHA:
+            raise ValueError("unregistered development M3 source")
+        report = dict(stamp, **i493_report(native_b.paths(ledger, "dev"), NBA_ANALYSIS, "dev", work, m3))
+        if confirm:
+            if report != json.loads(args.registration.read_bytes()):
+                raise D.DecemberLocked("frozen I493 rehearsal could not be reproduced")
+            files = native_b.paths(ledger, "confirm")  # names only, including days without published games
+            copies = {p: work / p.name for p in files.values()}
+            copies[args.registration] = work / "registration.json"
+            D.open_december(args.approval, list(copies), snapshots=copies, optional_errors=dict.fromkeys(files.values()))
+            if sha(copies[args.registration]) != args.registration_sha:
+                raise D.DecemberLocked("registration changed during opening")
+            sealed = {d: copies[p] for d, p in files.items()}
+            confirm_dir = work / "confirmation"
+            confirm_dir.mkdir()
+            token = forecast.CONFIRM_OPEN.set(True)
+            try:
+                report = dict(stamp, registration_sha=args.registration_sha,
+                              **i493_report(sealed, NBA_ANALYSIS, "confirm", confirm_dir))
+            finally:
+                forecast.CONFIRM_OPEN.reset(token)
+        # Publish a complete report without replacing an existing result.
+        ready = work / "report.json"
+        ready.write_text(json.dumps(report, ensure_ascii=False, allow_nan=False, sort_keys=True, indent=2) + "\n")
+        os.link(ready, args.out)
+
+
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] in ("i493-dev", "i493-confirm"):
+        return i493_main(sys.argv[1:])
     ap = argparse.ArgumentParser()
     ap.add_argument("mode", choices=["dev", "confirm"])
     for name in ("legs", "quotes", "ledger"):
@@ -781,7 +950,6 @@ def main():
         sources = [*ledger_days.values(), args.registration, args.a_report, args.bundle]
         if len({p.resolve() for p in sources}) != len(sources):
             raise ValueError("overlapping inputs")
-        import tempfile
 
         with tempfile.TemporaryDirectory(dir=args.distributions.parent) as tmp:
             dev_args = argparse.Namespace(
@@ -825,8 +993,6 @@ def main():
                 )
             finally:
                 forecast.CONFIRM_OPEN.reset(token)
-    import os
-    import tempfile
 
     with tempfile.NamedTemporaryFile(mode="w", dir=args.out.parent, delete=False) as f:
         f.write(json.dumps(report, ensure_ascii=False, allow_nan=False, indent=2) + "\n")

@@ -782,6 +782,9 @@ print(f"  {mark} {s.get('backend')}：上次成功 {s.get('last_success')}（{s.
 d = s.get("last_drill_ok")
 overdue = s.get("drill_overdue")
 print(f"  {'✅' if d and not overdue else '⚠️ '} 還原演練：{'通過' if d else '未做過／失敗'}（{s.get('last_drill_at')}）")
+if s.get("last_drill_backup_incomplete"):
+    # I477：當日備份未完全成功都照做咗演練；只係標明，唔改紅黃燈（備份本身嘅失敗由上面 fresh／狀態報）
+    print("      ↳ 嗰次演練做嘅時候當日備份未完全成功，驗嘅係遠端最新一代，未必包當日漏咗嘅資料")
 if d is False:
     warn = True
 if overdue:

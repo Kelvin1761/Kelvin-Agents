@@ -544,6 +544,8 @@ def test_prerace_writes_evidence_before_dashboard_deploy(tmp_path: Path) -> None
             state, state_path, meeting=meeting, force=True
         ) == schedule.EXIT_OK
     assert evidence_written is True
+    receipts = list((meeting_dir / "Prediction_Deployments").glob("*.json"))
+    assert [json.loads(path.read_bytes())["snapshot"] for path in receipts] == [str(snapshot.relative_to(meeting_dir))]
     assert state["meetings"]["2026-09-06|ShaTin"]["latest_evidence"][
         "prediction_id"
     ].endswith(":test")
@@ -1062,7 +1064,7 @@ def test_post_pipeline_failure_registers_recovery(tmp_path, monkeypatch, step):
     monkeypatch.setattr(schedule, 'create_prediction_snapshot', fail if step == 'snapshot' else lambda *a, **k: tmp_path)
     monkeypatch.setattr(schedule, 'record_prediction_decision_if_configured', fail if step == 'evidence' else lambda **k: {})
     monkeypatch.setattr(schedule, 'check_data_contract', lambda *a: ['dead'] if step == 'gate' else [])
-    monkeypatch.setattr(schedule, 'publish_dashboard_meetings', lambda *a: (1, 'failed'))
+    monkeypatch.setattr(schedule, 'publish_dashboard_meetings', lambda *a, **kw: (1, 'failed'))
     assert schedule.run_prerace(state, tmp_path / 'state.json', meeting=meeting, collect_speedpro=False) == (75 if step == 'deploy' else 1)
     assert state['meetings']['2026-09-06|ShaTin']['recovery_pending']
 

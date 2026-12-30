@@ -45,8 +45,9 @@ if str(_PROJECT_ROOT) not in sys.path:
 
 from claw_sportsbet_form import BASE, parse_overview  # noqa: E402
 from au_horse_meetings import _au_horse_meetings, active_race_plan  # noqa: E402
-from sb_browser_fetch import MIN_BYTES, cache_path  # noqa: E402
+from sb_browser_fetch import MIN_BYTES, cache_path, people_lookup_dir  # noqa: E402
 from wongchoi_paths import (  # noqa: E402
+    atomic_write_text,
     sb_archive_meeting_ids_cache_path,
     sb_archive_meeting_ids_read_path,
 )
@@ -265,11 +266,10 @@ class HttpFetcher:
             self.log(f"⛔ {self.stop_reason} —— 停低唔重試")
             return None
         self.timeout_streak = 0
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(text, encoding="utf-8")
+        atomic_write_text(target, text)
         if self.verbose:
             self.log(f"✅ {len(text):,} bytes  {url}（HTTP）")
-        if RACE_URL.match(url):
+        if RACE_URL.match(url) and people_lookup_dir.get() is None:
             self._write_odds_sidecar(url, text)
         return text
 

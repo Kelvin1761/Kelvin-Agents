@@ -232,3 +232,74 @@ def test_selector_rejects_missing_required_logic_in_latest_snapshot(tmp_path):
     (newest / 'Race_1_Logic.json').unlink()
     with pytest.raises(core.SnapshotCorrupt):
         core.select_prerace_snapshot(meeting, required_glob='Race_*_Logic.json')
+
+
+def test_hkjc_selects_by_successful_deployment_before_first_post(tmp_path, monkeypatch):
+    meeting = _meeting(tmp_path)
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
+    early = _snapshot(meeting, "early", "2026-10-31T23:00:00+08:00")
+    later = _snapshot(meeting, "later", "2026-11-01T12:30:00+08:00")
+    attempts = tmp_path / "runs/hkjc/2026-11-01/prerace/slot"
+    attempts.mkdir(parents=True)
+
+    def attempt(number, snapshot, deployed, *, status="succeeded", venue="ShaTin", steps=True):
+        source = {"status": status, "mode": "prerace", "exit_code": 0,
+                  "meeting": "2026-11-01|" + venue, "snapshot": str(snapshot)}
+        if steps:
+            source["steps"] = [{"name": "deploy", "finished_at": deployed}]
+        op = {"status": "succeeded", "at": "2026-11-01T13:05:00+08:00" if steps else deployed,
+              "detail": {"exit_code": 0, "source_payload": source}}
+        (attempts / f"attempt-{number}.json").write_text(json.dumps({
+            "domain": "hkjc", "mode": "prerace", "state": "succeeded", "operations": [op]}))
+
+    assert core.select_prerace_snapshot(meeting)[0] == later  # legacy fallback
+    attempt(1, early, "2026-11-01T00:05:00Z", steps=False)
+    attempt(2, later, "2026-11-01T12:50:00+08:00", status="partial")
+    attempt(3, later, "2026-11-01T13:00:00+08:00")  # exact cutoff
+    attempt(4, later, "2026-11-01T12:59:00+08:00", venue="HappyValley")
+    attempt(5, later, "2026-11-01T12:58:00")  # no timezone
+    assert core.select_prerace_snapshot(meeting)[0] == early
+    assert core.select_prerace_snapshot(meeting, prefer_deployed=False)[0] == later
+    attempt(6, later, "2026-11-01T12:59:45+08:00")  # successful retry
+    assert core.select_prerace_snapshot(meeting)[0] == later
+    attempt(7, early, "2026-11-01T04:59:55Z")  # redeployed the older snapshot last
+    for _ in range(2):
+        assert core.select_prerace_snapshot(meeting)[0] == early
+
+
+def test_deployment_receipt_and_fallback_are_visible_in_the_reflector(tmp_path, monkeypatch):
+    meeting = _meeting(tmp_path)
+    results = next(meeting.glob("*全日賽果.json"))
+    first = _snapshot(meeting, "first", "2026-11-01T09:00:00+08:00")
+    latest = _snapshot(meeting, "latest", "2026-11-01T11:00:00+08:00")
+    receipts = meeting / "Prediction_Deployments"
+    receipts.mkdir()
+    report = tmp_path / "report.md"
+    monkeypatch.setattr(core, "_hkjc_record_rail_bias", lambda *_: None)
+    monkeypatch.setattr(core, "_hkjc_dimension_attribution", lambda *a, **kw: [])
+
+    def reflect():
+        core.run_unified_reflector("hkjc", meeting_dir=meeting, results_file=results,
+                                   report_path=report, skip_backtest=True)
+        evaluated = json.loads((meeting / "evaluation_summary.json").read_bytes())["evaluated_version"]
+        assert evaluated in report.read_text()
+        return evaluated
+
+    def receipt(name, snapshot, at):
+        (receipts / name).write_text(json.dumps({
+            "meeting": meeting.name, "snapshot": snapshot, "deployed_at": at}))
+
+    (receipts / "damaged.json").write_text("{")
+    v = reflect()
+    assert latest.name in v and "未能核實賽前部署" in v
+    receipt("one.json", str(first.relative_to(meeting)), "2026-11-01T12:05:00+08:00")
+    v = reflect()
+    assert first.name in v and "已核實賽前部署" in v and "12:05:00 HKT" in v
+    receipt("direct.json", None, "2026-11-01T12:10:00+08:00")
+    v = reflect()
+    assert latest.name in v and "未能核實賽前部署" in v
+    # No pre-post snapshot at all: preserve the existing current-directory report.
+    (meeting / "11-01 Race 1 排位表.md").write_text("時間: 08:00\n")
+    for p in first.glob("*.csv"):
+        (meeting / p.name).write_bytes(p.read_bytes())
+    assert "評緊目錄現行版本" in reflect()

@@ -557,7 +557,7 @@ def _attach_meeting_context(meeting, meeting_data, races_data, *, snapshot_retry
     if str(meeting_data.get("region") or "").lower() == "hkjc":
         from services.hkjc_exotic_display import attach_exotic, sealed_ticket_starts, ticket_snapshot
         hk_doc = attach_exotic(meeting, races_data)
-        # Bind the display to the same verified pre-race snapshot as the monitor.
+        # Build the outgoing card from its own seal, before this upload has a deployment receipt.
         scripts = Path(__file__).resolve().parent.parent / ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts"
         if str(scripts) not in sys.path:
             sys.path.insert(0, str(scripts))

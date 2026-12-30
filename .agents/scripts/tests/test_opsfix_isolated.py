@@ -56,11 +56,90 @@ def test_backup_and_verify(tmp_path):
     assert proc.returncode != 0 and 'rsync' in proc.stdout
 
 
+def test_backup_reports_when_last_backup_time_cannot_be_written(tmp_path):
+    """I473：rsync 全部成功但寫唔到 .last_backup → 要報錯、exit 非 0；寫得到就照舊 exit 0。"""
+    script = (ROOT / '備份.sh').read_text()
+    start = script.index('check_disk() {')
+    end = script.index('check_disk "${SOURCES[@]}" || exit 1', start)
+    script = script[:start] + 'check_disk() { return 0; }\n' + script[end:]
+    script = script.replace('DISK="/Volumes/Kelvin Hardisk 1"', f'DISK="{tmp_path}/disk"')
+    script = script.replace('"/Users/imac/Antigravity-repo"', f'"{tmp_path}/src"').replace('"/Users/imac/WongChoiData"', f'"{tmp_path}/src2"')
+    script = script.replace('python3 .agents/skills/central_wong_choi/scripts/central_wong_choi.py', 'true')
+    p = tmp_path / 'backup.sh'; p.write_text(script)
+    (tmp_path / 'src').mkdir(); (tmp_path / 'src2').mkdir()
+    binpath = tmp_path / 'bin'; binpath.mkdir()
+    rsync = binpath / 'rsync'; rsync.write_text('#!/bin/sh\nexit 0\n'); rsync.chmod(0o755)
+    env = dict(os.environ, PATH=str(binpath) + ':' + os.environ['PATH'])
+    marker = tmp_path / 'disk/Antigravity-Backup/.last_backup'
+    # 正例：寫得到 → exit 0，有時間
+    ok = subprocess.run(['bash', str(p)], env=env, capture_output=True, text=True)
+    assert ok.returncode == 0 and marker.read_text().strip(), ok.stdout + ok.stderr
+    assert '寫唔到備份時間' not in ok.stderr
+    # 反例：.last_backup 位置係資料夾（寫唔落）→ 報錯兼 exit 非 0，唔准再印「已記錄」
+    marker.unlink(); marker.mkdir()
+    bad = subprocess.run(['bash', str(p)], env=env, capture_output=True, text=True)
+    assert bad.returncode != 0, bad.stdout
+    assert '寫唔到備份時間' in bad.stderr
+    assert '備份時間記錄喺' not in bad.stdout
+    assert '✅ 完成' not in bad.stdout
+
+
+@pytest.mark.skipif(not Path('/bin/zsh').exists(), reason='排程腳本用 zsh')
+def test_sunday_drill_still_runs_after_incomplete_backup(tmp_path):
+    """I477：星期日已發布但有遺漏（exit 3，例如有資料夾讀唔到）都照做演練兼標明；退出碼照跟備份。
+    反例：平日唔演練；備份成功就唔加標記；演練失敗就跟演練失敗。"""
+    rel = Path('.agents/skills/central_wong_choi/scripts/run_offsite_backup.sh')
+    script = tmp_path / rel
+    script.parent.mkdir(parents=True)
+    script.write_text((ROOT / rel).read_text())
+    (tmp_path / '.agents/scripts').mkdir(parents=True)
+    fake_py = tmp_path / 'fake_python'
+    fake_py.write_text('#!/bin/sh\necho "$@" >> "$CALLS"\n'
+                       'if [ "$2" = run ]; then case " $* " in *" --partial-exit-code "*) exit "${RUN_RC:-0}";; *) exit 99;; esac; fi\n[ "$2" = drill ] && exit "${DRILL_RC:-0}"\nexit 0\n')
+    wc = tmp_path / '.agents/scripts/wc_python.sh'
+    wc.write_text(f'#!/bin/sh\necho "{fake_py}"\n')
+    for path in (fake_py, wc):
+        path.chmod(0o755)
+
+    def run(weekday, run_rc, drill_rc=0):
+        calls = tmp_path / f'calls-{weekday}-{run_rc}-{drill_rc}'
+        proc = subprocess.run(['/bin/zsh', str(script)], capture_output=True, text=True,
+                              env=dict(os.environ, CALLS=str(calls), RUN_RC=str(run_rc), DRILL_RC=str(drill_rc),
+                                       WC_OFFSITE_WEEKDAY=str(weekday)))
+        return proc, calls.read_text().splitlines()
+
+    # 磁碟不足及撞鎖都返回 2，唔可以誤當已發布嘅部分備份。
+    proc, calls = run(7, 2)
+    assert proc.returncode == 2 and [c.split()[1] for c in calls] == ['run']
+    proc, calls = run(7, 3)
+    assert proc.returncode == 2, proc.stdout + proc.stderr
+    assert any(c.split()[1] == 'drill' and '--backup-incomplete' in c.split() for c in calls), calls
+    assert '照做可做嘅還原演練' in proc.stdout
+    proc, calls = run(7, 0)
+    assert proc.returncode == 0 and len(calls) == 2
+    assert '--backup-incomplete' not in calls[1].split() and '照做可做嘅還原演練' not in proc.stdout
+    proc, calls = run(3, 3)
+    assert proc.returncode == 2 and [c.split()[1] for c in calls] == ['run']
+    proc, calls = run(7, 3, drill_rc=1)
+    assert proc.returncode == 1 and len(calls) == 2
+
+
 def test_drill_failure_warning():
     script = (ROOT / '健康.sh').read_text().split("<<'PYOFF'\n", 1)[1].split('\nPYOFF', 1)[0]
     data = {'configured': True, 'fresh': True, 'last_drill_ok': False, 'drill_overdue': False}
     result = subprocess.run([sys.executable, '-', json.dumps(data)], input=script, text=True, capture_output=True)
     assert result.returncode == 10
+
+
+def test_health_labels_drill_done_after_incomplete_backup():
+    """I477：健康檢查標明演練係喺備份未完全成功嗰日做；正常演練唔標，紅黃燈唔變。"""
+    script = (ROOT / '健康.sh').read_text().split("<<'PYOFF'\n", 1)[1].split('\nPYOFF', 1)[0]
+    base = {'configured': True, 'fresh': True, 'last_drill_ok': True, 'drill_overdue': False}
+    for flag, shown in ((True, True), (False, False)):
+        result = subprocess.run([sys.executable, '-', json.dumps(base | {'last_drill_backup_incomplete': flag})],
+                                input=script, text=True, capture_output=True)
+        assert result.returncode == 0, result.stdout
+        assert ('當日備份未完全成功' in result.stdout) is shown
 
 
 def test_marker_interrupted_before_replace_is_retryable(monkeypatch, tmp_path):
@@ -87,7 +166,7 @@ def test_drill_checks_manifest_group_when_planning_changes(monkeypatch, tmp_path
     key = tmp_path / 'key'; key.write_text('key')
     payload = tmp_path / 'payload'; payload.write_text('payload')
     group = {'name': 'data/month/2026-12', 'files': [['file', st.st_size, st.st_mtime_ns]],
-             'objects': [{'key': 'object', 'sha256': ob._sha256(payload)}]}
+             'objects': [{'key': 'object', 'sha256': ob._sha256(payload), 'bytes': payload.stat().st_size}]}
     class Backend:
         def get(self, key, path): path.write_bytes(payload.read_bytes())
     class Lock:
@@ -194,10 +273,11 @@ def test_mixed_failures_report_both_and_limit_display(monkeypatch, capsys):
     assert run_result() == result
     assert '/unreadable/5' not in capsys.readouterr().err
     monkeypatch.setattr(ob, 'cmd_run', lambda *args: run_result())
-    assert ob.main(['run', '--notify']) == 2
+    assert ob.main(['run', '--notify', '--partial-exit-code']) == 3
+    assert ob.main(['run', '--notify', '--partial-exit-code', '--dry-run']) == 2
     output = capsys.readouterr()
     assert '/unreadable/5' not in output.out + output.err
-    assert len(notices) == 1 and 'upload-timeout' in notices[0]
+    assert len(notices) == 2 and 'upload-timeout' in notices[0]
     assert '/unreadable/0' in notices[0] and '/unreadable/5' not in notices[0]
     assert result['unreadable_directories'] == paths
     result['failed_groups'] = []
@@ -206,3 +286,11 @@ def test_mixed_failures_report_both_and_limit_display(monkeypatch, capsys):
     assert '/unreadable/0' in output.err and '/unreadable/5' not in output.err
     result['unreadable_directories'] = []
     assert ob.main(['run', '--notify']) == 0
+
+
+@pytest.mark.parametrize("reason", ["暫存空間不足，外置碟未掛載", "另一個異地備份 run 進行緊"])
+def test_scheduled_run_hard_failure_never_signals_published(monkeypatch, reason):
+    def fail(*args):
+        raise ob.BackupError(reason)
+    monkeypatch.setattr(ob, "cmd_run", fail)
+    assert ob.main(["run", "--partial-exit-code"]) == 2

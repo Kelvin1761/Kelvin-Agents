@@ -643,6 +643,9 @@ def ingest_event_odds(event_id: str, match_id: int | None = None, *, preclose: b
     """
     provider = get_odds_provider()
     row = provider.fetch_event_odds(event_id, ["match_winner"])
+    if preclose:
+        # All tabs must have arrived before any of their prices can be observed.
+        row["timestamp"] = utc_now()
     raw_id = store_raw_response(
         provider.provider_name,
         "/event-odds-preclose" if preclose else "/event-odds",

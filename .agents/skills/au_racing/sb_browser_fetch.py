@@ -39,6 +39,7 @@ Headed 真 Chrome 係「用個站本來 serve 緊嘅方式去讀」，上面嗰�
 """
 from __future__ import annotations
 
+from contextvars import ContextVar
 import os
 import sys
 import time
@@ -47,6 +48,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from claw_sportsbet_form import BASE, CACHE_DIR  # noqa: E402
+from wongchoi_paths import atomic_write_text  # noqa: E402
 
 MIN_BYTES = 5000          # 同 fetcher / bridge 一致 —— 細過呢個多數係攔截頁
 DEFAULT_PROFILE = Path(os.environ.get("WC_SB_BROWSER_PROFILE", "")) \
@@ -57,10 +59,18 @@ class BrowserRefused(RuntimeError):
     """個站明確拒絕（非 200 或者攔截頁）。唔應該重試。"""
 
 
+# Noon lookup inputs must never become formal race cards or odds evidence.
+# Both fetch backends use this path, including after an HTTP → Chrome fallback.
+people_lookup_dir = ContextVar("people_lookup_dir", default=None)
+
+
 def cache_path(url: str) -> Path:
     """一定要同 `SportsbetFormFetcher._cache_path` 完全一樣，否則寫咗攞唔返。"""
     import hashlib
-    return Path(CACHE_DIR) / (hashlib.sha1(url.encode()).hexdigest() + ".html")
+    folder = people_lookup_dir.get()
+    if folder is None or url.startswith((f"{BASE}/Jockey/", f"{BASE}/Trainer/")):
+        folder = Path(CACHE_DIR)
+    return folder / (hashlib.sha1(url.encode()).hexdigest() + ".html")
 
 
 class BrowserFetcher:
@@ -404,8 +414,7 @@ class BrowserFetcher:
         # 攞到一版就代表個站通 —— 清走連續 timeout 計數，唔好俾整晚零散嘅
         # 單版 hang 慢慢累積到跳掣。
         self.timeout_streak = 0
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(text, encoding="utf-8")
+        atomic_write_text(target, text)
         if self.verbose:
             self.log(f"✅ {len(text):,} bytes  {url}")
         return text

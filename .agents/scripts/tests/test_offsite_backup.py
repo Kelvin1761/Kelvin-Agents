@@ -58,6 +58,20 @@ class OffsiteBackupTests(unittest.TestCase):
         names = {g["name"] for g in ob.read_state()["last_manifest_groups"]}
         self.assertNotIn("data/A/.DS_Store", names)
 
+    def test_drill_sizes_selected_group_before_choosing_storage(self):
+        from unittest import mock
+        self.run_backup()
+        estimates = []
+        def choose(size=0):
+            estimates.append(size)
+            return Path(self.tmp.name)
+        with mock.patch.object(ob, "_workroot", side_effect=choose):
+            self.assertTrue(ob.cmd_drill(3, cfg=self.cfg, seed=0, sources=self.sources)["ok"])
+        _, manifest = ob._remote_manifest(ob.backend_for(self.cfg["backend"]), self.cfg, Path(self.tmp.name))
+        expected = max(sum(o["bytes"] for o in g["objects"]) + sum(f[1] for f in g["files"])
+                       for g in manifest["groups"])
+        self.assertIn(expected, estimates)
+
     def test_drill_result_survives_later_backup_and_status_reads_profile(self):
         self.run_backup()
         self.assertTrue(ob.cmd_drill(1, cfg=self.cfg, sources=self.sources)["ok"])
@@ -72,6 +86,46 @@ class OffsiteBackupTests(unittest.TestCase):
             self.assertTrue(ob.status()["last_drill_ok"])
         finally:
             ob.load_config = orig
+
+    def test_drill_after_incomplete_backup_is_marked(self):
+        """I477：備份未完全成功都照做演練，報告同 status 標明；正常演練唔標。"""
+        self.run_backup()
+        orig = ob.load_config
+        ob.load_config = lambda: self.cfg
+        try:
+            rep = ob.cmd_drill(1, cfg=self.cfg, sources=self.sources, backup_incomplete=True)
+            self.assertTrue(rep["ok"], rep)
+            self.assertTrue(rep["backup_incomplete"])
+            self.assertTrue(ob.status()["last_drill_backup_incomplete"])
+            rep = ob.cmd_drill(1, cfg=self.cfg, sources=self.sources)
+            self.assertNotIn("backup_incomplete", rep)
+            self.assertFalse(ob.status()["last_drill_backup_incomplete"])
+        finally:
+            ob.load_config = orig
+
+    def test_drill_cli_labels_incomplete_backup(self):
+        """I477：CLI `--backup-incomplete` 傳落 cmd_drill；失敗通知要寫明當日備份未完全成功，正常就唔寫。"""
+        from unittest import mock
+        notices, calls = [], []
+
+        def fake_drill(n, backup_incomplete=False):
+            calls.append(backup_incomplete)
+            return {"generation": "G", "ok": False, "groups": []}
+        with mock.patch.object(ob, "cmd_drill", fake_drill), mock.patch.object(ob, "_notify", notices.append):
+            self.assertEqual(ob.main(["drill", "--notify", "--backup-incomplete"]), 1)
+            self.assertEqual(ob.main(["drill", "--notify"]), 1)
+        self.assertEqual(calls, [True, False])
+        self.assertIn("當日備份未完全成功", notices[0])
+        self.assertNotIn("當日備份未完全成功", notices[1])
+
+    def test_drill_exception_labels_incomplete_backup(self):
+        from unittest import mock
+        notices = []
+        with mock.patch.object(ob, "cmd_drill", side_effect=ob.BackupError("下載逾時")), mock.patch.object(ob, "_notify", notices.append):
+            self.assertEqual(ob.main(["drill", "--notify", "--backup-incomplete"]), 2)
+            self.assertEqual(ob.main(["drill", "--notify"]), 2)
+        self.assertIn("當日備份未完全成功", notices[0])
+        self.assertNotIn("當日備份未完全成功", notices[1])
 
     def test_destination_and_key_are_isolated(self):
         self.run_backup()
@@ -677,6 +731,26 @@ def test_workroot_uses_local_until_reserve(monkeypatch, tmp_path):
     import pytest
     with pytest.raises(ob.BackupError):
         ob._workroot(3 * 1024**3)
+
+
+def test_workroot_external_capacity_and_reserve_boundary(monkeypatch, tmp_path):
+    from collections import namedtuple
+    import pytest
+    usage = namedtuple("usage", "total used free")
+    local, external = tmp_path / "local", tmp_path / "external"
+    local.mkdir()
+    monkeypatch.setattr(ob.tempfile, "gettempdir", lambda: str(local))
+    monkeypatch.setattr(ob, "SCRATCH", external)
+    monkeypatch.setattr(ob.os.path, "ismount", lambda path: True)
+    free = {local: 10 * 1024**3 + 100, external: 200}
+    monkeypatch.setattr(ob.shutil, "disk_usage", lambda path: usage(0, 0, free[Path(path)]))
+    assert ob._workroot(100) == local
+    assert ob._workroot(200) == external
+    free[external] = 199
+    with pytest.raises(ob.BackupError, match="外置碟空間亦不足"):
+        ob._workroot(200)
+    free[external] = 200
+    assert ob._workroot(200) == external
 
 
 def test_oserror_records_failed_state(monkeypatch, tmp_path):

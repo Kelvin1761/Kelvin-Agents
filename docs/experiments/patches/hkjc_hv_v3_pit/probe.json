@@ -1,0 +1,204 @@
+{
+  "revision": "2f6a2f7b5753f4c4172a67ad13823894b19bb4b9",
+  "production_engine": "f4ddc7d0b200",
+  "colab_engine": "68e858e949d4",
+  "daily_pit_sha256": "6a0fe4cb867e494968dd9f88022230c2db4deaca29b4aa9af0551ea8646e28da",
+  "worker_sha256": "e3fef6bdcd11698fa71663366b7622b787e971d6708ff095f349f28fa5db340e",
+  "samples": [
+    {
+      "meeting": "2021-10-20_HappyValley",
+      "race": 3,
+      "n": 12,
+      "daily_prior_rows": 21630,
+      "non_neutral_surface": 10,
+      "max_abs_v3_vs_official": 0,
+      "engine": {
+        "changed": 12,
+        "max_abs_delta": 0.58,
+        "v3_top4": [
+          6,
+          12,
+          8,
+          1
+        ],
+        "legacy_top4": [
+          6,
+          1,
+          12,
+          8
+        ],
+        "ranks_changed": true
+      },
+      "blend": {
+        "changed": 12,
+        "max_abs_delta": 0.2963,
+        "v3_top4": [
+          6,
+          1,
+          12,
+          2
+        ],
+        "legacy_top4": [
+          6,
+          1,
+          12,
+          2
+        ],
+        "ranks_changed": false
+      },
+      "official_v3_sha256": "102acb887406f9a6f55c582bdc70ff46c36e31c5718a36b90dcf28fb1eb9e44a",
+      "legacy_sha256": "2dc550a40a656891974252d54f6e642a745f26cefc5ecb654e5a78db771aff0a"
+    },
+    {
+      "meeting": "2023-07-12_HappyValley",
+      "race": 2,
+      "n": 12,
+      "daily_prior_rows": 40212,
+      "non_neutral_surface": 8,
+      "max_abs_v3_vs_official": 0,
+      "engine": {
+        "changed": 12,
+        "max_abs_delta": 0.38,
+        "v3_top4": [
+          4,
+          5,
+          2,
+          7
+        ],
+        "legacy_top4": [
+          4,
+          5,
+          2,
+          7
+        ],
+        "ranks_changed": false
+      },
+      "blend": {
+        "changed": 12,
+        "max_abs_delta": 0.0579,
+        "v3_top4": [
+          4,
+          5,
+          2,
+          7
+        ],
+        "legacy_top4": [
+          4,
+          5,
+          2,
+          7
+        ],
+        "ranks_changed": false
+      },
+      "official_v3_sha256": "bc9ba68c46ed92491ee7703e73acbaffde7b09c667518212a259cc99f6dc310c",
+      "legacy_sha256": "29dee4f6f6200ddec32651123b2dc6f159ce6c35142751baea0a802e731185be"
+    },
+    {
+      "meeting": "2024-03-03_ShaTin",
+      "race": 7,
+      "n": 14,
+      "daily_prior_rows": 45915,
+      "non_neutral_surface": 0,
+      "max_abs_v3_vs_official": 0,
+      "engine": {
+        "changed": 0,
+        "max_abs_delta": 0.0,
+        "v3_top4": [
+          1,
+          2,
+          13,
+          4
+        ],
+        "legacy_top4": [
+          1,
+          2,
+          13,
+          4
+        ],
+        "ranks_changed": false
+      },
+      "blend": {
+        "changed": 0,
+        "max_abs_delta": 0.0,
+        "v3_top4": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "legacy_top4": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "ranks_changed": false
+      },
+      "official_v3_sha256": "a46edced8d0eb4ade45e434185bd9ab62f48f49eb69af908524e1fb83ade75d3",
+      "legacy_sha256": "afae713ae9b813c531a31aff3a7eab0b05bf89ac18f958e68d260e2362989591"
+    }
+  ],
+  "power": {
+    "rate_top3": 0.24970597802967745,
+    "alpha_per_point": 0.13164459126430134,
+    "delta_points": 0.8062092914587944,
+    "runs": [
+      {
+        "seed": 0,
+        "verdict": "PASS",
+        "dlogloss": [
+          -0.00031,
+          -0.00055,
+          -7e-05
+        ],
+        "error": null
+      },
+      {
+        "seed": 1,
+        "verdict": "PASS",
+        "dlogloss": [
+          -0.00041,
+          -0.00063,
+          -0.00018
+        ],
+        "error": null
+      },
+      {
+        "seed": 2,
+        "verdict": "PASS",
+        "dlogloss": [
+          -0.00036,
+          -0.00062,
+          -0.00012
+        ],
+        "error": null
+      },
+      {
+        "seed": 3,
+        "verdict": "PASS",
+        "dlogloss": [
+          -0.00029,
+          -0.00052,
+          -5e-05
+        ],
+        "error": null
+      },
+      {
+        "seed": 4,
+        "verdict": "REJECT",
+        "dlogloss": [
+          -0.00022,
+          -0.00048,
+          2e-05
+        ],
+        "error": null
+      }
+    ],
+    "platform": "hkjc",
+    "gap_pp": 2.0,
+    "coverage": 0.38293036,
+    "pass_rate": 0.8,
+    "advice": "值得做（理想訊號大多量到）",
+    "note": "合成訊號同模型無關、組別差精確 = 近似上限；真訊號同現有維度重疊，功效通常更低"
+  }
+}

@@ -463,6 +463,42 @@ def test_replay_captured_inputs_without_database(conn, tmp_path):
     assert evidence['fallback']['used'] is True
 
 
+def test_i479_every_row_seals_all_family_weights_without_changing_prices():
+    from dataclasses import asdict
+    from unittest.mock import patch
+    from tennis_wc.model.serve import ServeReturnProfile
+    from tennis_wc.pricing import props
+
+    meta = {'id': 1, 'player_a_id': 1, 'player_b_id': 2, 'a_name': 'Ann', 'b_name': 'Bea',
+            'start_time_utc': START, 'match_date': DATE, 'tournament_name': 'WTA',
+            'tournament_level': 'TOUR', 'surface': 'Hard'}
+    quotes = [dict(match_id=1, market_key='set_1_winner', market_name='Set 1 Winner',
+                   selection_name=name, line=None, odds=odds, id=number, bookmaker='sportsbet',
+                   source_provider='sportsbet', raw_response_id=10, fetched_at=NOW, created_at=NOW)
+              for name, odds, number in [('Ann', 1.9, 77), ('Bea', 2.1, 78)]]
+
+    def price(weight):
+        match = props._Match.__new__(props._Match)
+        match.conn, match.meta, match.start, match.label = None, meta, START, 'Ann vs Bea'
+        match._profiles = {pid: ServeReturnProfile(pid, DATE, 0, {}, {}, None, 'Hard') for pid in (1, 2)}
+        match.evidence = {'version': 1, 'priced_at': NOW, 'fixture': {'market_event_id': 'sb-1'},
+                          'profiles': {'serve_return': {str(k): asdict(v) for k, v in match._profiles.items()}},
+                          '_quotes': quotes}
+        with patch.object(props, '_feature_quality', return_value=1.0), \
+                patch.object(props, 'combined_hold', return_value=None):
+            return props._price_match(None, match, quotes, DATE, 0.6, weight)
+
+    weights = {family: round(0.1 * (i + 1), 2) for i, family in enumerate(props.PRICED_FAMILIES)}
+    priced = price(weights.__getitem__)
+    assert priced
+    # 正例：每行都封住全部玩法權重（以前只封到出咗嗰幾個玩法）
+    assert all(json.loads(p['pricing_evidence_json'])['replay_inputs']['weights'] == weights for p in priced)
+    # 反例：其他玩法權重唔同，定價完全唔變（只係多記，唔郁價）
+    only_own = price(lambda family: weights[family] if family == 'first_set_winner' else 0.0)
+    fields = ('market_key', 'side', 'model_prob', 'blended_prob', 'edge', 'stake_units', 'is_value')
+    assert [tuple(p[k] for k in fields) for p in only_own] == [tuple(p[k] for k in fields) for p in priced]
+
+
 def test_seal_omits_unverified_two_sided_slate(conn, tmp_path):
     from tennis_wc.select.prop_seal import seal_priced_rows
     quote = {'id': 77, 'source_provider': 'sportsbet', 'raw_response_id': 10, 'fetched_at': NOW}

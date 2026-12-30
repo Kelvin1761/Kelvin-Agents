@@ -20,6 +20,7 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[5]
 sys.path.insert(0, str(PROJECT_ROOT / ".agents/skills"))
+from shared_wong_choi.hkjc_prediction_deployments import record_deployment  # noqa: E402
 from shared_wong_choi.dashboard_publish_lock import inherited_fds, publication_lock  # noqa: E402
 
 DEPLOY_SCRIPT = PROJECT_ROOT / "deploy.sh"
@@ -223,6 +224,8 @@ def _run_deploy(
     if output:
         print(output, end="" if output.endswith("\n") else "\n")
     if result.returncode == 0:
+        if allow_hkjc_replacement and snapshot is not None:
+            record_deployment(target_dir, None)  # Direct run published mutable meeting files.
         if clear_queue_on_success:
             _drop_published(started_queue)
         print(f"✅ Cloudflare deploy finished for {source}")

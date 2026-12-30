@@ -1188,6 +1188,7 @@ class SelfRepair:
         cause = {"label": label,
                  "state": ("unknown" if historical else ((fresh or {}).get("state") or ("stale" if fresh and fresh.get("fresh") is False else "none")).lower()),
                  "exit": info.get("last_exit") if isinstance(info, dict) else None,
+                 "started_at": data.get("started_at") or (fresh or {}).get("started_at"),
                  "failed_step": data.get("failed_step") if not historical else None,
                  "error": error_class(fingerprint_err, fingerprint_out, json.dumps(data.get("errors", []) if not historical else [], ensure_ascii=False),
                                     *(str(data[k]) for k in MANIFEST_ERROR_KEYS[1:] if not historical and data.get(k)))}
@@ -1483,8 +1484,9 @@ class SelfRepair:
         cause = u.get("cause") or {}
         key = u["label"] + ":lock_starvation" if "連續 " in u.get("reason", "") and "撞鎖" in u.get("reason", "") else u["label"]
         message = cause.get("message") or u.get("reason") or ""
+        incident_reason = str(u.get("reason") or message)
         interrupted_night = (key == "tennis-wong-choi.night" and cause.get("state") == "interrupted"
-                and str(message).startswith("夜班開始咗") and "冇完成紀錄" in str(message))
+                and incident_reason.startswith("夜班開始咗") and "冇完成紀錄" in incident_reason)
         if interrupted_night:
             message = "夜班開始咗但冇完成紀錄，當中斷"
         message = re.sub(r"連續\s+\d+\s+輪撞鎖", "連續撞鎖", str(message))
@@ -1499,7 +1501,7 @@ class SelfRepair:
         if key == "disk":
             # 低磁碟：餘量只供顯示，唔入指紋（其他告警嘅數值照計）。
             message = re.sub(r"\d+(?:\.\d+)?\s*(?:GB|MB|%)", "<n>", message)
-        fp = hashlib.sha256(json.dumps([key, cause.get("error"), message, None if interrupted_night else cause.get("exit"), cause.get("failed_step")], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+        fp = hashlib.sha256(json.dumps([key, None if interrupted_night else cause.get("error"), message, cause.get("started_at") if interrupted_night else cause.get("exit"), None if interrupted_night else cause.get("failed_step")], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
         severity = {"none": 0, "unknown": 0, "stale": 1, "partial": 2, "blocked": 2, "failed": 3, "interrupted": 3}.get(cause.get("state"), 0)
         return key, fp, severity
 

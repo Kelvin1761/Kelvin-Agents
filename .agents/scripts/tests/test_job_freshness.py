@@ -1378,6 +1378,23 @@ def test_au_closed_market_gaps_warn_on_race_day_and_next_morning_only(tmp_path, 
     assert check(2)[0] == 'bad'
 
 
+def test_au_missing_start_summary_survives_other_warnings_and_errors(tmp_path):
+    old = tmp_path / '2026-12-27 Venue Race 1-1'
+    old.mkdir()
+    (old / 'Race_Results_Official.json').write_text('{}')
+    arms = {a: dict(candidates=1, written=0, skipped=1, skip_reasons={'already_sealed': 1})
+            for a in ('bf_t10', 'sb_early', 'bf_place_t10', 'sb_place_early')}
+    (tmp_path / 'AU_Benter_Stage2.jsonl').write_text(''.join(
+        json.dumps(dict(day='2026-12-27', meeting=old.name, race=1, arm=a)) + '\n' for a in arms))
+    rows = [dict(day='2026-12-27', status='ok', arms=arms, missing_start=[['venue', 2]]),
+            dict(day='2026-12-29', status='offline')]
+    level, detail = jf._au_benter_output_health(tmp_path, date(2026, 12, 30), rows)
+    assert level == 'warn' and 'offline' in detail and '2026-12-27 開跑時間漏錄 1 場' in detail
+    arms['bf_t10']['candidates'] = 2
+    level, detail = jf._au_benter_output_health(tmp_path, date(2026, 12, 30), rows)
+    assert level == 'bad' and '2026-12-27 開跑時間漏錄 1 場' in detail
+
+
 def test_tennis_dns_partial_requires_same_daily_workflow_to_finish(tmp_path, monkeypatch):
     label = 'tennis-wong-choi.daily'
     manifest = tmp_path / 'attempt-3.json'

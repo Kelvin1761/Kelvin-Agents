@@ -765,6 +765,13 @@ def _ledger_summary(ledger_path: Path | None) -> dict:
         _note_read_failure(exc)
         return {}
     summary = payload.get("summary") or {}
+    if payload.get("schema_version") in (1, 2):
+        # Older summaries include incomplete shadow fields, even after a settlement rerun.
+        scripts = Path(__file__).resolve().parents[1] / "hkjc_wong_choi_auto" / "scripts"
+        if str(scripts) not in sys.path:
+            sys.path.insert(0, str(scripts))
+        from hkjc_shadow_monitor import summarize
+        summary = summarize(payload.get("rows") or [])
     total = len(payload.get("rows") or [])
     for item in summary.values():
         item["_ledger_rows"] = total

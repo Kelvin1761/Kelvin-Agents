@@ -92,7 +92,7 @@ def test_scheduler_shadow_error_does_not_fail_prerace(tmp_path, monkeypatch):
     monkeypatch.setattr(schedule, 'write_l200c_shadow', lambda *a: None)
     monkeypatch.setattr(schedule, 'record_prediction_decision_if_configured', lambda **k: {})
     monkeypatch.setattr(schedule, 'check_data_contract', lambda *a: [])
-    monkeypatch.setattr(schedule, 'publish_dashboard_meetings', lambda *a: (0, 'ok'))
+    monkeypatch.setattr(schedule, 'publish_dashboard_meetings', lambda *a, **kw: (0, 'ok'))
     monkeypatch.setattr(schedule, 'mirror_meeting', lambda *a: {'status': 'ok', 'copied': 0})
     monkeypatch.setattr(schedule, 'notify', lambda *a, **k: None)
     logs = []

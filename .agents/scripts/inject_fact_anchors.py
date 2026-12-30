@@ -236,6 +236,9 @@ def format_track_profile_summary(tp: dict) -> str:
 
 # ── Racecard Parsing ─────────────────────────────────────────────────────
 
+FORM_SEQUENCE = re.compile(r'(?:Sportsbet last6|Last 10):[^\S\n]*(\S+)')
+
+
 def parse_last10(last10_str: str) -> list[int]:
     """Decode Last 10 string. '0' = 10th **or worse** (stored as 10), 'x' = skip.
     序列內嘅 10 唔係確實第 10 名；Facts 顯示保持純數字（入分 parser 讀），說明寫喺括號。"""
@@ -296,7 +299,7 @@ def parse_racecard(filepath: str) -> list[dict]:
         )
         career = career_match.group(1).strip() if career_match else 'N/A'
 
-        last10_match = re.search(r'Last 10:\s*(\S+)', block)
+        last10_match = FORM_SEQUENCE.search(block)
         last10_raw = last10_match.group(1) if last10_match else 'None'
 
         last_match = re.search(
@@ -329,6 +332,7 @@ def parse_racecard(filepath: str) -> list[dict]:
             'num': horse_num, 'name': horse_name, 'barrier': barrier,
             'jockey': jockey, 'trainer': trainer, 'weight': weight_kg,
             'career': career, 'last10_raw': last10_raw,
+            'sportsbet_last6': bool(last10_match and last10_match[0].startswith('Sportsbet last6:')),
             'last_finish': last_finish, 'last_field': last_field,
             'last_dist': last_dist, 'last_venue': last_venue,
             'last_is_trial': last_is_trial,
@@ -394,7 +398,7 @@ def _enrich_last10_from_formguide(fg_text: str, horse: dict):
     header = _formguide_header(fg_text, horse['num'])
     if header is None:
         return
-    match = re.search(r'Last 10:\s*(\S+)', header)
+    match = FORM_SEQUENCE.search(header)
     if not match:
         return
     raw = match.group(1).strip()
@@ -404,6 +408,7 @@ def _enrich_last10_from_formguide(fg_text: str, horse: dict):
     if not decoded:
         return
     horse['last10_raw'] = raw
+    horse['sportsbet_last6'] = match[0].startswith('Sportsbet last6:') or 'WinOdds:' in fg_text
     horse['decoded'] = decoded
 
 
@@ -754,7 +759,7 @@ def parse_formguide_for_horse(fg_text: str, horse_num: int, horse_name: str,
                 pos_source = 'result'
                 pos_note = ''
                 if last10_pos is not None and last10_pos != result_pos:
-                    pos_note = f'⚠️ Last10[{non_trial_idx}]={last10_pos} ≠ Result={result_pos}'
+                    pos_note = f'⚠️ 近績字串[{non_trial_idx}]={last10_pos} ≠ Result={result_pos}'
             elif last10_pos is not None:
                 finish_pos = last10_pos
                 pos_source = 'last10'
@@ -1389,7 +1394,7 @@ def extract_run_profile_from_video(video: str) -> dict:
 # ── PI Trend Computation ──────────────────────────────────────────────────
 
 def compute_pi_trends(entries: list[dict]) -> dict:
-    """Compute Position Index trends from real races (up to 6).
+    """Compute Position Index trends from the configured window of formal starts.
 
     Returns trend info for:
     - PI (Settled - Finish): overall positional gain
@@ -1405,11 +1410,12 @@ def compute_pi_trends(entries: list[dict]) -> dict:
         'pi_summary': '',
     }
 
-    pis = [r['pi'] for r in real_races if r['pi'] is not None]
-    l400s = [r['l400_pi'] for r in real_races if r['l400_pi'] is not None]
-
-    result['pi_values'] = pis
-    result['l400_pi_values'] = l400s
+    for field in ('pi', 'l400_pi'):
+        available = [(i, r) for i, r in enumerate(real_races, 1) if r[field] is not None]
+        result[field + '_values'] = [r[field] for _, r in available]
+        result[field + '_coverage'] = (f"涵蓋最近 {available[-1][0]} 場，" +
+                                       '、'.join(str(r.get('date') or '日期未載') for _, r in available)) if available else ''
+    pis, l400s = result['pi_values'], result['l400_pi_values']
 
     # PI trend
     if len(pis) >= 3:
@@ -2312,7 +2318,10 @@ def generate_full_block(horse: dict, today_dist_m: int = 0,
     weight_str = f"{horse.get('weight', 0)}kg" if horse.get('weight', 0) > 0 else '未知'
     lines.append(f"### 馬匹 #{horse['num']} {horse['name']} (檔位 {horse['barrier']}) | 騎師: {jockey_str} | 練馬師: {trainer_str} | 負重: {weight_str}")
     lines.append(f"- **📌 事實錨點 (由 Python 預填，嚴禁修改):**")
-    lines.append(f"  - Last 10 字串: `{horse['last10_raw']}`")
+    if horse.get('sportsbet_last6'):
+        lines.append(f"  - Sportsbet last6 字串: `{horse['last10_raw']}`（最多六個字元，含休賽符號 x）")
+    else:
+        lines.append(f"  - 近績字串: `{horse['last10_raw']}`")
 
     if horse['last_finish'] is not None:
         trial_tag = ' ⚠️[試閘]' if horse['last_is_trial'] else ''
@@ -2358,11 +2367,11 @@ def generate_full_block(horse: dict, today_dist_m: int = 0,
         if horse['last_is_trial']:
             lines.append(
                 f"  - ℹ️ Racecard Last: 指向試閘 — 最近正式比賽名次 = {horse['decoded'][0]}"
-                f" (從 Last 10 解碼)"
+                f" (從近績字串解碼)"
             )
         elif horse['decoded'][0] != horse['last_finish']:
             lines.append(
-                f"  - ⚠️ 警告: Last 10 首位 ({horse['decoded'][0]})"
+                f"  - ⚠️ 警告: 近績字串首位 ({horse['decoded'][0]})"
                 f" ≠ Racecard Last ({horse['last_finish']})"
             )
 
@@ -2514,7 +2523,10 @@ def generate_full_block(horse: dict, today_dist_m: int = 0,
 
     if trends['pi_values']:
         lines.append(f"")
-        lines.append(f"- **📊 段速趨勢 (近 {len(trends['pi_values'])} 場正式賽事):**")
+        coverage = f"最近有 PI 嘅 {len(trends['pi_values'])} 仗（{trends['pi_coverage']}）"
+        if trends['l400_pi_values']:
+            coverage += f"；最近有 L400 PI 嘅 {len(trends['l400_pi_values'])} 仗（{trends['l400_pi_coverage']}）"
+        lines.append(f"- **📊 段速趨勢 ({coverage}):**")
         pi_str = ' → '.join(f"{'+' if v > 0 else ''}{v}" for v in trends['pi_values'])
         lines.append(f"  - PI (定位→終點): {pi_str} → 趨勢: {trends['pi_trend']}")
         if trends['l400_pi_values']:
@@ -2711,7 +2723,7 @@ def main():
     trial_count = sum(1 for h in horses if h.get('last_is_trial'))
     if trial_count:
         body_lines.append(f"\n⚠️ {trial_count} 匹馬嘅 Racecard Last: 指向試閘。")
-        body_lines.append("   LLM 必須使用近績序列解讀 (來自 Last 10) 取得真實上仗名次。")
+        body_lines.append("   LLM 必須使用近績序列解讀 (來自近績字串) 取得真實上仗名次。")
 
     body_lines.append(f"\n✅ {len(horses)} 匹馬嘅完整賽績檔案已生成。")
 

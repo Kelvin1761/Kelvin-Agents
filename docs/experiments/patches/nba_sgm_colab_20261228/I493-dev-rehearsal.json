@@ -1,0 +1,298 @@
+{
+  "code": "24f02b619d3dd8aefca1c5109111601e15176c8cab331f7cba08324fc7d51c88",
+  "comparison": {
+    "bonus_bet": {
+      "ci95": [
+        0.0,
+        0.0
+      ],
+      "ci_family": [
+        0.0,
+        0.0
+      ],
+      "days": 5,
+      "delta": 0.0,
+      "n": 8,
+      "pct_of_issued_face": 0.0,
+      "total_u": 0.0
+    },
+    "bonus_bet_candidate": {
+      "ci95": [
+        0.0,
+        0.5
+      ],
+      "ci_family": [
+        0.0,
+        0.5076923076923077
+      ],
+      "days": 5,
+      "delta": 0.325,
+      "n": 8,
+      "pct_of_issued_face": 32.5,
+      "total_u": 2.6
+    },
+    "bonus_bet_reference": {
+      "ci95": [
+        0.0,
+        0.5
+      ],
+      "ci_family": [
+        0.0,
+        0.5076923076923077
+      ],
+      "days": 5,
+      "delta": 0.325,
+      "n": 8,
+      "pct_of_issued_face": 32.5,
+      "total_u": 2.6
+    },
+    "counts": {
+      "candidate/loss": 27,
+      "candidate/no_ticket": 17,
+      "candidate/one_miss": 59,
+      "candidate/pending": 1,
+      "candidate/unquoted": 152,
+      "candidate/void": 9,
+      "candidate/win": 64,
+      "changed": 43,
+      "games": 177,
+      "pairs": 160,
+      "reference/loss": 28,
+      "reference/no_ticket": 17,
+      "reference/one_miss": 65,
+      "reference/pending": 1,
+      "reference/unquoted": 152,
+      "reference/void": 10,
+      "reference/win": 56,
+      "unpriced_or_pending": 152
+    },
+    "hit": {
+      "ci95": [
+        0.013605442176870748,
+        0.08783783783783784
+      ],
+      "ci_family": [
+        0.011763845889232887,
+        0.0931697722567289
+      ],
+      "days": 24,
+      "delta": 0.050314465408805034,
+      "n": 159
+    },
+    "implied_margin_candidate": {
+      "ci95": [
+        0.02580465146243673,
+        0.04866335171968548
+      ],
+      "ci_family": [
+        0.024321705296652153,
+        0.05024893073088437
+      ],
+      "days": 5,
+      "delta": 0.039015445479092324,
+      "n": 8
+    },
+    "implied_margin_reference": {
+      "ci95": [
+        0.0174043687495214,
+        0.0343377150080969
+      ],
+      "ci_family": [
+        0.016504368595999883,
+        0.03610993920541772
+      ],
+      "days": 5,
+      "delta": 0.024027306691496518,
+      "n": 8
+    },
+    "joint_ll": {
+      "ci95": [
+        -0.03502089682964786,
+        -5.4714707186099636e-05
+      ],
+      "ci_family": [
+        -0.0376527511569205,
+        0.0020348224218074114
+      ],
+      "days": 24,
+      "delta": -0.01709095174772621,
+      "n": 148
+    },
+    "model_hold_candidate": {
+      "ci95": [
+        0.06113033760584102,
+        0.1249265072587998
+      ],
+      "ci_family": [
+        0.06039121278447444,
+        0.1340473915142963
+      ],
+      "days": 5,
+      "delta": 0.09500096088253018,
+      "n": 8
+    },
+    "model_hold_reference": {
+      "ci95": [
+        0.039927594630331686,
+        0.0909660769549613
+      ],
+      "ci_family": [
+        0.03858183097766916,
+        0.09790243308095996
+      ],
+      "days": 5,
+      "delta": 0.05960135852490302,
+      "n": 8
+    },
+    "plain": {
+      "ci95": [
+        0.0,
+        0.0
+      ],
+      "ci_family": [
+        0.0,
+        0.0
+      ],
+      "days": 5,
+      "delta": 0.0,
+      "n": 8,
+      "pct_of_issued_face": 0.0,
+      "total_u": 0.0
+    },
+    "plain_candidate": {
+      "ci95": [
+        -1.0,
+        -0.09999999999999995
+      ],
+      "ci_family": [
+        -1.0,
+        -0.09999999999999995
+      ],
+      "days": 5,
+      "delta": -0.425,
+      "n": 8,
+      "pct_of_issued_face": -42.5,
+      "total_u": -3.4
+    },
+    "plain_reference": {
+      "ci95": [
+        -1.0,
+        -0.09999999999999995
+      ],
+      "ci_family": [
+        -1.0,
+        -0.09999999999999995
+      ],
+      "days": 5,
+      "delta": -0.425,
+      "n": 8,
+      "pct_of_issued_face": -42.5,
+      "total_u": -3.4
+    },
+    "quote_over_product_candidate": {
+      "ci95": [
+        1.0394463222426855,
+        1.0840731590700392
+      ],
+      "ci_family": [
+        1.0353390269483418,
+        1.088099137862152
+      ],
+      "days": 5,
+      "delta": 1.0635112970559328,
+      "n": 8
+    },
+    "quote_over_product_reference": {
+      "ci95": [
+        1.0394463222426855,
+        1.0840731590700392
+      ],
+      "ci_family": [
+        1.0353390269483418,
+        1.088099137862152
+      ],
+      "days": 5,
+      "delta": 1.0635112970559328,
+      "n": 8
+    },
+    "refund": {
+      "ci95": [
+        0.0,
+        0.0
+      ],
+      "ci_family": [
+        0.0,
+        0.0
+      ],
+      "days": 5,
+      "delta": 0.0,
+      "n": 8,
+      "pct_of_issued_face": 0.0,
+      "total_u": 0.0
+    },
+    "refund_candidate": {
+      "ci95": [
+        -0.5800000000000001,
+        0.25
+      ],
+      "ci_family": [
+        -0.72,
+        0.26250000000000007
+      ],
+      "days": 5,
+      "delta": -0.07500000000000001,
+      "n": 8,
+      "pct_of_issued_face": -7.500000000000001,
+      "total_u": -0.6000000000000001
+    },
+    "refund_reference": {
+      "ci95": [
+        -0.5800000000000001,
+        0.25
+      ],
+      "ci_family": [
+        -0.72,
+        0.26250000000000007
+      ],
+      "days": 5,
+      "delta": -0.07500000000000001,
+      "n": 8,
+      "pct_of_issued_face": -7.500000000000001,
+      "total_u": -0.6000000000000001
+    }
+  },
+  "coverage": {
+    "eligible": 1454,
+    "fallback": 250,
+    "pending": 8,
+    "void": 40
+  },
+  "dates": [
+    "2026-12-08",
+    "2026-12-31"
+  ],
+  "dev_m3": "059160b5cdd87773c55cf9af7d66431297d05fb147b7dc5a86401a9308d910f0",
+  "games": {
+    "full_game_fallback": 31,
+    "mixed": 145,
+    "no_eligible_legs": 45
+  },
+  "hypotheses": [
+    "I493"
+  ],
+  "legs_sha": "65b71d6a9354d97e0ece85bbb9083443d5e54e9e29b5b461384616814917f376",
+  "protocol": "e5cd20b18bebc0b38de5b4d53182a3a9b5ef2cf5cb242f69298cb112bba30d60",
+  "quote_audit": {
+    "no_bound_quote": 340,
+    "no_leg_identity": 10,
+    "no_request_time": 465,
+    "timing_unverified": 244
+  },
+  "quotes_sha": "bf946eec599f7d7807db33e6568d4f90c1ab4fb2ca7849b172ab452c65b7761b",
+  "snapshots_sha": "45d1c924d8df026501257d4029313f932b690a61ea661d441c25d4b0a8849a32",
+  "source_exclusions": {
+    "no_current/no_archived_m3_or_id": 10621
+  },
+  "verdict": "rehearsal",
+  "window": "dev"
+}

@@ -2091,10 +2091,11 @@ class RacingEngine(NarrativeMixin):
         # 喺撞到「- L400」/「；」/行尾前停低，pi_trend 先係正確嘅定位→終點趨勢。
         pi_line = re.search(r"PI \(定位→終點\):\s*([^\n]+?)\s*→\s*趨勢:\s*([^\n]+?)(?=\s*[-–—]\s*L400|；|$)", block)
         l400_line = re.search(r"L400 PI \(400m→終點\):\s*([^\n]+?)\s*→\s*趨勢:\s*([^\n]+?)(?=\s*；|$)", block)
+        # 保留負號（parse_numbers 會食咗，-3 變 3）；呢兩串只供文字說明，唔入分。
         self._sectional_trend_cache = {
-            "pi_values": parse_numbers(pi_line.group(1)) if pi_line else [],
+            "pi_values": [int(v) for v in re.findall(r"[+-]?\d+", pi_line.group(1))] if pi_line else [],
             "pi_trend": pi_line.group(2).strip() if pi_line else "",
-            "l400_values": parse_numbers(l400_line.group(1)) if l400_line else [],
+            "l400_values": [int(v) for v in re.findall(r"[+-]?\d+", l400_line.group(1))] if l400_line else [],
             "l400_trend": l400_line.group(2).strip() if l400_line else "",
         }
         return self._sectional_trend_cache

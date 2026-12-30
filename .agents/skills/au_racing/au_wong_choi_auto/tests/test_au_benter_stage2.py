@@ -154,6 +154,20 @@ def test_offline_and_retry(tmp_path):
     assert '2026-12-15' not in [d.isoformat() for d in b.retry_days(root, date(2026, 12, 16))]
 
 
+def test_missing_start_keeps_unsettled_seal_in_seven_day_retry(tmp_path):
+    from datetime import date
+    day = '2026-12-18'
+    b._status(tmp_path, day, 'ok', missing_start=[['other', 2]])
+    b.append_once(tmp_path / 'AU_Benter_Stage2.jsonl',
+                  {'day': day, 'meeting': 'venue', 'race': 3, 'arm': 'bf_t10'})
+    assert date(2026, 12, 18) in b.retry_days(tmp_path, date(2026, 12, 19))
+    assert date(2026, 12, 18) in b.retry_days(tmp_path, date(2026, 12, 25))
+    assert date(2026, 12, 18) not in b.retry_days(tmp_path, date(2026, 12, 26))
+    b.append_once(tmp_path / 'AU_Benter_Stage2_Results.jsonl',
+                  {'day': day, 'meeting': 'venue', 'race': 3, 'status': 'matched'})
+    assert b.retry_days(tmp_path, date(2026, 12, 19)) == [date(2026, 12, 19)]
+
+
 def test_retry_missing_status_only_with_results_and_after_switch(tmp_path, monkeypatch):
     from datetime import date
     from types import SimpleNamespace
@@ -211,6 +225,23 @@ def test_run_day_prior_only_idempotent_and_sp_not_in_p(tmp_path, monkeypatch):
     assert not (output / 'AU_Benter_Stage2_Results.jsonl').exists()
     from datetime import date
     assert date(2026, 12, 18) in b.retry_days(output, date(2026, 12, 19))
+    # 檔案讀到但冇呢場（斷網漏錄）：賽日已過 = 補唔返，唔再重試，但缺口要寫低；賽日未過就照等。
+    catalogue.write_text(json.dumps({'type': 'WIN', 'venue': 'Elsewhere', 'name': 'R1', 'start': '2026-12-18T14:00:00+11:00'}) + '\n')
+
+    class Clock(datetime):
+        today_ = datetime(2026, 12, 18, 23, tzinfo=b.SYD)
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.today_.astimezone(tz)
+    with monkeypatch.context() as m:
+        m.setattr(b, 'datetime', Clock)
+        assert b.run_day('2026-12-18', data_root=tmp_path, output_root=output, log_root=logs)['status'] == 'pending_catalogue'
+        Clock.today_ = datetime(2026, 12, 19, 1, tzinfo=b.SYD)
+        assert b.run_day('2026-12-18', data_root=tmp_path, output_root=output, log_root=logs)['status'] == 'ok'
+    last = json.loads((output / 'AU_Benter_Stage2_Status.jsonl').read_text().splitlines()[-1])
+    assert last['missing_start'] == [[meeting.name, 1]]
+    assert date(2026, 12, 18) not in b.retry_days(output, date(2026, 12, 19))
     catalogue.write_bytes(saved_catalogue)
     assert b.run_day('2026-12-18', data_root=tmp_path, output_root=output, log_root=logs)['written'] == 1
     path = output / 'AU_Benter_Stage2.jsonl'

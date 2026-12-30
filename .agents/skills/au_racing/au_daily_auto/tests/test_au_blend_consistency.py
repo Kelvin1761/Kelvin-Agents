@@ -90,6 +90,7 @@ def test_withdrawn_receipt_sends_every_reader_back_to_the_engine(folder):
 OFFICIAL_READERS = {   # 登記：AU 正式 production 目錄入面准讀收據嘅檔（§4b 名單）；名單外照純引擎
     "au_daily_auto/au_daily_schedule.py", "au_daily_auto/au_model_blend_live.py", "au_daily_auto/au_model_blend_forward.py",
     "au_daily_auto/au_betting.py", "au_daily_auto/au_research_evidence.py", "au_daily_auto/au_race_versions.py",
+    "au_daily_auto/au_blend_usage.py",   # 唯讀用量統計（I436），唔出排名
 }
 
 

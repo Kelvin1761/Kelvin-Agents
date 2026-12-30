@@ -30,5 +30,7 @@ class AUAdapter(ManifestCommandAdapter):
         ]
         if request.metadata.get("date_inferred") is True:
             command.append("--scheduled-date")
+            if identity.mode == "morning" and identity.scheduled_slot == "12:00":
+                command.append("--midday-people")
         command.extend(str(item) for item in request.metadata.get("scheduler_args", ()))
         return command

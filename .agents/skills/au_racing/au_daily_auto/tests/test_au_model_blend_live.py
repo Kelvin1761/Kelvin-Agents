@@ -741,7 +741,7 @@ def test_morning_delivers_first_then_reseals_and_verifies_late_blend(
                              ("randwick", 2): (now + dt.timedelta(hours=2, minutes=40),)}}
 
     def refresh(run, *args, **kwargs):
-        run._refresh_completeness = {peer: case != "incomplete", target: True}
+        run._refresh_status = {peer: "incomplete" if case == "incomplete" else "complete", target: "complete"}
         per_race = {target.name: [1, 2]}
         if case in ("unsealed", "frozen_unsealed"):
             per_race[peer.name] = [1]

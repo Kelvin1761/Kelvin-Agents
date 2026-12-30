@@ -468,6 +468,35 @@ def test_telegram_only_new_and_healed_and_field_alerts_not_pushed(tmp_path, monk
     assert json.loads((tmp_path / "data_health" / "latest.json").read_text())["date"] == "2026-11-30"
 
 
+def test_short_telegram_preserves_dead_and_error_without_truncation():
+    rep = _rep([(f"來源{i}", 'dead' if i % 2 else 'error') for i in range(20)], jobs=['job1'])
+    rep['required_schedules'] = {'missing': ['com.antigravity.example'], 'invalid': []}
+    msg = D.render_telegram(rep, ['src:tennis:舊來源'])
+    assert len(msg.splitlines()) <= 8
+    assert all(f'來源{i}（' in msg for i in range(20))
+    assert 'job1' in msg and 'example（缺少）' in msg and '已恢復' in msg
+    assert '600 鐘前' not in msg
+
+
+def test_notification_change_preserves_baseline_files_and_state(tmp_path, monkeypatch):
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(tmp_path))
+    sent = _tg(monkeypatch, OK_SENT)
+    reports = [_rep([('A', 'dead'), ('B', 'error')]), _rep([('A', 'dead'), ('B', 'error')]),
+               _rep([('A', 'ok'), ('B', 'error')]), _rep([('A', 'ok'), ('B', 'dormant')]),
+               _rep([('A', 'ok'), ('B', 'ok')])]
+    # 基準 3717ca727 對每一步嘅狀態；測試唔依賴 checkout 有舊 commit。
+    a, b = 'src:tennis:A', 'src:tennis:B'
+    expected = [{a: '2026-11-30', b: '2026-11-30'}, {a: '2026-11-30', b: '2026-11-30'},
+                {b: '2026-11-30'}, {b: '2026-11-30'}, {}]
+    for report, opened in zip(reports, expected):
+        D.write_and_notify(report, telegram=True)
+        folder = tmp_path / 'data_health'
+        assert json.loads((folder / 'alert_state.json').read_text()) == {'open': opened, 'runtime': {}}
+        for name in ('latest.json', '2026-11-30.json'):
+            assert json.loads((folder / name).read_text()) == report
+    assert len(sent) == 3
+
+
 @pytest.mark.parametrize("res", [{"ok": True, "status": "disabled", "sent_parts": 0},
                                  {"ok": True, "status": "dry_run", "sent_parts": 2},
                                  {"ok": False, "status": "request_failed", "sent_parts": 0}])
@@ -1045,7 +1074,7 @@ def test_runtime_alert_deduplicates_changes_and_recovery(tmp_path, monkeypatch):
     monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
     sent = _tg(monkeypatch, OK_SENT)
     report = _rep([])
-    entry = {"domain": "hkjc", "source": "live", "status": "warn", "error": "欠價",
+    entry = {"domain": "hkjc", "source": "live", "status": "warn", "error": "欠價 R1/10",
              "runtime": {"code": "hk_live", "races": [1], "ordinary_missing": ["R1/10"], "samples": 1, "matched": 0}}
     report["runtime_checks"] = [entry]
     D.write_and_notify(report, telegram=True)
@@ -1056,8 +1085,9 @@ def test_runtime_alert_deduplicates_changes_and_recovery(tmp_path, monkeypatch):
     assert len(sent) == 1
     entry["runtime"]["races"] = [2]
     entry["runtime"]["ordinary_missing"] = ["R2/10"]
+    entry["error"] = "欠價 R2/10"
     D.write_and_notify(report, telegram=True)
-    assert len(sent) == 2
+    assert len(sent) == 2 and "R1/10" in sent[0][0] and "R2/10" in sent[1][0]
     entry["status"] = "ok"
     D.write_and_notify(report, telegram=True)
     D.write_and_notify(report, telegram=True)

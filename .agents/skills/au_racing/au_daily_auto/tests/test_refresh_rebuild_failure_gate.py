@@ -677,7 +677,7 @@ def test_incomplete_meeting_still_processes_available_races(tmp_path, missing_si
          patch.object(S, 'market_drift', side_effect=RuntimeError('processed')):
         with pytest.raises(RuntimeError, match='processed'):
             S.refresh_one_meeting(log, folder, {})
-    assert log._refresh_completeness[folder] is False
+    assert log._refresh_status[folder] == 'incomplete'
 
 
 @pytest.mark.parametrize('status,complete', [('future', False), ('unknown', False),
@@ -692,13 +692,28 @@ def test_completeness_boundary_and_retry(tmp_path, status, complete):
     with patch.object(S, 'stored_race_state', return_value=both), \
          patch.object(S, 'live_race_state', side_effect=[({2: both[2]}, 'Good 4'), (both, 'Good 4')]), \
          patch.object(S, '_race_start_status', return_value=status), \
+         patch.object(S, 'market_drift'), \
+         patch.object(S, 'record_odds_from_cache', return_value=2), \
+         patch.object(S, 'record_betfair_prices'), \
+         patch.object(S, 'lpos_races_needing_rescore', return_value=[]), \
+         patch.object(S, 'confirm_unchanged_going', return_value=[]):
+        S.refresh_one_meeting(log, folder, {})
+        assert log._refresh_status[folder] == ('complete' if complete else 'incomplete')
+        S.refresh_one_meeting(log, folder, {})
+        assert log._refresh_status[folder] == 'complete'
+
+
+def test_refresh_exception_keeps_incomplete(tmp_path):
+    folder = tmp_path / '2026-08-05 Fixture Race 1-2'
+    folder.mkdir()
+    log = RunLog()
+    log._refresh_status = {folder: 'complete'}
+    with patch.object(S, 'stored_race_state', return_value=_state(['1'])), \
+         patch.object(S, 'live_race_state', return_value=(_state(['1']), 'Good 4')), \
          patch.object(S, 'market_drift', side_effect=RuntimeError('processed')):
         with pytest.raises(RuntimeError, match='processed'):
             S.refresh_one_meeting(log, folder, {})
-        assert log._refresh_completeness[folder] is complete
-        with pytest.raises(RuntimeError, match='processed'):
-            S.refresh_one_meeting(log, folder, {})
-        assert log._refresh_completeness[folder] is True
+    assert log._refresh_status[folder] == 'incomplete'
 
 
 def test_morning_refresh_passes_timetable_venue_to_fetcher(tmp_path):

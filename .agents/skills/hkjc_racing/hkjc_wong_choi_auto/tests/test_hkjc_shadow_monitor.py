@@ -116,6 +116,7 @@ def test_whole_field_rollback_gate_requires_80_races_and_two_primary_wins() -> N
     def row(*, gold: float, good: float) -> dict:
         return {
             "profile": "race_shape_legacy_unbounded",
+            "mainline_picks": [1, 2], "candidate_picks": [2, 1],
             "profile_applied": True,
             "venue": "沙田",
             "surface": "草地",
@@ -184,3 +185,50 @@ def test_monitor_without_racecard_time_is_unverifiable(tmp_path: Path) -> None:
     _add_snapshot(meeting, "20261001T234800+1000", "2026-10-01T23:48:00+10:00")
     with pytest.raises(RuntimeError, match="無法核實"):
         monitor._prerace_snapshot(meeting)
+
+
+def test_distance_v2_legacy_ledger_uses_the_same_paired_field_on_rerun(tmp_path):
+    meeting = _fixture(tmp_path)
+    path = tmp_path / "ledger.json"
+    profile = "distance_suitability_v2"
+    good = next(row for row in monitor.settle_meeting(meeting) if row["profile"] == profile)
+    other = {**good, "meeting": "2026-09-09_ShaTin"}
+    rows = [good]
+    for i, picks in enumerate((good["candidate_picks"], good["candidate_picks"][:-1],
+                               None, good["candidate_picks"] + [1]), 1):
+        rows.append({**other, "key": f"{other['meeting']}::{i}::{profile}", "race_number": i,
+                     "candidate_picks": picks})
+    ledger = {"schema_version": 2, "rows": rows, "summary": {profile: {"active_races": 5}}}
+    path.write_text(json.dumps(ledger))
+    sys.path.insert(0, str(SCRIPTS.parents[1] / "hkjc_daily_auto"))
+    import hkjc_forward_tracker as tracker
+    assert tracker._ledger_summary(path)[profile]["active_races"] == 2
+    for _ in range(2):
+        out = monitor.update_ledger(meeting, path)
+        assert out["summary"][profile]["active_races"] == 2
+        assert tracker._ledger_summary(path)[profile]["races"] == 2
+
+
+def test_rerun_drops_previous_distance_row_when_current_snapshot_cannot_pair(tmp_path):
+    meeting, path = _fixture(tmp_path), tmp_path / "ledger.json"
+    profile = "distance_suitability_v2"
+    assert monitor.update_ledger(meeting, path)["summary"][profile]["active_races"] == 1
+    later = _add_snapshot(meeting, "evening", "2026-10-01T17:30:00+08:00")
+    logic_file = later / "Race_1_Logic.json"
+    logic = json.loads(logic_file.read_bytes())
+    logic["python_auto_shadow_verdicts"][profile]["ranking"].pop()
+    logic_file.write_text(json.dumps(logic))
+    manifest = json.loads((later / "manifest.json").read_bytes())
+    manifest["files"][0].update(size=logic_file.stat().st_size, sha256=_digest(logic_file))
+    (later / "manifest.json").write_text(json.dumps(manifest))
+    for _ in range(2):
+        out = monitor.update_ledger(meeting, path)
+        assert out["summary"][profile]["active_races"] == 0
+        assert out["summary"]["weight_refit_t02"]["active_races"] == 1
+
+
+def test_partial_result_retry_keeps_pairs_from_same_snapshot(tmp_path):
+    meeting, path = _fixture(tmp_path), tmp_path / "ledger.json"
+    before = monitor.update_ledger(meeting, path)
+    next(meeting.glob("*全日賽果.json")).write_text("{}")
+    assert monitor.update_ledger(meeting, path) == before

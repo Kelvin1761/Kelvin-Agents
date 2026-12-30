@@ -284,6 +284,25 @@ def test_featured_pick_settles_from_the_box_score_and_stays_out_of_records(tmp_p
     assert build(tmp_path)['featured_records'][0]['state']=='lost'
 
 
+def test_featured_minutes_require_same_verified_ou_settlement(tmp_path):
+    _featured(tmp_path)
+    _box(tmp_path, actual=22)
+    path = tmp_path / 'ledger' / (FDAY + '.jsonl')
+    milestone = dict(json.loads(path.read_text()), minutes="10")
+    exact = dict(milestone, side=PICK['side'], line=PICK['ou_line'], minutes="31:30")
+    for candidate, expected in [(dict(exact, side='over'), None), (dict(exact, line=90.5), None),
+                                (dict(exact, actual=23), None), (dict(exact, results_sha256='bad'), None),
+                                (dict(exact, settled_at='2026-11-08T00:00:00Z'), None), (dict(exact, outcome='miss'), None),
+                                (dict(exact, minutes=0), 0), (exact, "31:30"), (exact, "31:30")]:
+        path.write_text(json.dumps(milestone) + '\n' + json.dumps(candidate) + '\n')
+        rec, = build(tmp_path)['featured_records']
+        assert (rec['state'], rec['legs'][0]['actual'], rec['legs'][0]['minutes']) == ('won', 22, expected)
+    with path.open('a') as stream:
+        stream.write(json.dumps(dict(exact, minutes="33:00")) + '\n')
+    rec, = build(tmp_path)['featured_records']
+    assert rec['state'] == 'won' and rec['legs'][0]['minutes'] is None
+
+
 def test_featured_first_publication_wins_and_void_is_not_a_bet(tmp_path):
     _featured(tmp_path,name='z-first')
     _featured(tmp_path,pick={**PICK,'side':'over','price':2.4},name='a-later',created='2026-11-07T11:00:00+00:00')

@@ -358,7 +358,7 @@ def test_build_joins_and_window(monkeypatch, tmp_path):
     monkeypatch.setattr(P.M, "meeting_list", lambda plat, root: [Mt("2026-11-24 Old"), Mt("2026-11-25 Today")])
     monkeypatch.setattr(P, "_core", lambda: type("Core", (), {"au_prerace_cutoff": staticmethod(lambda m: True)})())
 
-    def detail(plat, m, core):
+    def detail(plat, m, core, *, snapshot_out=None):
         ranks = {1: 4, 2: 1, 3: 2, 4: 3} if m.name == "2026-11-25 Today" else {i: i for i in (1, 2, 3, 4, 5)}  # 5 號冇排名
         return ({(1, n): {"name": f"H{n}", "rank": r, "tags": [], "cohorts": ["tag:X"]} for n, r in ranks.items()},
                 {"meeting": m.name, "results_races": 1, "detail_races": 1, "reason": None})
@@ -404,7 +404,7 @@ def test_ineligible_race_same_sample_as_calibration_and_reconciled(monkeypatch, 
                              "performance_label_from_rows": staticmethod(real.performance_label_from_rows)})()
     monkeypatch.setattr(P, "_core", lambda: core)
 
-    def detail(plat, m, core):
+    def detail(plat, m, core, *, snapshot_out=None):
         mine = [r for r in races if r["meeting"] == m.name]
         return ({(r["race"], x["n"]): {"name": f"H{x['n']}", "rank": x["n"], "tags": [], "cohorts": ["tag:X"]}
                  for r in mine for x in r["rows"]},
@@ -767,3 +767,55 @@ def test_reconciliation_reason_text_complete_legacy_and_corrupt():
     assert P.reason_text({'reason': 'no_snapshot', 'missing': 1}) == '未有合資格快照（舊覆盤未細分）'
     assert P.reason_text({'reason': 'no_snapshot', 'reason_text': '完全冇快照', 'missing': 1}) == '完全冇快照'
     assert P.reason_text({'reason': '封存快照壞咗：/Users/imac/private/manifest.json', 'missing': 1}) == '封存快照損壞／讀取失敗'
+
+
+def test_au_update_uses_latest_completed_prejump_and_keeps_baseline(tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from datetime import datetime, timedelta, timezone
+    import sys
+    sys.path.insert(0, str(P.SHARED.parent / "au_racing/au_wong_choi_auto/scripts"))
+    import au_sectional_audit as audit
+    when = datetime(2026, 12, 28, 1, tzinfo=timezone.utc)
+    meeting = tmp_path / "2026-12-28 Test Race 1-1"
+    def snapshot(name, minute, rows):
+        doc = {"horses": {str(n): {"horse_name": horse, "jockey": rider, "horse_number": str(n)}
+                          for n, horse, rider in rows}}
+        return SimpleNamespace(path=meeting / name, created=when + timedelta(minutes=minute),
+                               completed=when + timedelta(minutes=minute + 1),
+                               verified=lambda _: json.dumps(doc).encode())
+    old = snapshot("full", 0, [(1, "One", ""), (2, "Two", "J"), (3, "Three", "T")])
+    new = snapshot("early", 7, [(1, "One", "New Jockey")])
+    boundary = snapshot("at-jump", 9, [(1, "One", "Too Late")])
+    options = [(old, False), (new, True), (boundary, True)]
+    monkeypatch.setattr(audit, "_options", lambda *_: ({1: options}, {1: when + timedelta(minutes=10)}))
+    def predictions(path, platform):
+        names = ["One", "Two", "Three"] if path == old.path else ["One"]
+        return {1: [dict(horse_no=i, horse_name=name, rank=len(names)-i+1) for i, name in enumerate(names, 1)]}
+    core = SimpleNamespace(official_prediction_rows=predictions, find_existing_results_file=lambda *_: "results",
+                           load_structured_results=lambda *_: {1: {"scratched_horse_numbers": [2]}},
+                           scratched_numbers=P._core().scratched_numbers)
+    for _ in range(2):
+        item = P.au_race_updates(meeting, old.path, core)["1"]
+        assert (item["baseline"], item["update"]) == ("full", "early")
+        assert [c["status"] for c in item["changes"]] == ["更新", "退出", "逐場未列"]
+        assert "正式排名 3 → 1" in P.render_race_update(item)
+    options.append((snapshot("tie", 7, [(1, "One", "R")]), True))
+    assert "同時" in P.au_race_updates(meeting, old.path, core)["1"]["status"]
+    options[:] = [(old, False), (boundary, True)]
+    assert "未有" in P.au_race_updates(meeting, old.path, core)["1"]["status"]
+    options.append((snapshot("mismatch", 7, [(1, "Another", "R")]), True))
+    assert "未核實" in P.au_race_updates(meeting, old.path, core)["1"]["status"]
+
+
+def test_au_update_refuses_conflicting_numbers_and_unknown_published_rank():
+    import json
+    from types import SimpleNamespace
+    entries = {"1": {"horse_number": 1, "horse_name": "One"}}
+    seal = SimpleNamespace(verified=lambda _: json.dumps({"horses": entries}).encode())
+    rows = [dict(horse_no=1, horse_name="One", rank=999, derived_rank=1)]
+    field = P._comparison_field(seal, 1, rows)
+    assert field[1]["rank"] is None and field[1]["engine_rank"] is None
+    entries["2"] = {"horse_number": 1, "horse_name": "One"}
+    with pytest.raises(ValueError, match="馬號"):
+        P._comparison_field(seal, 1, rows)

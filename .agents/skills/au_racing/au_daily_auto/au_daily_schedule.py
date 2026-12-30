@@ -827,6 +827,9 @@ def fetch_page(runlog: RunLog, url: str, *, force: bool = False,
     """
     if runlog.site_refusing:
         return None
+    deadline = vars(runlog).get("_midday_people_deadline")
+    if deadline is not None and time.monotonic() >= deadline:
+        raise TemporaryFailure("午班預抓時段完結")
     session = browser(runlog)
     html = session.get(url, force=force)
     if html is None and getattr(session, "network_reason", None):
@@ -2919,8 +2922,10 @@ def _discover_target_day_plan(
     *,
     target_day: str | None = None,
     force_index: bool = False,
+    people_only: bool = False,
 ) -> dict:
     """發現下一個賽日（或指定賽日）嘅所有澳洲場次，並同索引頁配對。"""
+    step = "midday-people-discover" if people_only else "discover"
     events = api_next_events(runlog)
     by_day = events_by_day(events)
     if target_day:
@@ -2945,13 +2950,13 @@ def _discover_target_day_plan(
     for name in added:
         api_venues[name] = {"going": "", "status_codes": [], "races_seen": []}
     if added:
-        runlog.step("discover", "allracing-added", race_day=target, meetings=added,
+        runlog.step(step, "allracing-added", race_day=target, meetings=added,
                     reason="NextEvents 只有最近約 30 場；AllRacing 補返當日其餘澳洲場次")
     index = fetch_date_index(runlog, target, force=force_index)
     if not index:
         raise TemporaryFailure(f"{target} 索引頁冇任何場次")
 
-    runlog.step("discover", "ok", race_day=target, index_meetings=len(index),
+    runlog.step(step, "ok", race_day=target, index_meetings=len(index),
                 api_venues=sorted(api_venues))
 
     # 索引頁係 meetingId / raceId 嘅權威，API 係「係唔係澳洲賽事 + 官方場地狀況」
@@ -2976,10 +2981,10 @@ def _discover_target_day_plan(
                         "going": normalise_going(api_venues[match].get("going"))})
     planned, collided = drop_venue_collisions(planned, race_starts)
     if collided:
-        runlog.step("discover", "duplicate-venue-dropped", meetings=collided,
+        runlog.step(step, "duplicate-venue-dropped", meetings=collided,
                     reason="兩個索引頁 slug 配到同一個 API 馬場；留低名同場數對得上嗰個")
     if excluded:
-        runlog.step("discover", "non-au-excluded", meetings=excluded,
+        runlog.step(step, "non-au-excluded", meetings=excluded,
                     reason="API 澳洲名單冇呢啲馬場")
     # ⚠️ 逆向檢查。上面條 loop 由**索引頁**行落嚟，所以一個配唔到嘅 slug 只會
     # 靜靜跌入 `excluded`，而個 reason 寫住「API 澳洲名單冇呢啲馬場」——
@@ -2988,11 +2993,13 @@ def _discover_target_day_plan(
     # 報 `ok` / `pending: 0`。2026-08-06 `mount_isa` vs `Mt Isa` 係同一件事。
     # 由 API 嗰邊反查先捉得到：API 話今日有，我哋一個都冇認領 = 靜靜跌咗。
     unclaimed = sorted(set(api_venues) - {p["venue"] for p in planned})
-    if unclaimed:
+    if unclaimed and people_only:
+        runlog.step(step, "unmatched", race_day=target, venues=unclaimed)
+    elif unclaimed:
         runlog.warn(f"API 話今日有呢啲澳洲場次，但索引頁一個 slug 都配唔到 —— "
                     f"佢哋唔會有分析：{unclaimed}"
                     f"（索引頁剩低配唔到嘅 slug：{excluded}）")
-        runlog.step("discover", "unclaimed-au-venues", venues=unclaimed,
+        runlog.step(step, "unclaimed-au-venues", venues=unclaimed,
                     unmatched_slugs=excluded)
         # ⚠️ 以前淨係 warn：run 照報 ok / complete，場次靜靜消失（2026-10-26
         # Newcastle：Sportsbet API 有，sportsbetform 索引頁成頁冇，dashboard 得 2/3）。
@@ -3013,6 +3020,7 @@ def _discover_target_day_plan(
         "target": target,
         "by_day": by_day,
         "planned": planned,
+        "unclaimed": unclaimed,
         "first_starts": first_starts,
         "race_starts": race_starts,
     }
@@ -3308,7 +3316,7 @@ def warm_speedmap_pages(runlog: RunLog, meeting_id: str, race_ids: list[str],
 
 def warm_people_pages(runlog: RunLog, race_ids: list[str], meeting_id: str,
                       label: str, limit: int | None = None,
-                      force: bool = False) -> dict:
+                      force: bool = False, *, lookup_plan: dict | None = None) -> dict:
     """由已 cache 嘅賽事頁抽騎師／練馬師 ID，逐個把個人頁落 cache。
 
     ⚠️ 冇呢一步，`write_meeting` 之後嗰個 `sb_people_stats.refresh` 讀唔到個人頁，
@@ -3338,18 +3346,32 @@ def warm_people_pages(runlog: RunLog, race_ids: list[str], meeting_id: str,
     refresh_due: list[tuple[float, str]] = []
     reused = 0
     seen_here: set[str] = set()
+    unusable_races = []
     for race_id in race_ids:
         page = cold_file(cache_path(f"{BASE}/{meeting_id}/{race_id}/"), "sportsbetform")
         if not page.exists():
+            unusable_races.append(race_id)
             continue
-        for kind, pid in re.findall(r'href="/(Jockey|Trainer)/(\d+)/"',
-                                    page.read_text(encoding="utf-8", errors="replace")):
+        html = page.read_text(encoding="utf-8", errors="replace")
+        links = re.findall(r'href="/(Jockey|Trainer)/(\d+)/"', html)
+        if lookup_plan is not None:
+            from claw_sportsbet_form import PAGE_TITLE_RACE
+            title = PAGE_TITLE_RACE.search(html)
+            if not links or not title or _venue_key(title[1]) not in {
+                    _venue_key(lookup_plan["venue"]), _venue_key(lookup_plan["slug"])}:
+                unusable_races.append(race_id)
+                continue
+        for kind, pid in links:
             url = f"{BASE}/{kind}/{pid}/"
             # `force`（晚更）連已 cache 嘅都重抽 —— 「去年官方」係滾動 12 個月
             # 紀錄，賽季中段會變，21 日 TTL 之下最多滯後 3 個星期。
-            if url in seen_here or url in refreshed_this_run:
+            if url in seen_here:
                 continue
             seen_here.add(url)
+            if url in refreshed_this_run:
+                if lookup_plan is not None:
+                    reused += 1
+                continue
             person_page = cold_file(cache_path(url), "sportsbetform")
             if not person_page.exists():
                 missing_cache.append(url)
@@ -3363,9 +3385,14 @@ def warm_people_pages(runlog: RunLog, race_ids: list[str], meeting_id: str,
     # 19:00 預熱同 22:30 出單行同一批場次（fec45029）。12 個鐘內抓過嘅頁唔再抓；呢個場次
     # 已經預熱過（新鮮頁夠一晚名額一半）嘅話，出單嗰轉只補欠缺頁 —— 2026-12-22 兩轉各抓 142 分鐘，
     # 令 22:30 嗰轉行咗 5 個 9 發佈都趕唔切。名額先畀最耐冇更新嘅人，唔再次次都係頁頭嗰 40 個。
+    daytime = lookup_plan is not None
+    mode = runlog.data.get("mode")
     quota = min(limit, reused + len(refresh_due))
-    prewarmed = (len(refresh_due) if runlog.data.get("mode") == "evening"
-                 and reused and reused * 2 >= quota else 0)
+    # Noon can complete the 19:00 quota. Keep the oldest-first sweep at
+    # partially warmed venues and always include never-seen people at night.
+    covered = ((mode == "evening" and reused * 2 >= quota)
+               or ((daytime or mode == "evening-analyse") and reused >= limit))
+    prewarmed = len(refresh_due) if reused and covered else 0
     due = [] if prewarmed else [url for _, url in sorted(refresh_due)]
 
     # Correctness beats freshness: on the overnight path, never-seen pages are
@@ -3374,23 +3401,26 @@ def warm_people_pages(runlog: RunLog, race_ids: list[str], meeting_id: str,
     # the first 40 slots while missing rural people were deferred forever after
     # the meeting was archived.  Morning (`force=False`) keeps its tight cap.
     if force:
-        refresh_slots = max(0, limit - len(missing_cache))
-        todo = missing_cache + due[:refresh_slots]
-        dropped = due[refresh_slots:]
+        slots = max(0, limit - reused) if daytime else limit
+        missing = missing_cache[:slots] if daytime else missing_cache
+        refresh_slots = max(0, slots - len(missing))
+        todo = missing + due[:refresh_slots]
+        dropped = missing_cache[len(missing):] + due[refresh_slots:]
     else:
         wanted = missing_cache + due
         todo = wanted[:limit]
         dropped = wanted[limit:]
 
+    lookup = {"unusable_races": unusable_races} if daytime else {}
     wanted_count = len(missing_cache) + len(due)
     if not wanted_count:
         if reused:
             runlog.step("warm-people", "ok", meeting=label, needed=0, fetched=0,
                         reused=reused, prewarmed_skipped=prewarmed)
-        return {"needed": 0, "fetched": 0}
+        return {"needed": 0, "fetched": 0, **lookup}
     if dropped:
         runlog.warn(f"{label}: 個人頁今次只補 {len(todo)}/{wanted_count}，"
-                    f"餘下 {len(dropped)} 個 freshness refresh 下次補"
+                    f"餘下 {len(dropped)} 個下次補"
                     "（未 cache 頁已優先）")
     fetched = 0
     for url in todo:
@@ -3406,7 +3436,49 @@ def warm_people_pages(runlog: RunLog, race_ids: list[str], meeting_id: str,
                 missing_cache=len(missing_cache), refresh_due=len(due), reused=reused, prewarmed_skipped=prewarmed,
                 deferred=len(dropped))
     return {"needed": wanted_count, "fetched": fetched,
-            "missing_cache": len(missing_cache), "deferred": len(dropped)}
+            "missing_cache": len(missing_cache), "deferred": len(dropped), **lookup}
+
+
+def prefetch_midday_people(runlog: RunLog, today: date, max_meetings: int = 0) -> None:
+    """Use spare time after the noon card, under its existing lock and fetch pacing."""
+    from sb_browser_fetch import people_lookup_dir
+
+    now = datetime.now(ZoneInfo(TIMEZONE))
+    end = now.replace(hour=13, minute=45, second=0, microsecond=0)
+    if today != now.date() or now.hour < 12 or now >= end or runlog.site_refusing:
+        runlog.step("midday-people", "skipped", detail="outside noon window or outbound gate closed")
+        return
+    runlog._midday_people_deadline = time.monotonic() + (end - now).total_seconds()
+    before = len(getattr(runlog, "_people_refreshed", ()))
+    status, detail = "ok", ""
+    try:
+        with tempfile.TemporaryDirectory(prefix="au-people-lookup-") as tmp:
+            token = people_lookup_dir.set(Path(tmp))
+            try:
+                discovery = _discover_target_day_plan(runlog, today, people_only=True)
+                target = discovery["target"]
+                if discovery["unclaimed"]:
+                    status, detail = "partial", "unmatched venues in date index"
+                plans = priority_order(discovery["planned"], discovery["first_starts"])
+                for plan in plans[:max_meetings or None]:
+                    label = f"{target} {plan['venue']}"
+                    ready = warm_race_pages(runlog, plan["meetingId"], plan["races"], label)
+                    people = warm_people_pages(runlog, ready, plan["meetingId"], label,
+                                               force=True, lookup_plan=plan)
+                    if runlog.site_refusing:
+                        status, detail = "partial", "outbound gate closed"
+                        break
+                    if (not ready or len(ready) != len(plan["races"]) or people["unusable_races"]
+                            or people["fetched"] < people["needed"] - people.get("deferred", 0)):
+                        status, detail = "partial", f"{label}: incomplete race or person pages"
+            finally:
+                people_lookup_dir.reset(token)
+    except Exception as exc:  # Optional cache work cannot invalidate today's completed card.
+        status, detail = "deferred", f"{type(exc).__name__}: {exc}"
+    finally:
+        del runlog._midday_people_deadline
+    runlog.step("midday-people", status, detail=detail,
+                fetched=len(getattr(runlog, "_people_refreshed", ())) - before)
 
 
 def _claw_updated_races(output: str):
@@ -3551,7 +3623,6 @@ def analyse_one_meeting(runlog: RunLog, day: str, plan: dict, *, force_reanalyse
     if complete and not force_reanalyse:
         runlog.meeting(existing.name, "skipped_already_analysed", races=len(scored))
         return existing, True, False
-
     if (runlog.site_refusing and existing is not None and (existing / ANALYSIS_PENDING).exists()
             and (existing / ANALYSIS_PENDING).read_text(encoding="utf-8").startswith("Awaiting extraction checks")):
         # A retry with a complete set of cached cards must not jump over the
@@ -4332,7 +4403,7 @@ def step_refresh_active(runlog: RunLog, today: date, *, max_meetings: int = 0,
             statuses = [entry["status"] for entry in runlog.data["meetings_processed"][meeting_log_start:]
                         if entry["meeting"] == folder.name]
             complete = (bool(statuses) and statuses[-1] in ("rescored", "unchanged")
-                        and getattr(runlog, "_refresh_completeness", {}).get(folder, True))
+                        and getattr(runlog, "_refresh_status", {}).get(folder, "not_needed") != "incomplete")
             if changed and complete and folder not in early_ready:
                 early_ready.append(folder)
             if folder == earliest and complete:
@@ -5263,12 +5334,12 @@ def _delivered_blend_races(runlog: RunLog, folders: list[Path], ordered: set[str
     sealed = {(row["meeting"], row.get("race")) for step in runlog.data["steps"]
               if step["step"] == "prediction-evidence" and step["status"] == "ok"
               for row in step.get("meetings", ()) if row.get("prediction_id")}
-    complete = getattr(runlog, "_refresh_completeness", {})
+    status = getattr(runlog, "_refresh_status", {})
     failed = _failed_meeting_keys(runlog)
     delivered, eligible = {}, {}
-    for folder in set(folders) | complete.keys():
+    for folder in set(folders) | status.keys():
         if (folder.name not in ordered or folder.name[:10] != today
-                or _meeting_identity(folder.name) in failed or complete.get(folder) is False):
+                or _meeting_identity(folder.name) in failed or status.get(folder) == "incomplete"):
             continue
         entry = entries.get(archive_dashboard_key(folder.name), {})
         public = {}
@@ -5288,7 +5359,7 @@ def _delivered_blend_races(runlog: RunLog, folders: list[Path], ordered: set[str
             if not start or not board_start:
                 continue
             has_seal = (folder.name, race) in sealed or (folder.name, None) in sealed
-            if not has_seal and (race in updated or not complete.get(folder)):
+            if not has_seal and (race in updated or status.get(folder) != "complete"):
                 continue
             if board_start == start:
                 delivered[venue, race] = start
@@ -5651,8 +5722,8 @@ def earliest_odds(folder: Path, race_no: int) -> tuple[str, dict] | None:
     return when, snaps[when]
 
 
-def missing_race_day_odds(folder: Path, day: str) -> list[int]:
-    """Races that have no odds snapshot timestamped on their own race day."""
+def missing_race_day_odds(folder: Path, day: str | None) -> list[int]:
+    """Races that have no odds snapshot timestamped on their own race day (`day=None` = 任何日子)."""
     from odds_quality import has_snapshot, starter_count
 
     expected = race_numbers(folder)
@@ -5694,6 +5765,9 @@ def refresh_fill_today_odds(runlog: RunLog, folders: list[Path], today: date) ->
              if races and not odds_not_open_for_meeting(runlog, folder.name)]
     if not stale:
         return True
+    status = runlog.__dict__.setdefault("_refresh_status", {})
+    for folder, _ in stale:
+        status[folder] = "incomplete"
     runlog.step(
         "fill-today-odds",
         "start",
@@ -5934,6 +6008,8 @@ def has_new_lpos_snapshot(folder: Path) -> bool:
 
 
 def refresh_one_meeting(runlog: RunLog, folder: Path, api: dict) -> bool:
+    status = runlog.__dict__.setdefault("_refresh_status", {})
+    status[folder] = "incomplete"
     stored = stored_race_state(folder)
     if not stored:
         runlog.meeting(folder.name, "refresh_skipped", reason="冇 Logic.json 可以比對")
@@ -5949,9 +6025,6 @@ def refresh_one_meeting(runlog: RunLog, folder: Path, api: dict) -> bool:
     expected = set(race_numbers(folder)) | set(stored) | set(live)
     missing = sorted(rno for rno in expected if (rno not in stored or rno not in live)
                      and _race_start_status(folder, rno) not in ("started", "abandoned"))
-    if not hasattr(runlog, "_refresh_completeness"):
-        runlog._refresh_completeness = {}
-    runlog._refresh_completeness[folder] = not missing
     if missing:
         runlog.warn(f"{folder.name}: 覆核資料未齊，中途發佈不包括此場（R{missing}）")
 
@@ -6013,6 +6086,8 @@ def refresh_one_meeting(runlog: RunLog, folder: Path, api: dict) -> bool:
         runlog.meeting(folder.name, "unchanged", races=len(stored),
                        going_confirmed=going or None, audited=confirmed,
                        refresh_complete=not missing)
+        if not missing:
+            status[folder] = "complete"
         return False
 
     # ⚠️ 兩條唔同嘅路，逐場按變動層級喺隔離暫存目錄重建未開跑場次：
@@ -6096,6 +6171,8 @@ def refresh_one_meeting(runlog: RunLog, folder: Path, api: dict) -> bool:
         runlog.meeting(folder.name, "refresh_skipped_started",
                        skipped_started=skipped_started or None,
                        crossed_start=crossed_start or None)
+        if not missing:
+            status[folder] = "complete"
         return False
 
     _merge_meeting_scoring_csv(folder, updated_races=set(updated_races))
@@ -6138,6 +6215,8 @@ def refresh_one_meeting(runlog: RunLog, folder: Path, api: dict) -> bool:
                        failed_races=failed_races or None,
                        unknown_races=unknown_races or None,
                        updated_races=updated_races)
+    if not missing and not failed_races and not unknown_races:
+        status[folder] = "complete"
     return True
 
 
@@ -7266,19 +7345,19 @@ ATTENTION_STATUSES = {"pending_results", "partial_results", "archive_blocked_cor
                       "source_never_listed"}
 
 
-def finish_run(runlog: RunLog, dashboard_ok: bool, hard_temporary: bool) -> int:
+def finish_run(runlog: RunLog, dashboard_ok: bool, hard_temporary: bool, *, on_success=None) -> int:
     """由實際結果推 run 狀態，唔好一律報 ok。
 
     ⚠️ 一個「乜都覆核唔到」嘅早更 run 之前會報 `ok`，因為冇 exception 傳出嚟。
     咁樣睇 `last exit code` 就永遠見唔到問題。
     """
-    close_browser(runlog)
     seen = {m.get("status") for m in runlog.data["meetings_processed"]}
     retryable = sorted(seen & RETRYABLE_STATUSES)
     attention = sorted(seen & ATTENTION_STATUSES)
     if attention:
         runlog.step("outcome", "needs-attention", statuses=attention)
     if not dashboard_ok:
+        close_browser(runlog)
         runlog.finish("failed")
         return EXIT_FAILED
     latest_odds = {}
@@ -7307,8 +7386,15 @@ def finish_run(runlog: RunLog, dashboard_ok: bool, hard_temporary: bool) -> int:
             ("publication_rejected", bool(runlog.data.get("publication_rejected")))) if on]
         runlog.step("outcome", "partial", retryable=retryable or None,
                     reasons=reasons, detail="下一次排程會接住做")
+        close_browser(runlog)
         runlog.finish("partial")
         return EXIT_TEMPORARY
+    if on_success is not None:
+        try:  # 主工作已經做完：收尾附加工作出錯只可以警告，唔可以將成功嘅 run 變失敗
+            on_success()
+        except Exception as exc:  # noqa: BLE001
+            runlog.warn(f"完成後附加工作失敗，唔影響今班結果（{type(exc).__name__}: {exc}）")
+    close_browser(runlog)
     runlog.finish("ok")
     return EXIT_OK
 
@@ -8265,6 +8351,10 @@ def run_morning(runlog: RunLog, args, today: date) -> int:
     for folder in filled:
         if not per_race.get(folder.name):
             per_race[folder.name] = race_numbers(folder)
+        elif (folder.name in already_analysed and not _has_meeting_seal(folder)
+              and getattr(runlog, "_refresh_status", {}).get(folder, "not_needed") == "complete"):
+            # 通宵做完但未封過全場：補賠率重抓時逐場重評咗幾場，唔可以淨係封嗰幾場（I272）
+            per_race[folder.name] = sorted(set(per_race[folder.name]) | set(race_numbers(folder)))
     evidence_meetings = []
     for folder in updated:
         races = [int(r) for r in per_race.get(folder.name, ()) if _race_is_future(folder, int(r))]
@@ -8277,6 +8367,7 @@ def run_morning(runlog: RunLog, args, today: date) -> int:
     runlog._first_cards = {
         folder for folder in filled
         if folder in evidence_meetings and folder not in refreshed
+        and getattr(runlog, "_refresh_status", {}).get(folder, "not_needed") != "incomplete"
         and _first_card_complete(runlog, folder)
         and set(per_race[folder.name]) == {int(r) for r in race_numbers(folder)}
         and not _has_meeting_seal(folder)}
@@ -8309,6 +8400,10 @@ def run_morning(runlog: RunLog, args, today: date) -> int:
                      reuse_only=args.skip_refresh)
         if not temporary and not args.skip_refresh:
             ok = _supplement_delivered_blends(runlog, updated)
+    if (getattr(args, "midday_people", False) is True and args.skip_analysis and args.skip_review
+            and not args.skip_deploy and not args.skip_refresh):
+        return finish_run(runlog, ok, temporary,
+                          on_success=lambda: prefetch_midday_people(runlog, today, args.max_meetings))
     return finish_run(runlog, ok, temporary)
 
 
@@ -8517,6 +8612,7 @@ def main(argv: list[str] | None = None) -> int:
         description="AU Wong Choi 每日自動排程 runner")
     parser.add_argument("--mode", choices=("evening-analyse", "evening", "morning"), required=True)
     parser.add_argument("--scheduled-date", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--midday-people", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--today", help="覆寫今日日期（YYYY-MM-DD），測試用")
     parser.add_argument("--skip-review", action="store_true",
                         help="evening：唔做覆盤／歸檔")

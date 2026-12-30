@@ -305,6 +305,24 @@ def test_tier_policy_never_drops_main_events(db):
     assert tier_policy(sqlite3.connect(":memory:"), 1) == "unknown"   # 讀唔到級別：照抓、報警
 
 
+def test_i469_utrecht_is_not_utr_and_selection_is_unchanged(db, monkeypatch):
+    from tennis_wc.pricing.props import tier_of
+    from tennis_wc.sources.ingest_odds import tier_policy
+
+    # 反例：Utrecht 只係字母撞到，唔再叫 UTR；但亦唔升做巡迴賽（會郁正式揀注）
+    assert tier_of("Utrecht", None) == "UNKNOWN"
+    assert tier_of("Utrecht Challenger", None) == "UNKNOWN"
+    # 正例：獨立 UTR 字、level 寫明 UTR、ITF 先行，全部照舊
+    assert tier_of("UTR Pro Series", None) == "UTR"
+    assert tier_of("Men's UTR PTT Brisbane", None) == "UTR"
+    assert tier_of("Utrecht", "UTR") == "UTR"
+    assert tier_of("ITF Utrecht", None) == "ITF"
+    # 正式揀注、抓盤口照舊：Utrecht 照唔揀、照抓兼報警
+    monkeypatch.setattr(F, "RULE", F.K253_RULE)
+    assert 8 not in {c.match_id for c in F.rule_pool(db, [cand(8, 8)], "2026-12-30")}
+    assert tier_policy(db, 8) == "unknown"
+
+
 def test_wta_internal_codes_use_match_day_and_keep_explicit_level(db):
     from tennis_wc.pricing.props import match_tier
 

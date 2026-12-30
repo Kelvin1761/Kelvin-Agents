@@ -440,3 +440,15 @@ def test_ps_failure_still_reaps_direct_child(monkeypatch, error):
         if children and children[0].poll() is None:
             children[0].kill()
             children[0].communicate()
+
+
+def test_direct_hkjc_upload_only_records_success_without_claiming_a_prediction(tmp_path, monkeypatch):
+    import json
+    monkeypatch.setattr(hook, "_build_target_snapshot", lambda *a, **kw: tmp_path / "dashboard.json")
+    for code in [1, 0]:
+        result = type("Result", (), {"returncode": code})()
+        monkeypatch.setattr(hook, "_run_group", lambda *a, **kw: result)
+        hook._run_deploy(source="HKJC", target_dir=tmp_path, allow_failure=True,
+                         clear_queue_on_success=False, allow_hkjc_replacement=True)
+        records = [json.loads(p.read_bytes()) for p in (tmp_path / "Prediction_Deployments").glob("*.json")]
+        assert [r["snapshot"] for r in records] == ([] if code else [None])

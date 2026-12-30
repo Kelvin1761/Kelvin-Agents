@@ -197,3 +197,23 @@ def test_failed_judge_error_safe_in_retry_and_old_notification(root, tmp_path):
     cf.run(root, notify)
     assert sent and all('fixture_private' not in text for text in sent)
     assert state(root, 'a') == old
+
+
+def test_notification_drops_raw_json_and_keeps_verdict():
+    """12-30：Kelvin 收到成段 JSON 尾巴。通知只留人話行，原文照留 output.txt。"""
+    text = '{"delta": -0.09, "ci": [-0.1, -0.07]}\n' + 'x' * 400 + '\n判決：樣本分唔到'
+    assert cf.readable(text) == '判決：樣本分唔到'
+    assert '總指揮' in cf.readable('{"a": 1}')
+    long = '\n'.join(f'第 {i} 行 ' + '字' * 100 for i in range(40)) + '\n判決：REJECT'
+    out = cf.readable(long)
+    assert len(out) <= 1500 and out.endswith('判決：REJECT') and out.startswith('第 ')
+
+
+def test_error_notification_keeps_bracketed_reason_on_retry(root, tmp_path):
+    cf.register(root, 'err', judge(tmp_path))
+    path = root / 'judges/err/state.json'
+    path.write_text(json.dumps({**state(root, 'err'), 'status': 'error', 'text': '[Errno 5] Input/output error'}))
+    messages = []
+    cf.run(root, lambda text: messages.append(text) or False)
+    cf.run(root, lambda text: messages.append(text) or True)
+    assert len(messages) == 2 and all('[Errno 5] Input/output error' in text for text in messages)

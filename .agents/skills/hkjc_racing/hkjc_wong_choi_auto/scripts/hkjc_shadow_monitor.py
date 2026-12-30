@@ -71,8 +71,8 @@ def _first_post_time(meeting_dir: Path) -> datetime | None:
     return core.first_post_time(meeting_dir)
 
 
-def _prerace_snapshot(meeting_dir: Path) -> tuple[Path, dict[str, Any]]:
-    """Latest immutable snapshot created before the first race's post time.
+def _prerace_snapshot(meeting_dir: Path, *, prefer_deployed: bool = True) -> tuple[Path, dict[str, Any]]:
+    """Last confirmed pre-post deployment, or the latest pre-post snapshot.
 
     Not simply the latest: HKJC keeps snapshotting after the card starts (a
     Sha Tin day meeting's last one is often from the evening, after every race
@@ -86,7 +86,8 @@ def _prerace_snapshot(meeting_dir: Path) -> tuple[Path, dict[str, Any]]:
         sys.path.insert(0, str(core_dir))
     import unified_reflector_core as core
     snapshot, _created, post = core.select_prerace_snapshot(
-        meeting_dir, "hkjc", names=("Prediction_Snapshots",), required_glob="Race_*_Logic.json")
+        meeting_dir, "hkjc", names=("Prediction_Snapshots",), required_glob="Race_*_Logic.json",
+        prefer_deployed=prefer_deployed)
     if post is None:
         raise RuntimeError("無法核實賽前快照：缺少首場開跑時間")
     if snapshot is None:
@@ -132,12 +133,15 @@ def _load_results(path: Path) -> dict[str, dict[int, int]]:
 
 
 def _ranking(verdict: dict[str, Any]) -> list[int]:
+    ranking = verdict.get("ranking") if isinstance(verdict, dict) else None
+    if not isinstance(ranking, list):
+        return []
     ranked = []
-    for item in verdict.get("ranking", []):
-        try:
-            ranked.append(int(item.get("horse_number")))
-        except (TypeError, ValueError):
-            continue
+    for item in ranking:
+        number = str(item.get("horse_number", "")).strip() if isinstance(item, dict) else ""
+        if not number.isdecimal():
+            return []  # Dropping a malformed runner would silently change the field.
+        ranked.append(int(number))
     return ranked
 
 
@@ -161,9 +165,21 @@ def _metrics(picks: list[int], actual_pos: dict[int, int]) -> dict[str, float]:
     }
 
 
+def _same_field(mainline, candidate) -> bool:
+    if not isinstance(mainline, list) or not isinstance(candidate, list) or not mainline:
+        return False
+    if any(type(n) is not int or n < 1 for picks in (mainline, candidate) for n in picks):
+        return False
+    return len(mainline) == len(candidate) == len(set(mainline)) and set(mainline) == set(candidate)
+
+
 def settle_meeting(meeting_dir: Path) -> list[dict[str, Any]]:
+    return _settlement(meeting_dir)[2]
+
+
+def _settlement(meeting_dir: Path) -> tuple[str | None, set[str], list[dict[str, Any]]]:
     if is_excluded("hkjc", meeting_dir):  # live record invalid (live_record_exclusions.json)
-        return []
+        return None, set(), []
     snapshot_dir, manifest = _prerace_snapshot(meeting_dir)
     result_path = _results_file(meeting_dir)
     results = _load_results(result_path)
@@ -185,11 +201,11 @@ def settle_meeting(meeting_dir: Path) -> list[dict[str, Any]]:
             candidate = _ranking(verdict or {})
             if not candidate:
                 continue
-            if set(candidate) != set(mainline):
+            if not _same_field(mainline, candidate):
                 # 影子漏馬／多馬 = 唔係同一場比較，唔入帳（審計 #8）。
                 continue
             candidate_metrics = _metrics(candidate, actual_pos)
-            active = any(bool(item.get("applied")) for item in (verdict or {}).get("ranking", []))
+            active = any(item.get("applied") is True for item in verdict["ranking"])
             rows.append(
                 {
                     "key": f"{meeting_dir.name}::{race_no}::{profile}",
@@ -214,7 +230,7 @@ def settle_meeting(meeting_dir: Path) -> list[dict[str, Any]]:
                     },
                 }
             )
-    return rows
+    return snapshot_dir.name, set(results), rows
 
 
 def _mean(rows: list[dict[str, Any]], section: str, metric: str) -> float:
@@ -261,11 +277,12 @@ def _metric_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
 def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
     # Rows already written for a meeting later found invalid stay in the ledger
     # for audit, but never count (shared_racing/resources/live_record_exclusions.json).
-    rows = keep("hkjc", rows)
+    rows = [row for row in keep("hkjc", rows) if isinstance(row, dict)
+            and _same_field(row.get("mainline_picks"), row.get("candidate_picks"))]
     summary: dict[str, Any] = {}
     for profile, minimum in PROFILE_MINIMUMS.items():
         profile_rows = [row for row in rows if row.get("profile") == profile]
-        active_rows = [row for row in profile_rows if row.get("profile_applied")]
+        active_rows = [row for row in profile_rows if row.get("profile_applied") is True]
         if profile in {"race_shape_v3_hv", "race_shape_v3_hv_t02", "race_shape_v2_legacy_hv"}:
             active_rows = [row for row in active_rows if _is_happy_valley(row)]
         metrics = {}
@@ -350,21 +367,27 @@ def _atomic_write(path: Path, payload: dict[str, Any]) -> None:
 
 
 def update_ledger(meeting_dir: Path, ledger_path: Path) -> dict[str, Any]:
-    new_rows = settle_meeting(meeting_dir)
+    snapshot, settled_races, new_rows = _settlement(meeting_dir)
     if ledger_path.exists():
         payload = json.loads(ledger_path.read_text(encoding="utf-8"))
     else:
         payload = {"schema_version": 1, "rows": []}
-    indexed = {
-        str(row.get("key")): row
-        for row in payload.get("rows", [])
-        if isinstance(row, dict) and row.get("key")
-    }
+    indexed = {}
+    for row in payload.get("rows") or []:
+        if not isinstance(row, dict) or not row.get("key"):
+            continue
+        if (snapshot and row.get("meeting") == meeting_dir.name
+                and row.get("profile") in PROFILE_MINIMUMS and row["profile"] not in STOPPED_PROFILES):
+            # Rebuild races with results. A partial retry can keep the other
+            # races only when they came from this same pre-post snapshot.
+            if row.get("snapshot") != snapshot or str(row.get("race_number")) in settled_races:
+                continue
+        indexed[row["key"]] = row
     for row in new_rows:
         indexed[row["key"]] = row
     rows = [indexed[key] for key in sorted(indexed)]
     output = {
-        "schema_version": 2,
+        "schema_version": 3,
         "contract": "HKJC_20260929_HV_V3_LIVE_ROLLBACK_AND_WEIGHT_SHADOW",
         "rows": rows,
         "summary": summarize(rows),

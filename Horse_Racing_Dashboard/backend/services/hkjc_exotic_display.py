@@ -14,7 +14,8 @@ def ticket_snapshot(folder, seal):
     if skills not in sys.path:
         sys.path.insert(0, skills)
     if not seal or seal.get('meeting') != folder.name or _first_post_time(folder) is not None:
-        return _prerace_snapshot(folder)
+        # The outgoing card is its own latest seal; this upload has no deployment receipt yet.
+        return _prerace_snapshot(folder, prefer_deployed=False)
     from sealed_snapshot import SealedSnapshot, load_manifest
     from shared_wong_choi.learning_racing_time import sealed_race_times
     from wongchoi_paths import is_snapshot_staging_dir, prediction_snapshot_dir

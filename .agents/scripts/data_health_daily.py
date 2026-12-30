@@ -1265,6 +1265,38 @@ def render(rep: dict) -> str:
     return "\n".join(L)
 
 
+def render_telegram(rep: dict, healed: list[str]) -> str:
+    """精簡顯示警報；完整細節留喺原有日報。"""
+    groups = {k: [] for k in ("來源", "運行", "欄位", "排程", "必要排程", "檢查")}
+    for row in rep['sources']:
+        if row['status'] in ('dead', 'error', 'warn'):
+            groups['來源'].append(f"{row['domain']} {row['source']}（{row['status']}）")
+    for row in rep.get('runtime_checks') or []:
+        if row.get('status') in ('dead', 'error', 'failed', 'warn'):
+            reason = ' '.join(str(row.get('error') or '').split())
+            groups['運行'].append(f"{row.get('domain')} {row.get('source')}（{row['status']}）" + (f"：{reason}" if reason else ''))
+    for domain, alerts in rep['field_alerts'].items():
+        if isinstance(alerts, list):
+            groups['欄位'].extend(f"{domain} {a['field']}（{a.get('kind')}）" for a in alerts)
+    groups['排程'].extend(str(j.get('label')) for j in rep['stale_jobs'])
+    required = rep.get('required_schedules') or {}
+    for kind, label in (('missing', '缺少'), ('invalid', '損壞')):
+        groups['必要排程'].extend(f"{name.removeprefix('com.antigravity.')}（{label}）" for name in required.get(kind) or [])
+    if required.get('error'):
+        groups['檢查'].append('必要排程未能核對')
+    groups['檢查'].extend(rep['summary'].get('check_errors') or [])
+    experiment = rep.get('experiment_branches') or {}
+    if experiment.get('error'):
+        groups['檢查'].append('實驗分支檢查失敗')
+    lines = [f"📊 數據健康（{rep['date']}）"]
+    for name, entries in groups.items():
+        if entries:
+            lines.append(f"{name}：{'、'.join(dict.fromkeys(entries))}")
+    if healed:
+        lines.append('✅ 已恢復：' + '、'.join(k.split(':', 2)[-1] for k in healed))
+    return '\n'.join(lines)
+
+
 def _alarm_state(rep: dict) -> dict[str, str]:
     """key → bad|ok|gone（Telegram 去重用）。欄位警報唔喺度：field_health_sports 自己推，呢度只報告。
     ok = 確實觀察到健康（來源新鮮、排程 job level ok）；dead→dormant／error 唔係恢復，所以唔記。
@@ -1360,9 +1392,7 @@ def write_and_notify(rep: dict, telegram: bool) -> dict:
                 _write_state(state_p, state)
             if new or healed:
                 import racing_telegram as T
-                msg = render(rep)
-                if healed:
-                    msg += "\n✅ 已恢復：" + "、".join(k.split(":", 2)[-1] for k in healed)
+                msg = render_telegram(rep, healed)
                 res = T.send_message(msg, audience="primary")
                 if _delivered(res):                                   # disabled／dry_run／失敗 → 唔更新 state，下次再試
                     sent = 1

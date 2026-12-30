@@ -61,6 +61,7 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 import hkjc_forward_tracker as forward_tracker  # noqa: E402
 from shared_wong_choi.contracts import Domain  # noqa: E402
+from shared_wong_choi.hkjc_prediction_deployments import record_deployment  # noqa: E402
 from shared_wong_choi.immutable_snapshot import create_immutable_snapshot, _source_record, MAX_SOURCE_BYTES, MAX_TOTAL_SOURCE_BYTES, bounded_regular_read  # noqa: E402
 from shared_wong_choi.dashboard_publish_lock import inherited_fds, serialized_publication  # noqa: E402
 from shared_wong_choi.domain_evidence import (  # noqa: E402
@@ -1939,7 +1940,7 @@ def _run_prerace_impl(
                             meeting=f"{meeting['date']}|{meeting['venue']}")
         return EXIT_FAILED
     with timed_prerace_step("deploy"):
-        deploy_code, deploy_output = publish_dashboard_meetings(meeting_dir)
+        deploy_code, deploy_output = publish_dashboard_meetings(meeting_dir, prediction=snapshot)
     if deploy_code != 0:
         notify(f"⏳ HKJC evidence 已保存但 Dashboard deploy 失敗：{deploy_output[-1200:]}")
         _record_prerace_failure(state, state_path, meeting, meeting_dir, EXIT_TEMPORARY, deploy_output)
@@ -2337,7 +2338,7 @@ def venue_from_meeting_dir(path: Path) -> str:
 
 
 @serialized_publication
-def publish_dashboard_meetings(*meeting_dirs: Path) -> tuple[int, str]:
+def publish_dashboard_meetings(*meeting_dirs: Path, prediction: Path | None = None) -> tuple[int, str]:
     # 兩段分開計時；賽前班 `deploy` 減去呢兩段，就係等發佈鎖嘅時間（I220）。
     with timed_prerace_step("dashboard_build"):
         snapshot = build_dashboard_snapshot(*meeting_dirs)
@@ -2346,7 +2347,10 @@ def publish_dashboard_meetings(*meeting_dirs: Path) -> tuple[int, str]:
     env = {"WC_DASHBOARD_BASE_SNAPSHOT": str(snapshot),
            "WC_DASHBOARD_HKJC_REPLACEMENT": "1"}
     with timed_prerace_step("dashboard_upload"):
-        return run_cmd([str(DASHBOARD_DEPLOY)], timeout=1800, env_overlay=env)
+        code, output = run_cmd([str(DASHBOARD_DEPLOY)], timeout=1800, env_overlay=env)
+    if code == 0 and prediction is not None:
+        record_deployment(meeting_dirs[0], prediction)
+    return code, output
 
 
 def refresh_dashboard_after_results(

@@ -3088,6 +3088,86 @@ test("touch targets keep Kelvin's small type: no font, weight or colour changes"
   assert.doesNotMatch(TOUCH_BLOCK, /(?<![-\w])(?:font[\w-]*|color)\s*:/);
 });
 
+// I412 第三批：各旺財 32–40px 嘅掣，透明墊擴到 44px，掣本身唔郁。
+const touchBlocks = (html) => {
+  const strip = (s) => (s ?? "").replace(/\/\*[\s\S]*?\*\//g, "");
+  const phone = strip(html.match(/\/\* ─── Touch targets[\s\S]*?\n@media \(max-width: 768px\) \{\n([\s\S]*?)\n\}\n/)?.[1]);
+  const bet = strip(html.match(/\/\* 已投注細掣[\s\S]*?\*\/\n@media \(max-width: 640px\) \{\n([\s\S]*?)\n\}\n/)?.[1]);
+  return { phone, bet };
+};
+const ruleIn = (block, selector) => [...block.matchAll(/([^{}]+)\{([^}]*)\}/g)]
+  .filter(([, sel]) => sel.split(/,(?![^(]*\))/).map((s) => s.trim()).includes(selector))
+  .map(([, , body]) => body).join(";");
+const I412_STRIP = [".app-header__nav-capsule .nav-pill", ".app-header__refresh", ".wc-kelvin-nav", ".sports-tab",
+  ":is(.sports-shell--nba,.sports-shell--tennis) .tab", ".sports-btn", ".roi-more", ".pf-seg",
+  ".hkjc-insights .ins-tabs button", ".hkjc-insights .ins-pills button", ".hkjc-insights .ins-more"];
+const I412_SQUARE = { ".roi-modal__close": [40, 0], ".back-to-top": [40, 1], ".pf-nav__btn": [36, 1], ".au-meet__pin": [36, 0] };
+const I412_BET = [".bh-step--bet .bh-step-actions .bb", ".bh-step--bet .br"];
+function checkI412(html) {
+  const { phone, bet } = touchBlocks(html);
+  assert.ok(phone && bet, "搵唔到 Touch targets ≤768／≤640 段");
+  const strip = (block, cls) => {
+    const pad = ruleIn(block, `${cls}::after`);
+    assert.match(ruleIn(block, cls), /position: relative/, cls);
+    for (const d of [/content: ""/, /position: absolute/, /left: 0;/, /right: 0;/, /top: 50%/, /transform: translateY\(-50%\)/]) assert.match(pad, d, cls);
+    assert.equal(px(pad, "height"), 44, cls);
+  };
+  for (const cls of I412_STRIP) strip(phone, cls);
+  for (const cls of I412_BET) strip(bet, cls);
+  for (const [cls, [size, border]] of Object.entries(I412_SQUARE)) {
+    const pad = ruleIn(phone, `${cls}::after`);
+    assert.match(pad, /content: ""/, cls);
+    assert.match(pad, /position: absolute/, cls);
+    if (cls !== ".back-to-top") assert.match(ruleIn(phone, cls), /position: relative/, cls);
+    assert.doesNotMatch(pad, /pointer-events\s*:\s*none/, cls);
+    assert.ok(size - 2 * border - 2 * px(pad, "inset") >= 44, `${cls} 墊細過 44`);
+  }
+  // 返回頂部係 fixed：加 position: relative 會令佢跌落頁面入面。
+  assert.equal(ruleIn(phone, ".back-to-top"), "");
+  // 掣本身（唔係墊）唔准改字、顏色或者尺寸
+  const drawing = /(?<![-\w])(?:font[\w-]*|color|(?:min-|max-)?(?:height|width)|padding(?:-[\w-]+)?|margin(?:-[\w-]+)?)\s*:/;
+  for (const cls of [...I412_STRIP, ...Object.keys(I412_SQUARE)]) assert.doesNotMatch(ruleIn(phone, cls), drawing, cls);
+  assert.doesNotMatch(bet.replace(/[^{}]*::after\s*\{[^}]*\}/g, ""), drawing);
+}
+
+test("I412 各旺財細掣喺手機有 44px 透明墊，畫面同字唔變", () => {
+  checkI412(TOUCH_HTML);
+  // 反例：漏咗墊、墊唔夠高、返回頂部被改 relative、偷偷放大字或者掣
+  assert.throws(() => checkI412(TOUCH_HTML.replace(".roi-modal__close, .pf-nav__btn, .au-meet__pin { position: relative; }", ".roi-modal__close, .au-meet__pin { position: relative; }")));
+  assert.throws(() => checkI412(TOUCH_HTML.replace(".pf-nav__btn::after { content: \"\"; position: absolute;", ".pf-nav__btn::after { pointer-events: none; content: \"\"; position: absolute;")));
+  assert.throws(() => checkI412(TOUCH_HTML.replace(".roi-modal__close, .pf-nav__btn, .au-meet__pin { position: relative; }", ".roi-modal__close, .pf-nav__btn, .au-meet__pin { position: relative; padding-top: 20px; }")));
+  assert.throws(() => checkI412(TOUCH_HTML.replace(", .pf-seg::after,", ",")));
+  assert.throws(() => checkI412(TOUCH_HTML.replace(".pf-nav__btn::after { content: \"\"; position: absolute; inset: -5px; }", ".pf-nav__btn::after { content: \"\"; position: absolute; inset: -4px; }")));
+  assert.throws(() => checkI412(TOUCH_HTML.replace(".roi-modal__close, .pf-nav__btn, .au-meet__pin { position: relative; }", ".roi-modal__close, .pf-nav__btn, .au-meet__pin, .back-to-top { position: relative; }")));
+  assert.throws(() => checkI412(TOUCH_HTML.replace(".bh-step--bet .bh-step-actions .bb, .bh-step--bet .br { position: relative; }", ".bh-step--bet .bh-step-actions .bb, .bh-step--bet .br { position: relative; min-height: 44px; }")));
+  assert.throws(() => checkI412(TOUCH_HTML.replace(".bh-step--bet .bh-step-actions .bb::after, .bh-step--bet .br::after {", ".bh-step--bet .br::after {")));
+});
+
+test("I412 墊唔會被分頁列剪走，亦唔會蓋過隔籬掣", () => {
+  const css = fs.readFileSync(new URL("../frontend/src/index.css", import.meta.url), "utf8");
+  const num = (text, re) => Number(text.match(re)?.[1]);
+  // 有 overflow-x 嘅分頁列：墊凸出 (44 − 掣高)/2 唔可以大過列嘅 padding（同一個 selector 寫幾次就攞最尾嗰次）
+  const last = (text, re) => Number([...text.matchAll(new RegExp(re.source, "g"))].at(-1)?.[1]);
+  for (const [btn, tray] of [
+    [/\.sports-tab \{[^}]*min-height: (\d+)px/, /\.sports-tabs \{[^}]*padding: (\d+)px/],
+    [/\.sports-shell--tennis\) \.tab\{[^}]*min-height:(\d+)px/, /\.sports-shell--tennis\) \.tabs\{[^}]*padding:(\d+)px/],
+    [/\.hkjc-insights \.ins-pills button\{[^}]*min-height:(\d+)px/, /\.hkjc-insights \.ins-pills\{[^}]*padding:(\d+)px/],
+  ]) {
+    const h = last(TOUCH_HTML, btn), pad = last(TOUCH_HTML, tray);
+    assert.ok(h > 0 && pad > 0, String(btn));
+    assert.ok((44 - h) / 2 <= pad, `${btn} 墊會被剪`);
+  }
+  // 已投注：≤640px 改賠率 36、名次 40，中間標題 margin 6 → 兩個墊啱啱貼住
+  const gap = num(css, /\.bh-step--bet \.bh-step-heading \{[^}]*margin-bottom: (\d+)px/);
+  const phone = css.match(/@media \(max-width: 640px\) \{\n  \.bh-step--bet \.bh-step-actions \.bb \{ min-height: (\d+)px; \}[\s\S]*?\.bh-step--bet \.br \{ height: (\d+)px/);
+  assert.ok(phone, "index.css ≤640px 已投注高度搵唔到");
+  assert.ok((44 - Number(phone[1])) / 2 + (44 - Number(phone[2])) / 2 <= gap, "≤640px 墊重疊");
+  // 641–768px 係 26／30px：加墊會重疊，所以唔可以搬去 ≤768 段
+  const sm = num(css, /\.bb\.bb--sm \{ min-height: (\d+)px/), br = num(css, /\.bh-step--bet \.br \{ width: auto; height: (\d+)px/);
+  assert.ok((44 - sm) / 2 + (44 - br) / 2 > gap);
+  assert.equal(ruleIn(touchBlocks(TOUCH_HTML).phone, ".bh-step--bet .br::after"), "");
+});
+
 test("race switcher bleed matches .app-main padding so 390px has no sideways overflow", () => {
   const css = fs.readFileSync(new URL("../frontend/src/index.css", import.meta.url), "utf8");
   const space = (name) => Number(css.match(new RegExp(`--space-${name}: (\\d+)px;`))[1]);
