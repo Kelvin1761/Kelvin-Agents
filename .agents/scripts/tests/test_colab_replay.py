@@ -417,7 +417,25 @@ def test_verify_pack_no_holdout_aborts_on_every_leak_type(tmp_path):
         colab_replay.verify_pack_no_holdout(c6, cutoff)
 
 
-def test_pack_hkjc_dev_four_seasons_excludes_holdout_and_forward_holdout(tmp_path):
+HK_TABLE_ROWS = [["2023-11-12", 1.0], ["2024-08-01", 2.0], ["2026-10-11", 3.0]]
+
+
+def _trial_row(day: str, full: bool = True) -> list:
+    """試閘列：足格（≥11 格，有名次評語）或者六格舊格式（只有時間）。"""
+    row = [day, 1, "ST", 1000, "好", 58.1]
+    return row + [1, 8, "走得好", None, "第1組", None] if full else row
+
+
+HK_TRIAL_ROWS = [_trial_row(d) for d in ("2023-11-12", "2024-08-01", "2026-10-11")]
+
+
+def _write_trials(path: Path, rows: list) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"version": 1, "last_date": "2026-12-20", "trials": {"E001": rows}}), encoding="utf-8")
+    return path
+
+
+def _build_hkjc_fixture(tmp_path: Path):
     replay_root = tmp_path / "hkjc_replay"
     hk_root = tmp_path / "hk_src"
     horses_gz = tmp_path / "horses.jsonl.gz"
@@ -454,8 +472,8 @@ def test_pack_hkjc_dev_four_seasons_excludes_holdout_and_forward_holdout(tmp_pat
         encoding="utf-8",
     )
 
-    rows = [["2023-11-12", 1.0], ["2024-08-01", 2.0], ["2026-10-11", 3.0]]
     for name, key in colab_replay.HKJC_DATED_TABLES.items():
+        rows = HK_TRIAL_ROWS if key == "trials" else HK_TABLE_ROWS
         body = rows if key == "events" else {"E001": rows, "Z999": rows[1:]}
         (sec_dir / name).write_text(json.dumps(
             {"version": 1, "last_date": "2026-12-20", "scraped": ["2026-12-20"], key: body}), encoding="utf-8")
@@ -474,7 +492,12 @@ def test_pack_hkjc_dev_four_seasons_excludes_holdout_and_forward_holdout(tmp_pat
             })
             + "\n"
         )
+    return replay_root, hk_root, horses_gz
 
+
+def test_pack_hkjc_dev_four_seasons_excludes_holdout_and_forward_holdout(tmp_path):
+    replay_root, hk_root, horses_gz = _build_hkjc_fixture(tmp_path)
+    sec_dir = hk_root / "HKJC_Sections"
     pack_dir = tmp_path / "pack_hkjc"
     manifest = colab_replay.pack_hkjc(
         pack_dir, meeting_root=replay_root, data_root=hk_root, horses_archive=horses_gz
@@ -505,13 +528,58 @@ def test_pack_hkjc_dev_four_seasons_excludes_holdout_and_forward_holdout(tmp_pat
     # Every table the live engine scores with travels, cut strictly before the holdout.
     for name, key in colab_replay.HKJC_DATED_TABLES.items():
         out = json.loads((pack_dir / "corpus" / "hk_dev_racing" / "HKJC_Sections" / name).read_text())
+        rows = HK_TRIAL_ROWS if key == "trials" else HK_TABLE_ROWS
         assert out == {"version": 1, key: rows[:1] if key == "events" else {"E001": rows[:1]}}
+    assert manifest["dependencies"]["HKJC_Sections/barrier_trials.json"]["scorable_rows"] == 1
     # A missing table would score as neutral, so packing must refuse.
     (sec_dir / "market_history.json").unlink()
     with pytest.raises(FileNotFoundError, match="market_history.json"):
         colab_replay.pack_hkjc(
             tmp_path / "pack2", meeting_root=replay_root, data_root=hk_root, horses_archive=horses_gz
         )
+
+
+def test_pack_hkjc_refuses_old_format_only_trials(tmp_path):
+    replay_root, hk_root, horses_gz = _build_hkjc_fixture(tmp_path)
+    live = hk_root / "HKJC_Sections" / "barrier_trials.json"
+    # 正式庫情況：截止日前全部六格舊格式；截止日後嘅足格列唔計數。
+    _write_trials(live, [_trial_row("2023-11-12", full=False), _trial_row("2024-09-01")])
+    with pytest.raises(ValueError, match="--hkjc-trials"):
+        colab_replay.pack_hkjc(tmp_path / "pack", meeting_root=replay_root, data_root=hk_root, horses_archive=horses_gz)
+
+
+def test_pack_hkjc_uses_full_trials_table_with_same_cutoff(tmp_path):
+    replay_root, hk_root, horses_gz = _build_hkjc_fixture(tmp_path)
+    _write_trials(hk_root / "HKJC_Sections" / "barrier_trials.json", [_trial_row("2023-11-12", full=False)])
+    full = _write_trials(tmp_path / "full" / "barrier_trials.json", [
+        _trial_row("2023-11-12"), _trial_row("2024-07-31"), _trial_row("2024-08-01"), _trial_row("2026-10-11")])
+    pack_dir = tmp_path / "pack"
+    manifest = colab_replay.pack_hkjc(
+        pack_dir, meeting_root=replay_root, data_root=hk_root, horses_archive=horses_gz, trials_table=full)
+    out = json.loads((pack_dir / "corpus" / "hk_dev_racing" / "HKJC_Sections" / "barrier_trials.json").read_text())
+    assert out == {"version": 1, "trials": {"E001": [_trial_row("2023-11-12"), _trial_row("2024-07-31")]}}
+    dep = manifest["dependencies"]["HKJC_Sections/barrier_trials.json"]
+    assert dep == {"rows_kept": 2, "rows_dropped": 2, "source": str(full), "scorable_rows": 2}
+    # 指定咗但檔唔存在 → 照樣拒絕
+    with pytest.raises(FileNotFoundError, match="missing"):
+        colab_replay.pack_hkjc(tmp_path / "pack2", meeting_root=replay_root, data_root=hk_root,
+                               horses_archive=horses_gz, trials_table=tmp_path / "nope.json")
+
+
+def test_hkjc_trials_flag_reaches_pack(monkeypatch, tmp_path):
+    seen = {}
+    monkeypatch.setattr(colab_replay, "pack_hkjc", lambda out, **kw: seen.update(kw) or {})
+    args = colab_replay.build_parser().parse_args(
+        ["pack", "--platform", "hkjc", "--out", str(tmp_path), "--hkjc-trials", "/x/trials.json"])
+    assert colab_replay._cmd_pack(args) == 0
+    assert seen["trials_table"] == "/x/trials.json"
+
+
+def test_pack_au_unaffected_by_trials_check(tmp_path):
+    au_root, te_dir = _build_au_fixture(tmp_path)
+    manifest = colab_replay.pack_au(tmp_path / "pack_au", data_root=au_root, time_evidence_dir=te_dir)
+    assert manifest["platform"] == "au"
+    assert not list((tmp_path / "pack_au").rglob("barrier_trials.json"))
 
 
 def test_hkjc_dated_table_refuses_undated_rows(tmp_path):

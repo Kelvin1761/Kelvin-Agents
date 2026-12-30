@@ -990,6 +990,22 @@ def _filter_hkjc_dated_table(src: Path, dest: Path, body_key: str, holdout_start
     return {"rows_kept": kept, "rows_dropped": dropped}
 
 
+def _count_scorable_trial_rows(path: Path) -> int:
+    """入咗包嘅試閘表有幾多列夠格計名次分（引擎同一個 _clean，≥11 格）。"""
+    auto_scripts = REPO_ROOT / ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts"
+    if str(auto_scripts) not in sys.path:
+        sys.path.insert(0, str(auto_scripts))
+    from hkjc_racing_engine import barrier_trial  # noqa: PLC0415
+
+    trials = json.loads(path.read_text(encoding="utf-8")).get("trials") or {}
+    return sum(
+        1
+        for rows in trials.values()
+        for row in rows
+        if isinstance(row, list) and len(row) >= 11 and barrier_trial._clean(row)
+    )
+
+
 def _filter_hkjc_horses_archive(src: Path, dest: Path, holdout_start: str) -> dict[str, int]:
     cutoff = dt.date.fromisoformat(holdout_start)
     horses_kept = runs_kept = runs_dropped = 0
@@ -1050,8 +1066,12 @@ def pack_hkjc(
     meeting_root: Path | str | None = None,
     data_root: Path | str | None = None,
     horses_archive: Path | str | None = None,
+    trials_table: Path | str | None = None,
 ) -> dict[str, Any]:
-    """Pack HKJC dev-only corpus (4 dev seasons 2020/21..2023/24) + pre-holdout dependencies."""
+    """Pack HKJC dev-only corpus (4 dev seasons 2020/21..2023/24) + pre-holdout dependencies.
+
+    trials_table: 完整試閘表，代替正式庫 barrier_trials.json（正式庫 2024-08 前得六格舊格式）。
+    """
     if str(HKJC_REFLECTOR_SCRIPTS) not in sys.path:
         sys.path.insert(0, str(HKJC_REFLECTOR_SCRIPTS))
     import wongchoi_paths  # noqa: PLC0415
@@ -1113,13 +1133,29 @@ def pack_hkjc(
         )
 
     # 2b. Tables the live engine scores with (required; same cut-off)
-    missing = [n for n in HKJC_DATED_TABLES if not (hk_root / "HKJC_Sections" / n).is_file()]
+    table_src = {n: hk_root / "HKJC_Sections" / n for n in HKJC_DATED_TABLES}
+    if trials_table is not None:
+        table_src["barrier_trials.json"] = Path(trials_table).expanduser()
+    missing = [str(p) if n == "barrier_trials.json" and trials_table is not None else n
+               for n, p in table_src.items() if not p.is_file()]
     if missing:
         raise FileNotFoundError(f"HKJC scoring tables missing: {', '.join(missing)}")
     for name, body_key in HKJC_DATED_TABLES.items():
         deps[f"HKJC_Sections/{name}"] = _filter_hkjc_dated_table(
-            hk_root / "HKJC_Sections" / name, hk_dest / "HKJC_Sections" / name, body_key, holdout_start
+            table_src[name], hk_dest / "HKJC_Sections" / name, body_key, holdout_start
         )
+    # 截止日前冇一列夠格 → 回放試閘加減會靜靜變零，唔准打包。
+    trials_dest = hk_dest / "HKJC_Sections" / "barrier_trials.json"
+    scorable = _count_scorable_trial_rows(trials_dest)
+    if not scorable:
+        raise ValueError(
+            f"試閘表 {table_src['barrier_trials.json']} 喺 {holdout_start} 之前冇一列夠格計試閘分"
+            "（全部係六格舊格式，只得時間、冇名次同評語），咁打包出嚟回放嘅試閘加減會全部變零。"
+            "請用 --hkjc-trials <完整試閘表路徑> 指定有名次評語嘅完整表再打包。"
+        )
+    deps["HKJC_Sections/barrier_trials.json"].update(
+        source=str(table_src["barrier_trials.json"]), scorable_rows=scorable
+    )
 
     # 3. battlefield.json is display-only and carries live dates, so it never travels.
 
@@ -2436,6 +2472,7 @@ def _cmd_pack(args) -> int:
             meeting_root=args.meeting_root,
             data_root=args.data_root,
             horses_archive=args.horses_archive,
+            trials_table=args.hkjc_trials,
         )
     print(json.dumps(res, ensure_ascii=False, indent=2))
     return 0
@@ -2562,6 +2599,7 @@ def _cmd_run(args) -> int:
             meeting_root=args.meeting_root,
             data_root=args.data_root,
             horses_archive=args.horses_archive,
+            trials_table=args.hkjc_trials,
         )
     job_res = build_job(
         pack_dir,
@@ -2726,6 +2764,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_pack.add_argument("--no-pf-backfill", action="store_true", help="AU: omit PF backfill cache")
     p_pack.add_argument("--meeting-root", default=None, help="HKJC: override replay meeting root")
     p_pack.add_argument("--horses-archive", default=None, help="HKJC: override parsed/horses.jsonl.gz")
+    p_pack.add_argument("--hkjc-trials", default=None, help="HKJC: full barrier_trials.json (live one is 6-col before 2024-08)")
 
     p_job = sub.add_parser("build-job", help="Build self-contained Colab job dir + CLI command")
     p_job.add_argument("--pack", required=True, help="Verified dev pack directory")
@@ -2794,6 +2833,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--no-pf-backfill", action="store_true")
     p_run.add_argument("--meeting-root", default=None)
     p_run.add_argument("--horses-archive", default=None)
+    p_run.add_argument("--hkjc-trials", default=None)
     p_run.add_argument("--arm", default=None)
     p_run.add_argument("--env", action="append", default=[])
     p_run.add_argument("--gpu", choices=["none", "T4", "L4", "A100", "G4"], default="none")
