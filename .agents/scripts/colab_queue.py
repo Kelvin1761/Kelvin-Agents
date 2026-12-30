@@ -284,12 +284,17 @@ f_formline_strength_score f_margin_trend_score f_race_shape_context_score f_risk
 f_same_distance_signal_score f_speed_score f_track_going_score f_trackwork_trend_score m_class_advantage
 m_distance_fit m_form_line m_horse_health m_race_shape m_sectional m_stability m_trackwork m_trainer_signal
 raw x_l1_odds x_l2_odds x_l3_odds x_l4_odds x_l5_odds x_l6_odds'''.split())
-HKJC_CLEAN_PACKS = frozenset({       # D27：EXP-20261229-08 清乾淨訓練表三折（到 2024-07-31）；對照舊表未批，唔喺名單
+HKJC_CLEAN_PACKS = frozenset({       # D27：EXP-20261229-08 清乾淨訓練表三折（到 2024-07-31）；下半係 D30 批嘅清理前對照表
     '860d0018bad3883d4dc9d4b17be6c9c551a417ed92f984e24b00eb42d84b0321',  # 2021 dev_0.csv
     'a2154919af762358801efdb1e9bd910571bd1f162d0eabc5c62c748d56eaf9a0',  # 2022 dev_0.csv
     'dc616951a7e547a02a908b476f0f12d41b491d9f7ae4761a4539e5b668ac4f98',  # 2022 dev_1.csv
     '01ffdb40367c93569f5bb5f42a7a0bcdbfcb6a339ac825778b51c882cf810605',  # 2023 dev_0.csv
     '7a738e9dd46e124abddf52c757e1e036231c2a044f3a523128ad8b9ce13a8d98',  # 2023 dev_1.csv
+    '9a53d52382b95a12c3f226bc84b0bba77f659c6723042d2bf1c40387f88d7295',  # 2021 dev_0.csv（D30 對照）
+    '56801954b4fc6d9629a9d038552a61fc8406c87579005a59f4e14445f397c363',  # 2022 dev_0.csv（D30 對照）
+    '4e5330ede4aa8a482e0ffc9ab021d42af814ddd44916979ac7fb50519d7da4fe',  # 2022 dev_1.csv（D30 對照）
+    'e34666c9282b2be9c2fc287bbe4f0fd0bec45cf1f30dcd764b22158d76e24f72',  # 2023 dev_0.csv（D30 對照）
+    '2d3664e3a78efc8e60f8a07fe131775e8619223e47873f705eac2f13be89ca76',  # 2023 dev_1.csv（D30 對照）
 })
 HKJC_CLEAN_PRICE_EXEMPT = frozenset(('m_form_line', *(f'x_l{i}_odds' for i in range(1, 7))))
 DOMAIN_COLUMNS = {
