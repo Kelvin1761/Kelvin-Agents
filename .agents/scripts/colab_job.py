@@ -880,7 +880,8 @@ GPU_FALLBACK_CHOICES = GPU_CHOICES[1:]
 
 def done_wrapper(script, nonce, result_path):
     """研究單包裝：腳本成功、拋錯、SystemExit 都一定印 `WC_DONE <nonce> <退出碼>`，再寫遠端結果檔。"""
-    return ("import json\n_wc_code = 1\ntry:\n"
+    # notebook 核心自己嘅 argv 帶 `-f <kernel.json>`，腳本用 parse_args() 會即刻死；隊列唔傳參數，所以只留腳本名（I481）。
+    return (f"import json, sys\nsys.argv = [{script!r}]\n_wc_code = 1\ntry:\n"
             f"    _ = runpy.run_path({script!r}, run_name='__main__')\n"
             "    _wc_code = 0\n"
             "except SystemExit as _wc_exit:\n"

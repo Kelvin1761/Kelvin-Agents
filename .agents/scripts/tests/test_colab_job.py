@@ -661,6 +661,18 @@ def test_timeout_does_not_claim_or_stop_existing_session(tmp_path, monkeypatch):
     assert not any(c[1] == 'stop' for c in calls)
 
 
+def test_done_wrapper_hides_notebook_kernel_argv(tmp_path):
+    """notebook 核心 argv 帶 -f kernel.json；冇處理嘅 parse_args() 一樣要行到（I481，12-28 用咗一次機位先知）。"""
+    script = tmp_path / 'script.py'
+    script.write_text("import argparse, sys\np = argparse.ArgumentParser()\np.add_argument('--n', type=int, default=3)\n"
+                      "print('N', p.parse_args().n, sys.argv)\n", encoding='utf-8')
+    wrapper = tmp_path / 'wrapper.py'
+    wrapper.write_text('import runpy\n' + job.done_wrapper(str(script), 'abc', str(tmp_path / 'result.json')), encoding='utf-8')
+    proc = subprocess.run([sys.executable, str(wrapper), '-f', '/root/kernel-1.json'], capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+    assert f"N 3 ['{script}']" in proc.stdout
+
+
 @pytest.mark.parametrize('body,code', [
     ('print("正常")', 0),
     ('raise ValueError("壞數據")', 1),
