@@ -119,6 +119,8 @@ python3 diagnostics.py prices --pred <剔除兩場後重新訓練baseline的pred
 
 四季乾淨回放齊，組表 40,010 匹、100 欄，context SHA256 `a8bd29bf12c9d1027f9e2f75bda3bbbe454fedfbcbedf61a7ab8a0d6cf7cc624`；CSV `%.7g` 已證明每場排序同平手冇變。D27 批准嘅清乾淨表三折共五個輸入檔已逐個填入 `HKJC_CLEAN_PACKS`。`pack_f2.py pack --arm baseline` 可以用同一做法打對照舊表，但舊表唔喺 D27 批准範圍，未批之前唔入名單、唔上傳；判決要兩臂齊先計。
 
+判決規則（2026-12-30 17:07 喺入隊前登記，判官 `hkrefit-clean-2023`）：主判兩臂用同一份 clean `blend_raw`，只有 TabICL 機率唔同。過關＝v5.2 dev PASS 而且同市場差距點估計 ≤0；明顯變差＝log-loss 95% CI 下界 >0；其餘＝樣本分唔到。原因：用兩組獨立亂數機率試行，`study.py judge baseline … clean …` 直接比竟然過關（log-loss −0.00210 [−0.00280, −0.00136]、市場差距 −0.0079），因為舊表底分係較舊引擎計，會將引擎更新當成清理資料嘅功勞。改用同一份底分後，同一批亂數判「樣本分唔到」（+0.00032 [−0.00016, +0.00079]）。連底分總差只作參考。
+
 ### 外置碟歷史來源同產物指紋
 
 | 檔案 | SHA256 |

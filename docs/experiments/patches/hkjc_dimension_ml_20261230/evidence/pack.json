@@ -1,0 +1,22 @@
+{
+  "manifest": "2d7b6ac1d8b9b25b43dac640b95e2059af47f106db8b2745020b0ce16adb7400",
+  "context": "a8bd29bf12c9d1027f9e2f75bda3bbbe454fedfbcbedf61a7ab8a0d6cf7cc624",
+  "fold_files": {
+    "2021": [
+      "dev_0.csv",
+      "run.py"
+    ],
+    "2022": [
+      "dev_0.csv",
+      "dev_1.csv",
+      "run.py"
+    ],
+    "2023": [
+      "dev_0.csv",
+      "dev_1.csv",
+      "run.py"
+    ]
+  },
+  "local_reference_only": "/Volumes/Kelvin Hardisk 1/WongChoi-Archive/scratch/hkjc-clean-20261229/f2/clean-refit/reference.csv.gz",
+  "queued": false
+}

@@ -1,0 +1,130 @@
+{
+ "baseline": "mixed",
+ "source_sha256": "d1da9b9663b216df64c9c81eecaf7bdeabf39395ab206174a801dd795056579f",
+ "rows": 40010,
+ "races": 3321,
+ "strata": {
+  "broad": {
+   "rate_top3": 0.24970580134705425,
+   "alpha_per_point": 0.13159739176943147,
+   "delta_points": 0.8115274997523608,
+   "runs": [
+    {
+     "seed": 0,
+     "verdict": "REJECT",
+     "dlogloss": [
+      -0.00011,
+      -0.00035,
+      0.00014
+     ],
+     "error": null
+    },
+    {
+     "seed": 1,
+     "verdict": "REJECT",
+     "dlogloss": [
+      -0.0002,
+      -0.00046,
+      4e-05
+     ],
+     "error": null
+    },
+    {
+     "seed": 2,
+     "verdict": "REJECT",
+     "dlogloss": [
+      -0.00021,
+      -0.00049,
+      5e-05
+     ],
+     "error": null
+    },
+    {
+     "seed": 3,
+     "verdict": "PASS",
+     "dlogloss": [
+      -0.00037,
+      -0.00064,
+      -0.00011
+     ],
+     "error": null
+    },
+    {
+     "seed": 4,
+     "verdict": "REJECT",
+     "dlogloss": [
+      -0.00021,
+      -0.00047,
+      4e-05
+     ],
+     "error": null
+    }
+   ],
+   "coverage": 0.5,
+   "gap_pp": 2,
+   "pass_rate": 0.2,
+   "qualifies": false
+  },
+  "debut": {
+   "rate_top3": 0.24970580134705425,
+   "alpha_per_point": 0.13159739176943147,
+   "delta_points": 0.7926457050750255,
+   "runs": [
+    {
+     "seed": 0,
+     "verdict": "REJECT",
+     "dlogloss": [
+      -1e-05,
+      -0.00011,
+      0.0001
+     ],
+     "error": null
+    },
+    {
+     "seed": 1,
+     "verdict": "REJECT",
+     "dlogloss": [
+      -4e-05,
+      -0.00015,
+      6e-05
+     ],
+     "error": null
+    },
+    {
+     "seed": 2,
+     "verdict": "REJECT",
+     "dlogloss": [
+      -6e-05,
+      -0.00017,
+      4e-05
+     ],
+     "error": null
+    },
+    {
+     "seed": 3,
+     "verdict": "REJECT",
+     "dlogloss": [
+      -0.0001,
+      -0.00021,
+      1e-05
+     ],
+     "error": null
+    },
+    {
+     "seed": 4,
+     "verdict": "PASS",
+     "dlogloss": [
+      -0.00011,
+      -0.00021,
+      -0.0
+     ],
+     "error": null
+    }
+   ],
+   "coverage": 0.046613346663334165,
+   "gap_pp": 2,
+   "pass_rate": 0.2,
+   "qualifies": false
+  }
+ }
+}

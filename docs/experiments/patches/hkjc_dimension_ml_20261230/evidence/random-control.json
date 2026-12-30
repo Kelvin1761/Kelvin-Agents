@@ -1,0 +1,85 @@
+{
+  "kind": "two independent seeded random F2 probability vectors; clean dev roster",
+  "seed": 20261230,
+  "ranking": {
+    "platform": "hkjc",
+    "window": "dev",
+    "holdout_excluded": true,
+    "split": {
+      "source": "explicit",
+      "dev_start": "2020-09-06",
+      "dev_end": "2024-07-14",
+      "dev_dates_count": 352
+    },
+    "verdict": "REJECT",
+    "races": 2486,
+    "days": 264,
+    "dlogloss": [
+      -0.0013002202417856353,
+      -0.003957267626581472,
+      0.0013172674621368325
+    ],
+    "beats_null_share": 1.0,
+    "guardrails": {
+      "status": "available",
+      "ruler": "hkjc_replay_compare_v5.2",
+      "passed": false,
+      "guardrail_2": false,
+      "guardrail_4": true,
+      "checks": {
+        "auc_ci_low_gt_guard": false,
+        "gold_point_gt_guard": true,
+        "good_point_gt_guard": true,
+        "top2_pl_ci_low_le_0": true
+      },
+      "thresholds": {
+        "auc_ci_low_gt": -0.0015,
+        "gold_good_pp_gt": -1.0,
+        "top2_pl_ci_low_le": 0.0
+      },
+      "races": 2486,
+      "days": 264,
+      "auc_races": 2486,
+      "top2_races": 2482,
+      "bootstrap_replicates": 2000,
+      "seed": 0,
+      "metrics": {
+        "auc_delta": 0.005493841510534996,
+        "auc_ci": [
+          -0.00555602028383352,
+          0.016228476725475914
+        ],
+        "gold_delta_pp": 0.7642799678197908,
+        "good_delta_pp": 0.2011263073209976,
+        "top2_pl_delta": -0.020991665832343947,
+        "top2_pl_ci": [
+          -0.042260270796281384,
+          0.000261530972914381
+        ]
+      }
+    }
+  },
+  "market": {
+    "baseline": 0.4955003549788053,
+    "candidate": 0.4814811839729039,
+    "delta": -0.014019171005901271,
+    "ci": [
+      -0.0437766118337959,
+      0.016291752477315975
+    ],
+    "races": 2481,
+    "skipped": {
+      "no_single_winner": 8,
+      "missing_price": 1
+    },
+    "fit_warnings": []
+  },
+  "p": 0.18040979510244878,
+  "seasons": {
+    "2021": 834,
+    "2022": 829,
+    "2023": 823
+  },
+  "p_holm": 1.0,
+  "decision": "樣本分唔到"
+}
