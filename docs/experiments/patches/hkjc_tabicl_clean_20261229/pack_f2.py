@@ -81,7 +81,7 @@ def template():
     return body
 
 
-def stage(df, dest, *, synthetic):
+def stage(df, dest, *, synthetic, arm="clean"):
     """Write the three folds into an empty `dest`. Returns the local manifest (also written to dest)."""
     order = columns()
     if list(df.columns) != order:
@@ -128,7 +128,7 @@ def stage(df, dest, *, synthetic):
     reference = pd.concat(refs, ignore_index=True)[[*KEY, "season", "part", "pos", "raw"]]
     reference.to_csv(ref_path, index=False, compression={"method": "gzip", "mtime": 0})
     manifest = dict(
-        experiment="EXP-20261229-08", arm="clean", model=MODEL, synthetic=synthetic, columns=order,
+        experiment="EXP-20261229-08", arm=arm, model=MODEL, synthetic=synthetic, columns=order,
         csv_digits=digits,
         csv_digits_reason=(f"%.{FIRST_DIGITS}g keeps every within-race order" if not broken else
                            f"columns whose within-race order changes at fewer digits: {broken}"),
@@ -139,12 +139,12 @@ def stage(df, dest, *, synthetic):
     return manifest
 
 
-def pack(out):
-    df = study.source("clean")
+def pack(out, arm="clean"):
+    df = study.source(arm)
     with tempfile.TemporaryDirectory(dir=out.parent) as temp:
         staged = Path(temp) / "pack"
         staged.mkdir()
-        manifest = stage(df, staged, synthetic=False)
+        manifest = stage(df, staged, synthetic=False, arm=arm)
         publish_dir(staged, out)
     return manifest
 
@@ -180,8 +180,8 @@ def predictions(pack_dir, results, synthetic):
 
 def join(pack_dir, results, out, synthetic=False):
     manifest, joined = predictions(pack_dir, results, synthetic)
-    if not synthetic and study.context_digest(study.source("clean")) != manifest["context_sha256"]:
-        raise ValueError("clean context changed since packing")
+    if not synthetic and study.context_digest(study.source(manifest["arm"])) != manifest["context_sha256"]:
+        raise ValueError("context changed since packing")
     with tempfile.TemporaryDirectory(dir=out.parent) as temp:
         stage_dir = Path(temp) / "predictions"
         stage_dir.mkdir()
@@ -198,14 +198,16 @@ def join(pack_dir, results, out, synthetic=False):
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
-    sub.add_parser("pack").add_argument("--out", type=Path, required=True)
+    k = sub.add_parser("pack")
+    k.add_argument("--out", type=Path, required=True)
+    k.add_argument("--arm", choices=("clean", "baseline"), default="clean")  # baseline = same recipe on the old table
     j = sub.add_parser("join")
     j.add_argument("--pack", type=Path, required=True)
     j.add_argument("--results", type=Path, nargs=3, required=True)
     j.add_argument("--out", type=Path, required=True)
     a = p.parse_args()
     if a.command == "pack":
-        info = pack(a.out)
+        info = pack(a.out, a.arm)
         print(json.dumps({k: info[k] for k in ("csv_digits", "csv_digits_reason", "context_sha256")}, indent=2))
         for fold, plan in info["folds"].items():
             print(fold, "input_sha256", plan["files"], plan["counts"])

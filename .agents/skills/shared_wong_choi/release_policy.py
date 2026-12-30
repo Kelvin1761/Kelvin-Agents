@@ -87,6 +87,11 @@ _HKJC_ROOT_RUNTIME_PATHS = frozenset(
 # activated nothing, leaving the NBA scheduler on old code.
 _NBA_ROOT_RUNTIME_PREFIXES = (".agents/scripts/nba_ml/",)
 
+# The central Colab queue job runs colab_queue/colab_followup/colab_next_steps
+# from the production checkout. 55a3d998c (2026-12-30) changed only these, merged
+# and synced nothing. Central jobs share the AU lane, as central_wong_choi does.
+_COLAB_ROOT_RUNTIME_PREFIX = ".agents/scripts/colab_"
+
 
 def _normalise(path: str) -> str:
     raw = path.replace("\\", "/")
@@ -185,6 +190,8 @@ def activation_plan(paths: Iterable[str]) -> dict:
             domains.add("nba")
         if lowered.startswith(_NBA_ROOT_RUNTIME_PREFIXES):
             domains.add("nba")
+        if lowered.startswith(_COLAB_ROOT_RUNTIME_PREFIX) and lowered.endswith(".py"):
+            domains.add("au")
         if any(
             marker in lowered
             for marker in (

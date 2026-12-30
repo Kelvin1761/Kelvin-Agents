@@ -177,6 +177,12 @@ def test_activation_plan_nba_ml_docs_and_tests_do_not_activate() -> None:
     assert plan["production_sync_domains"] == []
 
 
+def test_activation_plan_routes_colab_queue_runtime() -> None:
+    # 55a3d998c: merged, but the queue kept running the old notifier.
+    assert activation_plan([".agents/scripts/colab_followup.py"])["production_sync_domains"] == ["au"]
+    assert activation_plan([".agents/scripts/tests/test_colab_followup.py"])["production_sync_domains"] == []
+
+
 def test_activation_plan_does_not_guess_for_unlisted_root_script() -> None:
     plan = activation_plan([".agents/scripts/unrelated_utility.py"])
 

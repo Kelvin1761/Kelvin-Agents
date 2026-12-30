@@ -115,6 +115,10 @@ python3 diagnostics.py prices --pred <剔除兩場後重新訓練baseline的pred
 
 守門方面，D27 嘅 29 欄逐個列喺 `colab_queue.HKJC_CLEAN_COLUMNS`；HKJC domain 額外准許指定輸入檔 SHA-256 名單內嘅檔案使用呢些欄，仍要過日期及數值檢查。EXP-03 原有封存折包照舊。空名單時沿用 origin/main 守門行為；其他 domain 或冇指定 domain 嘅輸入不經此新增欄位檢查，BOM、sep=、轉置 JSON 等亦唔保證偵測，唔可視為全面封鎖。
 
+### 正式組表同上傳包（2026-12-30，未有判決）
+
+四季乾淨回放齊，組表 40,010 匹、100 欄，context SHA256 `a8bd29bf12c9d1027f9e2f75bda3bbbe454fedfbcbedf61a7ab8a0d6cf7cc624`；CSV `%.7g` 已證明每場排序同平手冇變。D27 批准嘅清乾淨表三折共五個輸入檔已逐個填入 `HKJC_CLEAN_PACKS`。`pack_f2.py pack --arm baseline` 可以用同一做法打對照舊表，但舊表唔喺 D27 批准範圍，未批之前唔入名單、唔上傳；判決要兩臂齊先計。
+
 ### 外置碟歷史來源同產物指紋
 
 | 檔案 | SHA256 |

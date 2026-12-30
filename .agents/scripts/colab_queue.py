@@ -284,7 +284,13 @@ f_formline_strength_score f_margin_trend_score f_race_shape_context_score f_risk
 f_same_distance_signal_score f_speed_score f_track_going_score f_trackwork_trend_score m_class_advantage
 m_distance_fit m_form_line m_horse_health m_race_shape m_sectional m_stability m_trackwork m_trainer_signal
 raw x_l1_odds x_l2_odds x_l3_odds x_l4_odds x_l5_odds x_l6_odds'''.split())
-HKJC_CLEAN_PACKS = frozenset()
+HKJC_CLEAN_PACKS = frozenset({       # D27：EXP-20261229-08 清乾淨訓練表三折（到 2024-07-31）；對照舊表未批，唔喺名單
+    '860d0018bad3883d4dc9d4b17be6c9c551a417ed92f984e24b00eb42d84b0321',  # 2021 dev_0.csv
+    'a2154919af762358801efdb1e9bd910571bd1f162d0eabc5c62c748d56eaf9a0',  # 2022 dev_0.csv
+    'dc616951a7e547a02a908b476f0f12d41b491d9f7ae4761a4539e5b668ac4f98',  # 2022 dev_1.csv
+    '01ffdb40367c93569f5bb5f42a7a0bcdbfcb6a339ac825778b51c882cf810605',  # 2023 dev_0.csv
+    '7a738e9dd46e124abddf52c757e1e036231c2a044f3a523128ad8b9ce13a8d98',  # 2023 dev_1.csv
+})
 HKJC_CLEAN_PRICE_EXEMPT = frozenset(('m_form_line', *(f'x_l{i}_odds' for i in range(1, 7))))
 DOMAIN_COLUMNS = {
     'hkjc': ('race', '|'.join(HKJC_VIEW_COLUMNS)),
