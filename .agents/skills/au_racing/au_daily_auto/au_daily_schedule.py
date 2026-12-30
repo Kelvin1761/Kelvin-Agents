@@ -3520,6 +3520,37 @@ def meeting_is_complete(have: list, scored: list, expected: int) -> bool:
     return expected > 0 and len(have) >= expected and len(scored) >= expected
 
 
+def _evening_retry_carry(runlog: RunLog, folder: Path) -> dict | None:
+    """I241：同一晚 evening 重試（同 review_day、較遲開）唔再成班重做。
+
+    今晚較早一班 evening 已完整分析呢個場次，而每場仲攞得到價嘅賽事都有 `odds_quality`
+    認可嘅快照（`missing_race_day_odds`，同 09:15 體檢一套）→ 唔重做；欠價、讀唔到記錄 = None，照原路徑完整重做
+    （同 22:30 一樣寫 `|analysis`、全場封印、失敗留喺下一輪）。唔重做時回 {} = 嗰班已發摘要；
+    回嗰班 `races_added` 記錄 = 未發過（例如發佈失敗擋住），今班照發一次摘要同觀察名單。
+    """
+    if runlog.data.get("mode") != "evening" or missing_race_day_odds(folder, None):
+        return None
+    started = _parse_iso_aware(runlog.data.get("started_at"))
+    entry, delivered = None, False
+    for path in sorted(runlog.path.parent.glob("run-evening-*.json")):
+        try:
+            run = json.loads(path.read_text(encoding="utf-8"))
+            before = _parse_iso_aware(run.get("started_at"))
+            if (path == runlog.path or run.get("mode") != "evening" or started is None or before is None
+                    or run.get("review_day") != runlog.data.get("review_day") or before >= started):
+                continue
+            found = next((r for r in run.get("races_added") or []
+                          if r.get("meeting") == folder.name and r.get("complete") is True), None)
+            sent = any(s.get("step") == "run-summary" and s.get("status") == "ok" for s in run.get("steps") or [])
+        except (OSError, ValueError, AttributeError, TypeError):
+            continue
+        if found is not None:
+            entry, delivered = {**found, "carried_from": path.name}, delivered or sent
+    if entry is None:
+        return None
+    return {} if delivered else entry
+
+
 def analyse_one_meeting(runlog: RunLog, day: str, plan: dict, *, force_reanalyse: bool = False) -> tuple:
     """抽取 + 評分一個場次。**可以續**：半份抽取下一次會補齊。
 
@@ -3550,6 +3581,12 @@ def analyse_one_meeting(runlog: RunLog, day: str, plan: dict, *, force_reanalyse
 
     if complete and not force_reanalyse:
         runlog.meeting(existing.name, "skipped_already_analysed", races=len(scored))
+        return existing, True, False
+    if complete and (carried := _evening_retry_carry(runlog, existing)) is not None:
+        runlog.meeting(existing.name, "skipped_already_analysed", races=len(scored),
+                       detail="今晚較早晚更已完整分析而賠率齊，重試唔重做")
+        if carried:
+            runlog.data["races_added"].append(carried)
         return existing, True, False
 
     if (runlog.site_refusing and existing is not None and (existing / ANALYSIS_PENDING).exists()
@@ -5651,8 +5688,8 @@ def earliest_odds(folder: Path, race_no: int) -> tuple[str, dict] | None:
     return when, snaps[when]
 
 
-def missing_race_day_odds(folder: Path, day: str) -> list[int]:
-    """Races that have no odds snapshot timestamped on their own race day."""
+def missing_race_day_odds(folder: Path, day: str | None) -> list[int]:
+    """Races that have no odds snapshot timestamped on their own race day (`day=None` = 任何日子)."""
     from odds_quality import has_snapshot, starter_count
 
     expected = race_numbers(folder)

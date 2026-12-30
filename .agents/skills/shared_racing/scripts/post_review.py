@@ -481,7 +481,21 @@ def _build(platform: str, day: str, root: Path | None = None, trail_days: int | 
         "rules": "描述唔係判決：唔會據此改模型；篩選每季做（Holm），判決經預先登記 forward（設計 §2–§4）。",
     }
     review["pair_autopsy"] = _pair_autopsy(platform, day, root)
+    if platform == "au" and (usage := _blend_usage(day, root)) is not None:
+        review["blend_usage"] = usage
     return review
+
+
+def _blend_usage(day: str, root: Path) -> dict | None:
+    """AU 混合排名逐場用量（I436／I407，`au_blend_usage.py`）：只描述，失敗唔可以令覆盤失敗。"""
+    try:
+        path = str(REPO / ".agents/skills/au_racing/au_daily_auto")
+        if path not in sys.path:
+            sys.path.append(path)          # 排最後：唔好遮住其他同名 module
+        import au_blend_usage
+        return au_blend_usage.review_block(root, day)
+    except Exception as exc:  # noqa: BLE001
+        return {"error": f"{type(exc).__name__}: {exc}"}
 
 
 def _pair_autopsy(platform: str, day: str, root: Path | None) -> dict:
@@ -752,6 +766,15 @@ def render_md(rv: dict) -> str:
             L.append(f"| {c['label']} | {c['today_hits']}/{c['today_n']} 入位（模型預 {c['today_model_expected']}） | "
                      f"{c['today_resid_pp']:+.1f}pp | {tm} | {km} | {c['reading']} |")
         L += ["", "殘差 = 實際入頭三 − 賽前校準機率；正 = 被低估。CI 按賽日抽樣。" + rv["rules"]]
+    usage = rv.get("blend_usage")
+    if usage and usage.get("error"):
+        L += [f"> ⚠️ 混合排名用量出錯：{usage['error']}", ""]
+    elif usage:
+        try:
+            import au_blend_usage
+            L += ["", *au_blend_usage.render_md(usage, rv["date"])]
+        except Exception as exc:  # noqa: BLE001
+            L += [f"> ⚠️ 混合排名用量顯示出錯：{type(exc).__name__}: {exc}", ""]
     pa = rv.get("pair_autopsy") or {}
     if pa.get("error"):
         L += ["", f"> ⚠️ 逐對深入覆盤出錯：{pa['error']}"]
