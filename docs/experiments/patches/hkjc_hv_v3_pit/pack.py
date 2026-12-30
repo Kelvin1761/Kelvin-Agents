@@ -21,7 +21,7 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def stage_job(source, pit, out):
+def stage_job(source, pit, trial_table, out):
     if digest(pit) != replay.PIT_SHA:
         raise ValueError("corrected dev PIT digest mismatch")
     out.mkdir(parents=True, exist_ok=True)
@@ -29,6 +29,10 @@ def stage_job(source, pit, out):
     pd.read_csv(pit, usecols=replay.PIT_COLUMNS)[replay.PIT_COLUMNS].to_csv(priors, index=False)
     if digest(priors) != replay.PRIORS_SHA:
         raise ValueError("transported PIT differs from smoke-tested rows")
+    trials = out / "trials.json"
+    shutil.copyfile(trial_table, trials)
+    if digest(trials) != replay.TRIALS_SHA:
+        raise ValueError("trial table digest mismatch")
     # Reuse precisely the horse-profile parts from the verified dev transport.
     config = json.loads((source / "hkclean-formal-2021/wc_replay_job.json").read_text())
     parts = config["files"]["horses"]["parts"]
@@ -43,7 +47,7 @@ def stage_job(source, pit, out):
     colab_replay.colab_job.scan_sensitive_file(script, name=script.name)
     job = dict(
         script=str(script),
-        input=[str(priors), *map(str, horse_paths)],
+        input=[str(priors), str(trials), *map(str, horse_paths)],
         input_dir=[str(source / "upload/corpus")],
         repo_bundle=list(colab_replay.HKJC_REPO_BUNDLE),
         repo_commit=replay.ENGINE_COMMIT,
@@ -57,13 +61,13 @@ def stage_job(source, pit, out):
     return job
 
 
-def make(source, pit, out):
+def make(source, pit, trial_table, out):
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
         stage = Path(tmp) / "job"
-        job = stage_job(source, pit, stage)
+        job = stage_job(source, pit, trial_table, stage)
         job["script"] = str(out / "replay.py")
-        job["input"][0] = str(out / "priors.csv")
+        job["input"][:2] = [str(out / "priors.csv"), str(out / "trials.json")]
         (stage / "job.json").write_text(json.dumps(job, indent=2) + "\n")
         if out.exists():
             if any(not (out / f.name).is_file() or digest(f) != digest(out / f.name) for f in stage.iterdir()):
@@ -75,7 +79,7 @@ def make(source, pit, out):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("source", "pit", "out"):
+    for name in ("source", "pit", "trials", "out"):
         parser.add_argument("--" + name, type=Path, required=True)
     args = parser.parse_args()
-    make(args.source.resolve(), args.pit.resolve(), args.out.resolve())
+    make(args.source.resolve(), args.pit.resolve(), args.trials.resolve(), args.out.resolve())

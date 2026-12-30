@@ -121,15 +121,30 @@ def judge_one(root, folder, doc):
     return {**doc, 'status': 'error' if doc['tries'] >= MAX_TRIES else 'waiting', 'text': (err.strip().splitlines() or ['冇輸出'])[-1][:300]}
 
 
+# 原始 JSON 碎片：括號／引號開頭、分行印法剩低嘅淨數字／true／false／null，或者行中有 `"key":`／`{"`（12-30 漏咗 `0.011253,` 呢類行）
+RAW_JSON = re.compile(r'\s*(?:[\[{\]}"]|(?:-?\d[\d.eE+-]*|true|false|null)\s*[,\]}]*\s*$)|.*(?:"\s*:|\{\s*")')
+VERDICT_LINE = re.compile(r'\s*(?:v5\.2 )?判決[：:]\s*(.+)')
+
+
+def last_verdict(text):
+    """判官原文最後一行「判決：…」（未過濾）。通知同下一步分類都用呢個，唔會兩邊講法相反。"""
+    return next((m for m in map(VERDICT_LINE.match, reversed(text.splitlines())) if m), None)
+
+
 def readable(text, *, error=False):
-    """通知只留人睇得明嘅行：判官印嘅 JSON、超長數字行全部留喺 output.txt，唔發 Telegram。"""
-    keep = [v for v in text.splitlines() if v.strip() and len(v) <= 300
-            and (not re.match(r'\s*[\[{\]}"]', v) or (error and re.match(r'\s*\[Errno\s+\d+\]', v)))]
-    short = '\n'.join(keep)
-    while len(short) > 1500 and len(keep) > 1:      # 由頭逐行減，唔好切開一行
-        keep = keep[1:]
-        short = '\n'.join(keep)
-    return short or ('錯誤詳情已記低，等總指揮跟進。' if error else '數字已經記低，總指揮會整理好先講結論。')
+    """通知只留人睇得明嘅行：判官印嘅 JSON、超長數字行全部留喺 output.txt，唔發 Telegram。
+    判好嘅單＝判官自己印嘅人話行（冇就寫「詳細數字喺判決檔」）＋最後一行「判決：…」，判決行一定留。"""
+    lines = [v for v in text.splitlines() if v.strip() and len(v) <= 300]
+    if error:
+        words = [v for v in lines if not RAW_JSON.match(v) or re.match(r'\s*\[Errno\s+\d+\]', v)]
+        ruling = []
+    else:
+        found = last_verdict(text)      # 先由原文認，再清理；清唔到就叫人睇檔，唔准退返上一個判決
+        ruling = found and [found[0] if len(found[0]) <= 300 and not RAW_JSON.match(found[0]) else '判決：原文太長或者夾住數據，要睇判決檔'] or []
+        words = [v for v in lines if not RAW_JSON.match(v) and not VERDICT_LINE.match(v)] or ['詳細數字喺判決檔']
+    while len('\n'.join(words + ruling)) > 1500 and len(words) > 1:      # 由頭逐行減，唔好切開一行，判決行唔減
+        words = words[1:]
+    return '\n'.join(words + ruling) or '錯誤詳情已記低，等總指揮跟進。'
 
 
 ORPHAN_WAIT = 12 * 3600            # 先登記後入隊係正常次序，留半日先當打錯

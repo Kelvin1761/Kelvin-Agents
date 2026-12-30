@@ -92,10 +92,16 @@ def pair(row, field, params):
     return output
 
 
+PRECISION_LOSS = "due to precision loss"
+# 官方賽果 WXNR，冇賽前退出時間證據（I531）：兩臂、所有尺都唔計，見結果之前寫低。
+EXCLUDED = {("2021-10-20_HappyValley", 3), ("2022-02-12_ShaTin", 5)}
+
+
 def routes(rank, market):
     pair = market["paired"]
     gap = pair["gap_change"]["dll_per_race"]
-    if gap is None or not math.isfinite(gap) or market["mismatched_races"] or market["fit_failures"]:
+    # 精度警告（BFGS precision loss）同正式市場尺一樣只作提示、照列入報告；其他不收斂照停。
+    if gap is None or not math.isfinite(gap) or market["mismatched_races"] or any(PRECISION_LOSS not in str(m) for m in market["fit_failures"]):
         raise ValueError("incomplete market comparison")
     return dict(
         catch_market=rank["verdict"] == "PASS" and gap <= 0,
@@ -105,7 +111,7 @@ def routes(rank, market):
 
 def prepare(scores, reference, counts, stamp, outputs):
     seen = set()
-    movement = Counter()
+    movement, trial_moved = Counter(), Counter()
     observed_surface = 0
     resource = model_blend.FROZEN_PATH.relative_to(REPO).as_posix()
     params = json.loads(colab_replay.colab_job.git(REPO, "show", f"{replay.ENGINE_COMMIT}:{resource}"))
@@ -125,20 +131,25 @@ def prepare(scores, reference, counts, stamp, outputs):
         count = row["surface_observed"]
         if type(count) is not int or not 0 <= count <= len(row["horses"]) or (count and row["venue"] != "跑馬地"):
             raise ValueError(f"invalid V3 surface coverage: {key}")
-        if season(row["date"]) > 2020:
-            observed_surface += count
         arms = pair(row, reference[key], params)
         for base in ("engine", "blend"):
             a, b = (arms[base, p] for p in ("v3", "legacy"))
             changed = sum(x["raw"] != y["raw"] for x, y in zip(a["horses"], b["horses"]))
             if changed and row["venue"] != "跑馬地":
                 raise ValueError(f"unexpected change outside Happy Valley: {key}")
-            if season(row["date"]) > 2020 and changed:
+            if season(row["date"]) > 2020 and changed and key not in EXCLUDED:
                 movement[base] += changed
+        if key in EXCLUDED:  # identity and completeness still checked above; no evidence taken from it
+            continue
+        if season(row["date"]) > 2020:
+            observed_surface += count
+        trial_moved[season(row["date"])] += sum(h["trial"] != 0 for h in row["horses"])
         for name, arm in arms.items():
             outputs[name].write(json.dumps(arm, ensure_ascii=False, allow_nan=False) + "\n")
     if seen != set(reference) or not observed_surface or not all(movement[b] for b in ("engine", "blend")):
         raise ValueError("incomplete four-season roster or no score change in test seasons")
+    if any(not trial_moved[y] for y in {season(meeting[:10]) for meeting, _ in reference}):
+        raise ValueError("no trial score in a season: replay did not use the complete trial table")
     return dict(movement)
 
 
@@ -157,7 +168,7 @@ def judge(scores, frozen, pit_path):
         with ExitStack() as ctx, scores.open() as stream:
             opened = {key: ctx.enter_context(path.open("w")) for key, path in paths.items()}
             movement = prepare(stream, reference, counts, replay.TRANSPORT_ENGINE, opened)
-        report = dict(changed_scored_runners=movement, races=len(reference), days=len(days))
+        report = dict(changed_scored_runners=movement, races=len(set(reference) - EXCLUDED), excluded=len(set(reference) & EXCLUDED), days=len(days))
         for base in ("blend", "engine"):
             a, b = paths[base, "v3"], paths[base, "legacy"]
             rank = colab_replay.evaluate_dev_ruler(a, b, platform="hkjc", dev_dates=days, nnull=200)
@@ -170,6 +181,12 @@ def judge(scores, frozen, pit_path):
     return report
 
 
+def verdict(passed, warned):
+    if passed and warned:  # 登記寫明：有警告兼過關，未用另一起點重擬核對之前唔准出正面判決
+        return "判決：暫未有結論（待重擬核對）"
+    return "判決：" + ("值得再驗（回退 V2）" if passed else "REJECT（dev 證據唔支持回退 V2）")
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     for name in ("scores", "frozen", "pit"):
@@ -177,6 +194,6 @@ if __name__ == "__main__":
     args = p.parse_args()
     result = judge(args.scores, args.frozen, args.pit)
     print(json.dumps(result, ensure_ascii=False, allow_nan=False))
-    print(
-        "判決：" + ("值得再驗（回退 V2）" if any(result["blend"]["routes"].values()) else "REJECT（dev 證據唔支持回退 V2）")
-    )
+    warned = sum(len(result[b]["market"]["fit_failures"]) for b in ("blend", "engine"))
+    print(f"市場尺數值精度警告：{warned} 次")
+    print(verdict(any(result["blend"]["routes"].values()), warned))

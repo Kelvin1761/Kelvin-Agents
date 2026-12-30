@@ -199,7 +199,7 @@ def test_pack_refuses_unsealed_source_before_creating_job(tmp_path):
     p = tmp_path / "bad.csv"
     p.write_text("Date\n2024-08-01")
     with pytest.raises(ValueError, match="digest"):
-        pack.make(tmp_path, p, tmp_path / "out")
+        pack.make(tmp_path, p, p, tmp_path / "out")
     assert not (tmp_path / "out/job.json").exists()
 
 
@@ -232,7 +232,7 @@ def test_local_judge_runs_both_real_rulers(tmp_path, monkeypatch):
                 pos = int(pos)
                 raw = float(65 - 0.4 * pos + rng.normal(0, 4))
                 old = raw + float(rng.normal()) if i % 2 else raw
-                hs.append(dict(n=n, pos=pos, trial=0.0, v3=raw, legacy=old))
+                hs.append(dict(n=n, pos=pos, trial=0.5 * (n == 1), v3=raw, legacy=old))
                 field[n] = pos, float(rng.uniform(0.15, 0.85))
                 market.append(dict(Date=day, Venue=r["venue"], RaceNo=1, Rank=pos, Odds=float(rng.uniform(2, 20))))
             r.update(horses=hs, prior_rows=len(market) - len(hs))
@@ -255,21 +255,22 @@ def test_local_judge_runs_both_real_rulers(tmp_path, monkeypatch):
 
 
 def test_job_publish_is_atomic_and_idempotent(tmp_path, monkeypatch):
-    def mock_stage(source, pit, stage):
+    def mock_stage(source, pit, trials, stage):
         stage.mkdir()
         (stage / "replay.py").write_text("worker")
         (stage / "priors.csv").write_text("priors")
-        return {"input": [str(stage / "priors.csv")], "script": str(stage / "replay.py")}
+        (stage / "trials.json").write_text("trials")
+        return {"input": [str(stage / "priors.csv"), str(stage / "trials.json")], "script": str(stage / "replay.py")}
 
     monkeypatch.setattr(pack, "stage_job", mock_stage)
     out = tmp_path / "job"
-    pack.make(tmp_path, tmp_path, out)
+    pack.make(tmp_path, tmp_path, tmp_path, out)
     published = (out / "job.json").read_bytes()
-    pack.make(tmp_path, tmp_path, out)
+    pack.make(tmp_path, tmp_path, tmp_path, out)
     assert (out / "job.json").read_bytes() == published
     (out / "priors.csv").write_text("other job")
     with pytest.raises(FileExistsError):
-        pack.make(tmp_path, tmp_path, out)
+        pack.make(tmp_path, tmp_path, tmp_path, out)
     assert (out / "priors.csv").read_text() == "other job"
 
 
@@ -291,3 +292,64 @@ def test_smoke_seal_rejects_changed_scores_or_missing_races():
     r["horses"][1]["v3"] += 0.01
     with pytest.raises(ValueError, match="mismatch"):
         smoke.check([r], [s])
+
+
+def test_precision_warning_only_blocks_a_positive_verdict():
+    ranking = dict(verdict="PASS", dlogloss=[0, 0, 0.1], guardrails={"passed": True})
+    market = dict(mismatched_races=0, paired=dict(verdict="FAIL", gap_change={"dll_per_race": -0.1}))
+    market["fit_failures"] = ["Desired error not necessarily achieved due to precision loss."]
+    assert judge.routes(ranking, market)["catch_market"]
+    assert "待重擬" in judge.verdict(True, 1) and "值得再驗" not in judge.verdict(True, 1)
+    assert "值得再驗" in judge.verdict(True, 0) and "REJECT" in judge.verdict(False, 3)
+    for bad in (["Maximum number of iterations has been exceeded."], [*market["fit_failures"], "NaN result encountered."]):
+        with pytest.raises(ValueError):
+            judge.routes(ranking, market | {"fit_failures": bad})
+
+
+def test_unverified_finishing_races_are_excluded_from_every_ruler():
+    hv, wx, ok = race(), race("2021-10-20"), race("2021-11-03")
+    wx.update(race=3)
+    rows = (hv, wx, ok)
+    ref = {(r["meeting"], r["race"]): FIELD for r in rows}
+    out = outputs()
+    moved = judge.prepare(map(json.dumps, rows), ref, {r["date"]: 3 for r in rows}, "abc", out)
+    assert moved == {"engine": 4, "blend": 4}
+    for o in out.values():
+        assert [json.loads(v)["meeting"] for v in o.getvalue().splitlines()] == [hv["meeting"], ok["meeting"]]
+
+
+def test_signal_only_in_excluded_race_does_not_count():
+    keep, wx = race(), race("2021-10-20")
+    wx.update(race=3)
+    keep["surface_observed"] = 0
+    for h in keep["horses"]:
+        h.update(trial=0.0, legacy=h["v3"])
+    ref = {(r["meeting"], r["race"]): FIELD for r in (keep, wx)}
+    with pytest.raises(ValueError):
+        judge.prepare([json.dumps(keep), json.dumps(wx)], ref, {r["date"]: 3 for r in (keep, wx)}, "abc", outputs())
+
+
+def test_reported_top_four_must_match_replay_rows():
+    import smoke
+
+    r, params = race(), judge.model_blend.frozen()
+    ref = {(r["meeting"], 1): FIELD}
+    sample = dict(meeting=r["meeting"], race=1, **smoke.summary(r, FIELD, params))
+    smoke.check_summaries([r], [sample], ref, params)
+    sample["blend"]["v3_top4"] = sample["blend"]["v3_top4"][::-1]
+    with pytest.raises(ValueError, match="summary"):
+        smoke.check_summaries([r], [sample], ref, params)
+
+
+def test_missing_trial_scores_stop_the_judge():
+    r = race()
+    for h in r["horses"]:
+        h["trial"] = 0.0
+    with pytest.raises(ValueError, match="trial"):
+        judge.prepare([json.dumps(r)], {(r["meeting"], 1): FIELD}, {r["date"]: 3}, "abc", outputs())
+
+
+def test_trial_table_must_be_the_registered_file(tmp_path):
+    (tmp_path / "t.json").write_text('{"trials": {}}')
+    with pytest.raises(ValueError, match="unverified"):
+        replay.install_trials(tmp_path / "t.json")

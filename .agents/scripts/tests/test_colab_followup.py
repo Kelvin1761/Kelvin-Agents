@@ -202,11 +202,42 @@ def test_failed_judge_error_safe_in_retry_and_old_notification(root, tmp_path):
 def test_notification_drops_raw_json_and_keeps_verdict():
     """12-30：Kelvin 收到成段 JSON 尾巴。通知只留人話行，原文照留 output.txt。"""
     text = '{"delta": -0.09, "ci": [-0.1, -0.07]}\n' + 'x' * 400 + '\n判決：樣本分唔到'
-    assert cf.readable(text) == '判決：樣本分唔到'
-    assert '總指揮' in cf.readable('{"a": 1}')
+    assert cf.readable(text) == '詳細數字喺判決檔\n判決：樣本分唔到'
+    assert cf.readable('{"a": 1}') == '詳細數字喺判決檔'
     long = '\n'.join(f'第 {i} 行 ' + '字' * 100 for i in range(40)) + '\n判決：REJECT'
     out = cf.readable(long)
     assert len(out) <= 1500 and out.endswith('判決：REJECT') and out.startswith('第 ')
+
+
+def test_notification_drops_indented_json_numbers():
+    """12-30 NBA TabICL：分行印嘅 JSON，`0.011253,` 呢類淨數字行唔係括號開頭，舊版照發畀 Kelvin。
+    舊版輸出 '   0.011253,\\n   0.012516\\n判決：樣本分唔到'。"""
+    report = {'comparisons': {'NBA': {'delta': 0.011895, 'ci95': [0.011253, 0.012516], 'candidate': False, 'note': None}}}
+    out = cf.readable(json.dumps(report, indent=1) + '\n判決：樣本分唔到')
+    assert out == '詳細數字喺判決檔\n判決：樣本分唔到'
+    mixed = '候選對現行模型\n結果 {"delta": 0.011895}\n判決：樣本分唔到'
+    assert cf.readable(mixed) == '候選對現行模型\n判決：樣本分唔到'         # 舊版會留「結果 {"delta": …}」
+
+
+def test_notification_keeps_last_verdict_even_when_human_lines_follow():
+    """舊版由頭減行，判決行印喺前面就會俾人話行擠走；而家淨留最後一行判決，擺最尾。"""
+    text = '判決：舊版草稿\n判決：REJECT\n' + '\n'.join(f'第 {i} 行 ' + '字' * 100 for i in range(40))
+    out = cf.readable(text)
+    assert len(out) <= 1500 and out.endswith('判決：REJECT') and '舊版草稿' not in out
+
+
+def test_sent_message_has_no_raw_json_but_output_file_keeps_it(root, tmp_path):
+    body = ('import json; print(json.dumps({"delta": 0.011895, "ci95": [0.011253, 0.012516]}, indent=1)); '
+            'print("NBA 候選變差"); print("判決：樣本分唔到")')
+    cf.register(root, 'nba', judge(tmp_path, body), [], 'NBA TabICL')
+    finish(root, 'nba')
+    sent = []
+    cf.run(root, lambda t: sent.append(t) or True)
+    assert len(sent) == 1 and sent[0].endswith('NBA TabICL\n\nNBA 候選變差\n判決：樣本分唔到')
+    assert '0.0112' not in sent[0] and '0.0118' not in sent[0]
+    saved = (root / 'judges/nba/output.txt').read_text()
+    assert '0.011253' in saved and '"delta": 0.011895' in saved               # 本機原文唔刪
+    assert '0.011253' in state(root, 'nba')['text']
 
 
 def test_error_notification_keeps_bracketed_reason_on_retry(root, tmp_path):
@@ -217,3 +248,13 @@ def test_error_notification_keeps_bracketed_reason_on_retry(root, tmp_path):
     cf.run(root, lambda text: messages.append(text) or False)
     cf.run(root, lambda text: messages.append(text) or True)
     assert len(messages) == 2 and all('[Errno 5] Input/output error' in text for text in messages)
+
+
+def test_notification_never_falls_back_to_an_earlier_verdict():
+    """舊版先刪夾 JSON／超長行再揀判決，會將最後嘅 REJECT 變返前面嘅 PASS。"""
+    import colab_next_steps
+    for last in ('判決：REJECT {"n": 2}', '判決：REJECT ' + '字' * 400):
+        text = '判決：PASS\n' + last
+        out = cf.readable(text)
+        assert 'PASS' not in out and '判決檔' in out.splitlines()[-1]
+        assert colab_next_steps.verdict(text) == 'drop'

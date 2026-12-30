@@ -33,7 +33,33 @@ def check(rows, samples):
         raise ValueError(f"missing smoke races: {sorted(expected)}")
 
 
-def main(job_path):
+def summary(row, field, params):
+    """Engine and blended top four plus rank movement, from the same replay rows the fingerprints cover."""
+    import judge
+
+    arms, out = judge.pair(row, field, params), {}
+    for base in ("engine", "blend"):
+        a, b = arms[base, "v3"], arms[base, "legacy"]
+        gaps = [abs(x["raw"] - y["raw"]) for x, y in zip(a["horses"], b["horses"])]
+        out[base] = dict(
+            changed=sum(g != 0 for g in gaps),
+            max_abs_delta=round(max(gaps), 4),
+            v3_top4=a["picks"][:4],
+            legacy_top4=b["picks"][:4],
+            ranks_changed=a["picks"] != b["picks"],
+        )
+    return out
+
+
+def check_summaries(rows, samples, reference, params):
+    expected = {(r["meeting"], r["race"]): r for r in samples}
+    for row in rows:
+        key = row["meeting"], row["race"]
+        if summary(row, reference[key], params) != {b: expected[key][b] for b in ("engine", "blend")}:
+            raise ValueError(f"reported ranking summary mismatch: {key}")
+
+
+def main(job_path, frozen=None):
     job = json.loads(job_path.read_text())
     proof = json.loads((pack.HERE / "probe.json").read_text())
     if (
@@ -66,9 +92,14 @@ def main(job_path):
             )
         subprocess.run([sys.executable, job["script"], "--content", str(stage)], check=True)
         with (stage / "hv-paired.jsonl").open() as src:
-            check(map(json.loads, src), proof["samples"])
+            rows = [json.loads(line) for line in src]
+        check(rows, proof["samples"])
+        if frozen:
+            import judge
+
+            check_summaries(rows, proof["samples"], judge.read_reference(frozen), judge.model_blend.frozen())
     print("三場同正式回放逐匹對數一致，舊公式、試閘同逐日騎練重跑一致。")
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]).resolve())
+    main(*(Path(a).resolve() for a in sys.argv[1:3]))

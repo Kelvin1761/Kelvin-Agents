@@ -22,6 +22,7 @@ PIT_SHA = "6a0fe4cb867e494968dd9f88022230c2db4deaca29b4aa9af0551ea8646e28da"
 
 
 PRIORS_SHA = "62448cee6fcac6cddf58ba6f3e77ddc04dae3ebe62bf347caade38625467ef86"
+TRIALS_SHA = "f555eee686dee8d0cd8f0757dd25e212002d362af4e840f360c4a4ad023071e0"  # dev trial cards with finishing order
 HORSE_PARTS = {
     "horses.part00.jsonl": "141b0143b6cdd85fa999cfe5db499f75b2b85ef45d5a6c422bc33994d381c05b",
     "horses.part01.jsonl": "bbe1c5fe29fe735b5f40cacc901b9ea07fff60965eec3c8d64627532d77c4893",
@@ -84,7 +85,19 @@ def require_history(hk, dates):
         )
 
 
-def run(repo, corpus, pit_file, horses, output, since, until, race_no=None):
+def install_trials(path):
+    """Serve the complete trial table without touching the shared corpus copy (old six-column rows)."""
+    from hkjc_racing_engine import barrier_trial
+
+    if hashlib.sha256(path.read_bytes()).hexdigest() != TRIALS_SHA:
+        raise ValueError("unverified trial table")
+    table = barrier_trial.load_table(path)
+    if not table or any(r[0] > END for rows in table["trials"].values() for r in rows):
+        raise ValueError("unusable trial table")
+    barrier_trial.load_table = lambda path=None: table
+
+
+def run(repo, corpus, pit_file, horses, output, since, until, race_no=None, trials=None):
     import pandas as pd
 
     if dev(since) > dev(until) or (race_no is not None and (race_no < 1 or since != until)):
@@ -109,6 +122,7 @@ def run(repo, corpus, pit_file, horses, output, since, until, race_no=None):
     from hkjc_auto_orchestrator import HKJCAutoOrchestrator
     from hkjc_racing_engine.venue_names import canonical_venue
 
+    install_trials(trials or pit_file.with_name("trials.json"))
     if hashlib.sha256(pit_file.read_bytes()).hexdigest() != PRIORS_SHA:
         raise ValueError("unverified daily PIT input")
     pit = pd.read_csv(pit_file, usecols=PIT_COLUMNS)

@@ -12,7 +12,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / 'skills'))
-from colab_followup import write
+from colab_followup import last_verdict, write
 from colab_diagnostics import redact, redact_errors
 
 BATCH = 6                # 一條訊息最多幾多項；其餘下一轉
@@ -57,10 +57,10 @@ def read(path):
 
 def verdict(text):
     """淨係認封存判決自己寫嘅「判決：…」一行。"""
-    found = re.findall(r'^\s*(?:v5\.2 )?判決[：:]\s*(.+)$', text, re.M)
+    found = last_verdict(text)
     if not found:
         return 'read'
-    line = found[-1].upper()
+    line = found[1].upper()
     if re.search(r'REJECT|FAIL|BLOCK|[唔未冇無不]\s*(?:有)?(?:通)?過', line):      # 有任何否定就唔當值得跟
         return 'drop'
     if re.search(r'NEEDS|未分到|分唔到|功效', line):
