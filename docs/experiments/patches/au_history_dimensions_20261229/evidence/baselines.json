@@ -1,0 +1,23 @@
+{
+  "frozen_inputs": {
+    "features": "ba51b267d9a91d609ac60da70ba114ed771c8873e1ebdae87b2a8b2d728663a9",
+    "labels": "823bace86b4e52bcd9983d8a46c05bd4749b9841dc3af9788bd9b15042507bc6",
+    "tabicl": "0a75992c3a1ab8880f5987a6a8f0fec2e8929366d5776dec076a7d73d1261b80"
+  },
+  "engine_sha256": "580c8564e9f7529de5e87afb35562c95edd3863b1faffa4db7a10ad00f8af93b",
+  "mixed_sha256": "64e4a9ffc7cd3b6dc94e4ff5c71657d2054902e7d59d5378adb556a27230c16f",
+  "engine": {
+    "races": 4545,
+    "runners": 43520,
+    "days": 110,
+    "scored_days": 90,
+    "scored_runners": 35897
+  },
+  "blend": {
+    "races": 2203,
+    "runners": 20958,
+    "days": 50,
+    "scored_days": 30,
+    "scored_runners": 12904
+  }
+}

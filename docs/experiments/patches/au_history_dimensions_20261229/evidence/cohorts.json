@@ -1,0 +1,201 @@
+{
+  "asof_exclusive": true,
+  "predev_training": {
+    "stability": {
+      "2026-08-05": {
+        "races": 1746,
+        "runners": 4681,
+        "confirmed_complete": 114,
+        "entire_field_trainable": 7,
+        "at_least_two_ranks": 855,
+        "top3_vs_unplaced": 449
+      },
+      "2026-11-23": {
+        "races": 3012,
+        "runners": 6819,
+        "confirmed_complete": 147,
+        "entire_field_trainable": 7,
+        "at_least_two_ranks": 1451,
+        "top3_vs_unplaced": 1096
+      }
+    },
+    "preparation": {
+      "2026-08-05": {
+        "races": 64,
+        "runners": 73,
+        "confirmed_complete": 9,
+        "entire_field_trainable": 0,
+        "at_least_two_ranks": 8,
+        "top3_vs_unplaced": 4
+      },
+      "2026-11-23": {
+        "races": 113,
+        "runners": 121,
+        "confirmed_complete": 14,
+        "entire_field_trainable": 0,
+        "at_least_two_ranks": 8,
+        "top3_vs_unplaced": 2
+      }
+    },
+    "jockey_trainer": {
+      "2026-08-05": {
+        "races": 1709,
+        "runners": 4566,
+        "confirmed_complete": 111,
+        "entire_field_trainable": 7,
+        "at_least_two_ranks": 841,
+        "top3_vs_unplaced": 444
+      },
+      "2026-11-23": {
+        "races": 2905,
+        "runners": 6530,
+        "confirmed_complete": 143,
+        "entire_field_trainable": 7,
+        "at_least_two_ranks": 1398,
+        "top3_vs_unplaced": 1050
+      }
+    },
+    "class_weight": {
+      "2026-08-05": {
+        "races": 1724,
+        "runners": 4646,
+        "confirmed_complete": 112,
+        "entire_field_trainable": 7,
+        "at_least_two_ranks": 852,
+        "top3_vs_unplaced": 449
+      },
+      "2026-11-23": {
+        "races": 2942,
+        "runners": 6709,
+        "confirmed_complete": 144,
+        "entire_field_trainable": 7,
+        "at_least_two_ranks": 1429,
+        "top3_vs_unplaced": 1081
+      }
+    },
+    "track": {
+      "2026-08-05": {
+        "races": 1743,
+        "runners": 4662,
+        "confirmed_complete": 114,
+        "entire_field_trainable": 7,
+        "at_least_two_ranks": 855,
+        "top3_vs_unplaced": 448
+      },
+      "2026-11-23": {
+        "races": 2997,
+        "runners": 6745,
+        "confirmed_complete": 147,
+        "entire_field_trainable": 7,
+        "at_least_two_ranks": 1435,
+        "top3_vs_unplaced": 1082
+      }
+    },
+    "form_line": {
+      "2026-08-05": {
+        "races": 1487,
+        "runners": 3881,
+        "confirmed_complete": 108,
+        "entire_field_trainable": 3,
+        "at_least_two_ranks": 704,
+        "top3_vs_unplaced": 376
+      },
+      "2026-11-23": {
+        "races": 2578,
+        "runners": 5777,
+        "confirmed_complete": 137,
+        "entire_field_trainable": 3,
+        "at_least_two_ranks": 1228,
+        "top3_vs_unplaced": 912
+      }
+    },
+    "race_shape": {
+      "2026-08-05": {
+        "races": 1724,
+        "runners": 4646,
+        "confirmed_complete": 112,
+        "entire_field_trainable": 7,
+        "at_least_two_ranks": 852,
+        "top3_vs_unplaced": 449
+      },
+      "2026-11-23": {
+        "races": 2942,
+        "runners": 6709,
+        "confirmed_complete": 144,
+        "entire_field_trainable": 7,
+        "at_least_two_ranks": 1429,
+        "top3_vs_unplaced": 1081
+      }
+    },
+    "distance": {
+      "2026-08-05": {
+        "races": 1724,
+        "runners": 4652,
+        "confirmed_complete": 112,
+        "entire_field_trainable": 7,
+        "at_least_two_ranks": 854,
+        "top3_vs_unplaced": 450
+      },
+      "2026-11-23": {
+        "races": 2943,
+        "runners": 6714,
+        "confirmed_complete": 144,
+        "entire_field_trainable": 7,
+        "at_least_two_ranks": 1430,
+        "top3_vs_unplaced": 1082
+      }
+    },
+    "pace_perf": {
+      "2026-08-05": {
+        "races": 0,
+        "runners": 0,
+        "confirmed_complete": 0,
+        "entire_field_trainable": 0,
+        "at_least_two_ranks": 0,
+        "top3_vs_unplaced": 0
+      },
+      "2026-11-23": {
+        "races": 0,
+        "runners": 0,
+        "confirmed_complete": 0,
+        "entire_field_trainable": 0,
+        "at_least_two_ranks": 0,
+        "top3_vs_unplaced": 0
+      }
+    },
+    "sectional": {
+      "2026-08-05": {
+        "races": 0,
+        "runners": 0,
+        "confirmed_complete": 0,
+        "entire_field_trainable": 0,
+        "at_least_two_ranks": 0,
+        "top3_vs_unplaced": 0
+      },
+      "2026-11-23": {
+        "races": 0,
+        "runners": 0,
+        "confirmed_complete": 0,
+        "entire_field_trainable": 0,
+        "at_least_two_ranks": 0,
+        "top3_vs_unplaced": 0
+      }
+    }
+  },
+  "dated_form_only_prior_and_label": {
+    "2026-08-05": {
+      "races": 242,
+      "runners": 289
+    },
+    "2026-11-23": {
+      "races": 1163,
+      "runners": 2192
+    }
+  },
+  "historical_complete_fields": 236,
+  "observed_individual_splits": {
+    "runners": 18730,
+    "races": 10932,
+    "earliest_event": "2023-06-12"
+  }
+}

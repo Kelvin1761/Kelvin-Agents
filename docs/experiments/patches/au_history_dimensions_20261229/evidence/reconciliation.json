@@ -1,0 +1,248 @@
+{
+  "features": {
+    "ability_score": {
+      "replay_vs_sealed": {
+        "both_neutral": 0,
+        "compared": 36375,
+        "maximum_difference": 20.473299999999995,
+        "nonneutral_within_tolerance": 0,
+        "tolerance": 5e-05,
+        "within_tolerance": 0
+      }
+    },
+    "class_score": {
+      "replay_vs_sealed": {
+        "both_neutral": 14679,
+        "compared": 36375,
+        "maximum_difference": 12.270000000000003,
+        "nonneutral_within_tolerance": 10631,
+        "tolerance": 0.005,
+        "within_tolerance": 25310
+      }
+    },
+    "consistency_score": {
+      "replay_vs_sealed": {
+        "both_neutral": 367,
+        "compared": 36375,
+        "maximum_difference": 7.8600000000000065,
+        "nonneutral_within_tolerance": 33159,
+        "tolerance": 0.005,
+        "within_tolerance": 33526
+      }
+    },
+    "distance_score": {
+      "archive_inputs_vs_sealed": {
+        "both_neutral": 43,
+        "compared": 36375,
+        "maximum_difference": 27.818181818181813,
+        "nonneutral_within_tolerance": 965,
+        "tolerance": 0.005,
+        "within_tolerance": 1008
+      },
+      "replay_vs_sealed": {
+        "both_neutral": 43,
+        "compared": 36375,
+        "maximum_difference": 27.818181999999993,
+        "nonneutral_within_tolerance": 965,
+        "tolerance": 0.005,
+        "within_tolerance": 1008
+      }
+    },
+    "form_quality_score": {
+      "history_vs_replay": {
+        "both_neutral": 0,
+        "compared": 21835,
+        "maximum_difference": 70.58182517980786,
+        "nonneutral_within_tolerance": 17,
+        "tolerance": 0.005,
+        "within_tolerance": 17
+      },
+      "history_vs_sealed": {
+        "both_neutral": 0,
+        "compared": 12284,
+        "maximum_difference": 65.04343275250525,
+        "nonneutral_within_tolerance": 19,
+        "tolerance": 0.005,
+        "within_tolerance": 19
+      },
+      "replay_vs_sealed": {
+        "both_neutral": 367,
+        "compared": 18460,
+        "maximum_difference": 50.003357,
+        "nonneutral_within_tolerance": 4031,
+        "tolerance": 0.005,
+        "within_tolerance": 4398
+      }
+    },
+    "form_score": {
+      "replay_vs_sealed": {
+        "both_neutral": 1925,
+        "compared": 36375,
+        "maximum_difference": 40.0,
+        "nonneutral_within_tolerance": 23308,
+        "tolerance": 0.005,
+        "within_tolerance": 25233
+      }
+    },
+    "formline_score": {
+      "replay_vs_sealed": {
+        "both_neutral": 1973,
+        "compared": 36375,
+        "maximum_difference": 45.0,
+        "nonneutral_within_tolerance": 10694,
+        "tolerance": 0.005,
+        "within_tolerance": 12667
+      }
+    },
+    "jockey_horse_fit_score": {
+      "replay_vs_sealed": {
+        "both_neutral": 5164,
+        "compared": 36375,
+        "maximum_difference": 8.590000000000003,
+        "nonneutral_within_tolerance": 27140,
+        "tolerance": 0.005,
+        "within_tolerance": 32304
+      }
+    },
+    "jockey_score": {
+      "replay_vs_sealed": {
+        "both_neutral": 246,
+        "compared": 36375,
+        "maximum_difference": 29.970021,
+        "nonneutral_within_tolerance": 897,
+        "tolerance": 0.005,
+        "within_tolerance": 1143
+      }
+    },
+    "pace_figure_score": {
+      "replay_vs_sealed": {
+        "both_neutral": 1341,
+        "compared": 36375,
+        "maximum_difference": 63.950551,
+        "nonneutral_within_tolerance": 7,
+        "tolerance": 0.005,
+        "within_tolerance": 1348
+      }
+    },
+    "pace_map_score": {
+      "archive_inputs_vs_sealed": {
+        "both_neutral": 1635,
+        "compared": 10009,
+        "maximum_difference": 0.0,
+        "nonneutral_within_tolerance": 8374,
+        "tolerance": 0.005,
+        "within_tolerance": 10009
+      },
+      "history_vs_replay": {
+        "both_neutral": 4477,
+        "compared": 27533,
+        "maximum_difference": 4.946036269615206e-05,
+        "nonneutral_within_tolerance": 23056,
+        "tolerance": 0.005,
+        "within_tolerance": 27533
+      },
+      "history_vs_sealed": {
+        "both_neutral": 1211,
+        "compared": 24152,
+        "maximum_difference": 8.537983206457433,
+        "nonneutral_within_tolerance": 6065,
+        "tolerance": 0.005,
+        "within_tolerance": 7276
+      },
+      "replay_vs_sealed": {
+        "both_neutral": 1622,
+        "compared": 36375,
+        "maximum_difference": 8.552670999999997,
+        "nonneutral_within_tolerance": 8177,
+        "tolerance": 0.005,
+        "within_tolerance": 9799
+      }
+    },
+    "preparation_score": {
+      "replay_vs_sealed": {
+        "both_neutral": 23084,
+        "compared": 34750,
+        "maximum_difference": 4.3799999999999955,
+        "nonneutral_within_tolerance": 10514,
+        "tolerance": 0.005,
+        "within_tolerance": 33598
+      }
+    },
+    "rating_score": {
+      "archive_inputs_vs_sealed": {
+        "both_neutral": 175,
+        "compared": 25481,
+        "maximum_difference": 2.876401382012574,
+        "nonneutral_within_tolerance": 13652,
+        "tolerance": 0.005,
+        "within_tolerance": 13827
+      },
+      "replay_vs_sealed": {
+        "both_neutral": 1921,
+        "compared": 36375,
+        "maximum_difference": 14.300000000000004,
+        "nonneutral_within_tolerance": 16880,
+        "tolerance": 0.005,
+        "within_tolerance": 18801
+      }
+    },
+    "sectional_score": {
+      "replay_vs_sealed": {
+        "both_neutral": 20239,
+        "compared": 36375,
+        "maximum_difference": 26.189999999999998,
+        "nonneutral_within_tolerance": 15966,
+        "tolerance": 0.005,
+        "within_tolerance": 36205
+      }
+    },
+    "track_score": {
+      "archive_inputs_vs_sealed": {
+        "both_neutral": 5145,
+        "compared": 36312,
+        "maximum_difference": 6.77000000000001,
+        "nonneutral_within_tolerance": 12536,
+        "tolerance": 0.005,
+        "within_tolerance": 17681
+      },
+      "replay_vs_sealed": {
+        "both_neutral": 5035,
+        "compared": 36375,
+        "maximum_difference": 20.86,
+        "nonneutral_within_tolerance": 11588,
+        "tolerance": 0.005,
+        "within_tolerance": 16623
+      }
+    },
+    "trainer_score": {
+      "replay_vs_sealed": {
+        "both_neutral": 241,
+        "compared": 36375,
+        "maximum_difference": 24.663561,
+        "nonneutral_within_tolerance": 383,
+        "tolerance": 0.005,
+        "within_tolerance": 624
+      }
+    },
+    "trial_speed_score": {
+      "archive_inputs_vs_sealed": {
+        "both_neutral": 0,
+        "compared": 1999,
+        "maximum_difference": 4.992737103748368e-07,
+        "nonneutral_within_tolerance": 1999,
+        "tolerance": 0.005,
+        "within_tolerance": 1999
+      },
+      "replay_vs_sealed": {
+        "both_neutral": 16384,
+        "compared": 18383,
+        "maximum_difference": 27.740599000000003,
+        "nonneutral_within_tolerance": 1908,
+        "tolerance": 0.005,
+        "within_tolerance": 18292
+      }
+    }
+  },
+  "frozen": 46702,
+  "sealed_matched": 36375
+}

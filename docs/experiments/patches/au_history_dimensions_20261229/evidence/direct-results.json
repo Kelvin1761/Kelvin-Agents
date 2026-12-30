@@ -1,0 +1,16 @@
+{
+  "2026-08-01": {
+    "raw_races": 823,
+    "unique_horse_starts": 8755,
+    "contiguous_ranks": 769,
+    "earliest": "2025-08-02",
+    "latest": "2026-07-31"
+  },
+  "2026-08-05": {
+    "raw_races": 842,
+    "unique_horse_starts": 8954,
+    "contiguous_ranks": 786,
+    "earliest": "2025-08-02",
+    "latest": "2026-08-01"
+  }
+}
