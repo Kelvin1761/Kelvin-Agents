@@ -161,9 +161,14 @@ def _track_label(venue_track: str) -> str:
     return f'{ven} "{m.group(1)}"' if m else ven
 
 
-def _started(row: dict) -> bool:
+def _formal_incident_started(row: dict) -> bool:
+    """Keep the existing production incident-table inclusion rule."""
     pos = str(row.get("pos") or "").strip()
     return bool(row.get("horse_no")) and pos not in ("", "退出", "WV", "WV-A", "WX", "WX-A", "W")
+
+
+def _started(row: dict) -> bool:
+    return bool(row.get("horse_no")) and is_valid_start(row.get("pos"))
 
 
 def _ran(run: dict) -> bool:
@@ -177,15 +182,25 @@ def race_inputs(idx: dict, date: str, race_no: int) -> dict | None:
     if not res or not sec:
         return None
     no2id = {str(h.get("horse_no")): h.get("horse_id") for h in sec["horses"]}
+    if len(no2id) != len(sec["horses"]):
+        raise ValueError(f"duplicate sectional horse number {date} R{race_no}")
     incidents = {}
     runners = []
     for row in res.get("results", []):
         if not _started(row):
             continue
         hid = no2id.get(str(row["horse_no"]))
+        code = _code(row.get("horse_name"))
+        if hid and code and str(hid).rsplit("_", 1)[-1] != code:
+            raise ValueError(f"conflicting sectional horse identity {date} R{race_no} {hid}")
         horse = idx["horses"].get(hid) if hid else None
         runs = [r for r in (horse or {}).get("runs", []) if r["iso"] < date and _ran(r)]
-        today = next((r for r in (horse or {}).get("runs", []) if r["iso"] == date), None)
+        matches = [r for r in (horse or {}).get("runs", []) if r["iso"] == date and _ran(r)]
+        if len(matches) > 1:
+            raise ValueError(f"ambiguous starts {date} R{race_no} {hid}")
+        today = matches[0] if matches else None
+        if today and sec.get("distance") and today.get("distance") and float(today["distance"]) != float(sec["distance"]):
+            raise ValueError(f"conflicting distance {date} R{race_no} {hid}")
         runners.append({"row": row, "hid": hid, "horse": horse, "past": runs, "today": today})
     runners.sort(key=lambda rn: int(rn["row"]["horse_no"]) if str(rn["row"]["horse_no"]).isdigit() else 99)
     return {"date": date, "race_no": race_no, "res": res, "sec": sec, "runners": runners, "incidents": incidents}

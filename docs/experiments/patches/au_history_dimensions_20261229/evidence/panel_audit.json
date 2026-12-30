@@ -1,0 +1,125 @@
+{
+  "frozen_leaf_matrix_exact": {
+    "class_weight_exact": 46702,
+    "form_line_exact": 46702,
+    "jockey_trainer_exact": 46702,
+    "pace_perf_exact": 46702,
+    "preparation_exact": 46702,
+    "race_shape_exact": 46702,
+    "stability_exact": 46702,
+    "track_exact": 46702
+  },
+  "frozen_runners": 46702,
+  "groups": {
+    "dev": {
+      "class_weight": {
+        "earliest": "2026-08-05",
+        "labelled": 3778,
+        "races": 4586
+      },
+      "distance": {
+        "earliest": "2026-08-05",
+        "labelled": 3778,
+        "races": 4586
+      },
+      "form_line": {
+        "earliest": "2026-08-05",
+        "labelled": 3760,
+        "races": 4562
+      },
+      "jockey_trainer": {
+        "earliest": "2026-08-05",
+        "labelled": 3753,
+        "races": 4556
+      },
+      "pace_perf": {
+        "earliest": "2026-08-11",
+        "labelled": 1775,
+        "races": 2176
+      },
+      "preparation": {
+        "earliest": "2026-08-05",
+        "labelled": 890,
+        "races": 1168
+      },
+      "race_shape": {
+        "earliest": "2026-08-05",
+        "labelled": 3778,
+        "races": 4586
+      },
+      "sectional": {
+        "earliest": "2026-11-20",
+        "labelled": 7,
+        "races": 7
+      },
+      "stability": {
+        "earliest": "2026-08-05",
+        "labelled": 3776,
+        "races": 4586
+      },
+      "track": {
+        "earliest": "2026-08-05",
+        "labelled": 3763,
+        "races": 4569
+      }
+    },
+    "historical": {
+      "class_weight": {
+        "earliest": "2025-08-09",
+        "labelled": 2945,
+        "races": 4125
+      },
+      "distance": {
+        "earliest": "2025-08-09",
+        "labelled": 2946,
+        "races": 4127
+      },
+      "form_line": {
+        "earliest": "2025-08-24",
+        "labelled": 2582,
+        "races": 3650
+      },
+      "jockey_trainer": {
+        "earliest": "2025-08-09",
+        "labelled": 2910,
+        "races": 4095
+      },
+      "pace_perf": {
+        "earliest": null,
+        "labelled": 0,
+        "races": 0
+      },
+      "preparation": {
+        "earliest": "2026-04-06",
+        "labelled": 111,
+        "races": 172
+      },
+      "race_shape": {
+        "earliest": "2025-08-09",
+        "labelled": 2945,
+        "races": 4125
+      },
+      "sectional": {
+        "earliest": null,
+        "labelled": 0,
+        "races": 0
+      },
+      "stability": {
+        "earliest": "2025-08-09",
+        "labelled": 3015,
+        "races": 4204
+      },
+      "track": {
+        "earliest": "2025-08-09",
+        "labelled": 3001,
+        "races": 4194
+      }
+    }
+  },
+  "targets": {
+    "dev_labels": 36368,
+    "dev_targets": 46702,
+    "historical_labels": 87841,
+    "historical_targets": 134190
+  }
+}

@@ -1,0 +1,113 @@
+{
+  "affected_keys_by_disputed_field": {
+    "barrier": 693,
+    "distance": 479,
+    "event": 5080,
+    "finish": 68,
+    "going": 6923,
+    "grade": 3347,
+    "jockey": 2203,
+    "margin": 210,
+    "prize": 5687,
+    "race_class": 188,
+    "race_l600": 37,
+    "sp": 78,
+    "starters": 233,
+    "weight": 2625,
+    "winning_time": 997
+  },
+  "all_formal": {
+    "at_least_two_known_finishes": 23108,
+    "explicit_complete": 3427,
+    "form_only_races": 38808,
+    "races": 43672,
+    "raw_races": 4864,
+    "runners": 160268,
+    "single_seen_runner": 15988,
+    "unknown_field_size": 16279
+  },
+  "before_dev": {
+    "at_least_two_known_finishes": 17915,
+    "explicit_complete": 270,
+    "form_only_races": 37832,
+    "races": 38370,
+    "raw_races": 538,
+    "runners": 115089,
+    "single_seen_runner": 15879,
+    "unknown_field_size": 15745
+  },
+  "cross_file_affected_events": 9110,
+  "cross_file_rejected_keys": 24638,
+  "keys": 253440,
+  "racecard_claims": {
+    "eligible_proofs": 4953,
+    "used_keys": 245
+  },
+  "raw_form_survival": {
+    "placed": {
+      "accepted": 1345,
+      "also_in_formguide": 2130,
+      "raw_runners": 2504
+    },
+    "unplaced": {
+      "accepted": 3582,
+      "also_in_formguide": 4712,
+      "raw_runners": 6450
+    }
+  },
+  "rejected_keys": 26954,
+  "rejection_classes": {
+    "different_normalized_going_only": 7105,
+    "different_recorded_barrier": 387,
+    "different_recorded_distance": 374,
+    "different_recorded_event": 4797,
+    "different_recorded_finish": 45,
+    "different_recorded_jockey": 1948,
+    "different_recorded_margin": 152,
+    "different_recorded_prize": 4805,
+    "different_recorded_race_class": 47,
+    "different_recorded_race_l600": 5,
+    "different_recorded_sp": 68,
+    "different_recorded_starters": 124,
+    "different_recorded_winning_time": 795,
+    "invalid_or_single_source": 2316,
+    "multiple_disputed_fields": 2081,
+    "weight_basis_unverified_only": 1905
+  },
+  "sources": {
+    "ambiguous_card_header": 269,
+    "archive_files": 4937,
+    "conflicting_observations_barrier": 1535,
+    "conflicting_observations_distance": 940,
+    "conflicting_observations_event": 5234,
+    "conflicting_observations_finish": 164,
+    "conflicting_observations_going": 20704,
+    "conflicting_observations_grade": 2594,
+    "conflicting_observations_jockey": 3086,
+    "conflicting_observations_margin": 372,
+    "conflicting_observations_prize": 12907,
+    "conflicting_observations_race_class": 218,
+    "conflicting_observations_race_l600": 11,
+    "conflicting_observations_sp": 205,
+    "conflicting_observations_starters": 314,
+    "conflicting_observations_weight": 6464,
+    "conflicting_observations_winning_time": 864,
+    "corroborated_net_weight_observations": 293,
+    "finish_outside_field_observations": 146,
+    "form_observations": 565044,
+    "invalid_observations": 1120,
+    "mobile_fetch_same_or_future": 923,
+    "mobile_matched_observations": 21740,
+    "mobile_matched_partial": 8,
+    "mobile_missing_tail": 1314,
+    "mobile_pages": 332,
+    "mobile_unavailable": 923,
+    "mobile_unmatched": 1343,
+    "nonprior_on_card": 105,
+    "overfull_races": 43,
+    "raw_rows": 53868,
+    "top_level_files": 750,
+    "unparsed_run": 449
+  },
+  "trial_events": 25151
+}

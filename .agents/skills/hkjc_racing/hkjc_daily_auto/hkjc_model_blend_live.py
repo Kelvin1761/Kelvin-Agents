@@ -35,6 +35,8 @@ def build(manifest: dict, predictions: dict, logic: dict, now: dt.datetime) -> d
     """齊場齊馬先寫得出；`logic` = {場次: Logic horses}。"""
     if set(predictions) != set(manifest['races']):
         raise ValueError('prediction races mismatch')
+    if manifest.get('feature_version') and not manifest.get('context_sha256'):
+        raise ValueError('research inputs have no frozen training context')
     races = {}
     for race, info in manifest['races'].items():
         horses = logic[race]
@@ -44,6 +46,9 @@ def build(manifest: dict, predictions: dict, logic: dict, now: dt.datetime) -> d
             raise ValueError(f'R{race}: already started')
         races[race] = {'start_utc': info['start_utc'],
                        'horses': {n: {'p': predictions[race][n], 'fingerprint': model_blend.fingerprint(h)} for n, h in horses.items()}}
+        if manifest.get('feature_version'):
+            races[race]['context_sha256'] = manifest['context_sha256']
+            races[race]['feature_version'] = manifest['feature_version']
     return {'schema': 1, 'date': manifest['date'], 'generated_at': now.isoformat(), 'input_sha256': manifest['prerace_sha256'],
             'races': races, 'seal': model_blend.seal(races)}
 
@@ -64,19 +69,27 @@ def read_logic(meeting: Path, manifest: dict) -> dict:
 def refresh(meeting: Path, root: Path, *, queue=None, clock=paper.now_utc, train_dir=paper.DEFAULT_TRAIN) -> str:
     import colab_queue
     root.mkdir(parents=True, exist_ok=True)
-    target = meeting / model_blend.FILE_NAME
     with tempfile.TemporaryDirectory(prefix='.blend-', dir=root) as temp:
         manifest = paper.prepare(meeting, Path(temp) / 'x', allow_paper_root=True)
+    target = meeting / model_blend.FILE_NAME
+    if manifest.get('feature_version'):
+        # A research fit cannot be consumed by the active scorer or its 300/700-race cohort.
+        if manifest['feature_version'] != paper.CLEAN_VERSION:
+            raise ValueError('unrecognized model context')
+        target = meeting / f'Model_Blend.{paper.CLEAN_VERSION}.json'
     first = min(paper.start_time(r['start_utc']) for r in manifest['races'].values())
     if clock() >= first - dt.timedelta(minutes=LEAD_MINUTES):
         raise ValueError('too close to the first race')
     try:
         old = json.loads(target.read_text(encoding='utf-8'))
-        if old['input_sha256'] == manifest['prerace_sha256'] and old['date'] == manifest['date'] and old['seal'] == model_blend.seal(old['races']) and all(
+        version_matches = all(r.get('context_sha256') == manifest.get('context_sha256')
+                              and r.get('feature_version') == manifest.get('feature_version')
+                              for r in old['races'].values())
+        if version_matches and old['input_sha256'] == manifest['prerace_sha256'] and old['date'] == manifest['date'] and old['seal'] == model_blend.seal(old['races']) and all(
                 old['races'][r]['horses'][n]['fingerprint'] == model_blend.fingerprint(h)
                 for r, hs in read_logic(meeting, manifest).items() for n, h in hs.items()):
             return 'unchanged'
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         pass
     queue = queue or colab_queue.Queue(root / 'queue')
     if (queue.root / 'blocked.json').exists() or queue.items('running'):
@@ -100,8 +113,15 @@ def refresh(meeting: Path, root: Path, *, queue=None, clock=paper.now_utc, train
     meta = json.loads(result.with_name('pred_meta.json').read_text(encoding='utf-8'))
     if meta['input_sha256'] != job['args']['input_sha256'] or meta['input_sha256'] != manifest['prerace_sha256'] or meta['output_sha256'] != paper.digest(result):
         raise ValueError('prediction does not belong to this card')
+    if manifest.get('feature_version'):
+        frozen = json.loads(paper.FROZEN.read_text())
+        expected = [sha for _, sha in sorted(frozen['training_sha256'].items())]
+        if (meta.get('training_sha256') != expected or meta.get('script_sha256') != frozen['cloud_sha256']
+                or frozen.get('feature_version') != manifest['feature_version']):
+            raise ValueError('prediction training context differs from candidate')
     with tempfile.TemporaryDirectory(prefix='.blend-', dir=root) as temp:   # 雲端計緊嗰陣排位有變（換騎師等）= 呢份預測作廢
-        if paper.prepare(meeting, Path(temp) / 'x', allow_paper_root=True)['prerace_sha256'] != manifest['prerace_sha256']:
+        latest = paper.prepare(meeting, Path(temp) / 'x', allow_paper_root=True)
+        if any(latest.get(key) != manifest.get(key) for key in ('prerace_sha256', 'feature_version', 'context_sha256')):
             raise ValueError('card changed while the cloud job was running')
     write_atomic(target, build(manifest, paper.read_predictions(result), read_logic(meeting, manifest), clock()))
     return 'updated'

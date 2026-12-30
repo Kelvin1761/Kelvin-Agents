@@ -78,3 +78,5 @@ A/B（`harness_ab`）夠數會自動判一次並凍結結果。**永遠唔會自
 | `commit`、`version` | `commit` 係歷史重跑所用比較模型嘅完整 Git SHA。今版比較基準封喺 `rollback_verdict.MODEL_COMMIT`。固定模型可省略 `version`，如填就要同該 SHA 一樣；練馬師要填實際「新版本 ID/對照版本 ID」 |
 
 香港形勢、澳洲 L600、檔位、老馬組、FQ、速度 1,000 場同 S2 已判。今版沿用佢哋既有嘅判決同規則。
+
+網球 I516 跨週疲勞 32 欄撤回監察已預先登記，尚未啟動。判決日、歷史及 forward 雙重 95% 條件、啟用時嘅標籤及里程碑位置見 [EXP-20261230-02](../experiments/EXP-20261230-02-tennis-fatigue-live.md)。

@@ -104,19 +104,14 @@ def tournament_dates(conn, end):
         dict(id=i, day=d, d=date.fromisoformat(d).toordinal(), src=s, ev=e, w=w, l=l, tour=tour)
         for i, d, s, e, w, l, tour in winners
     ]
-    spans = {}
-    for r in events:
-        key = (r["src"], r["ev"], r["day"][:4])
-        spans.setdefault(key, []).append(r["d"])
-    ambiguous = {k for k, ds in spans.items() if max(ds) - min(ds) > 13}
-    safe = [r for r in events if (r["src"], r["ev"], r["day"][:4]) not in ambiguous]
-    starts = {r["id"]: date.fromordinal(k).isoformat() for r, k in zip(safe, cutoffs(safe)[0])}
+    starts = {r["id"]: date.fromordinal(k).isoformat()
+              for r, k in zip(events, cutoffs(events)[0]) if k is not None}
     # Different providers can use different dates for the same event. Check the result again
     # on the normalized tournament date, including perspectives discarded by the 13-day rule.
     winners_by_fixture = {}
     conflicts = set()
-    for r in safe:
-        if r["src"] == "tennisexplorer" or not r["ev"]:
+    for r in events:
+        if r["src"] == "tennisexplorer" or r["id"] not in starts:
             continue
         key = (starts[r["id"]], r["tour"], *sorted((r["w"], r["l"])))
         previous = winners_by_fixture.setdefault(key, {})

@@ -1,0 +1,46 @@
+{
+  "no_prerace_snapshot": 94,
+  "meetings": 94,
+  "archive_inputs_vs_sealed": {
+    "track_score": {
+      "compared": 0,
+      "both_neutral": 0,
+      "nonneutral_within_tolerance": 0,
+      "within_tolerance": 0,
+      "maximum_difference": null,
+      "tolerance": 0.005
+    },
+    "distance_score": {
+      "compared": 0,
+      "both_neutral": 0,
+      "nonneutral_within_tolerance": 0,
+      "within_tolerance": 0,
+      "maximum_difference": null,
+      "tolerance": 0.005
+    },
+    "rating_score": {
+      "compared": 0,
+      "both_neutral": 0,
+      "nonneutral_within_tolerance": 0,
+      "within_tolerance": 0,
+      "maximum_difference": null,
+      "tolerance": 0.005
+    },
+    "pace_map_score": {
+      "compared": 0,
+      "both_neutral": 0,
+      "nonneutral_within_tolerance": 0,
+      "within_tolerance": 0,
+      "maximum_difference": null,
+      "tolerance": 0.005
+    },
+    "trial_speed_score": {
+      "compared": 0,
+      "both_neutral": 0,
+      "nonneutral_within_tolerance": 0,
+      "within_tolerance": 0,
+      "maximum_difference": null,
+      "tolerance": 0.005
+    }
+  }
+}

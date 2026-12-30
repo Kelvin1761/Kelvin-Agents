@@ -1,0 +1,40 @@
+{
+  "domain": "au",
+  "requires_separate_approval": [
+    "label_from",
+    "label_until",
+    "prior_finish_fraction",
+    "prior_top3_rate",
+    "prior_finish_sd",
+    "prior_margin",
+    "prior_quality_raw",
+    "prior_trial_days",
+    "prior_trial_fraction",
+    "prior_trial_margin",
+    "prior_same_rider_rate",
+    "prior_same_trainer_rate",
+    "prior_class",
+    "prior_purse",
+    "prior_weight",
+    "prior_hc",
+    "prior_last_venue_rate",
+    "prior_wet_rate",
+    "prior_opponent_next_rate",
+    "prior_draw",
+    "prior_settled",
+    "prior_at400",
+    "prior_trip_m",
+    "prior_longest_placed_m",
+    "prior_race_l600",
+    "prior_winner_mps"
+  ],
+  "proposed_rows": 55347,
+  "early_dates": [
+    "2025-08-09",
+    "2026-08-04"
+  ],
+  "early_rows": 8645,
+  "local_historical_rows": 134190,
+  "dev_end": "2026-11-23",
+  "other_sport_identity_rows": 0
+}

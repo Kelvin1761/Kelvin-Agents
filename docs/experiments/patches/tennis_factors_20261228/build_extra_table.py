@@ -27,10 +27,11 @@ sys.path.insert(0, str(HERE.parent / 'dimension_pair_20261224'))
 
 import tennis_official as TO  # noqa: E402
 from tennis_wc.model.features import feature_builder as F  # noqa: E402
+from tennis_wc.model.features import cross_week_fatigue as fatigue
 from tennis_wc.model.history import clean_history_row  # noqa: E402
 
 SWITCH_COLS = ('z_switch_diff', 'z_switch_surface_streak', 'z_switch_n30_surface')
-FATIGUE_COLS = ('z_fatigue_days_gap', 'z_fatigue_m30', 'z_fatigue_svg30', 'z_fatigue_deciding30')
+FATIGUE_COLS = fatigue.COLUMNS
 EXTRA_COLS = ('z_extra_df_rate', 'z_extra_hold_rate', 'z_extra_break_rate', 'z_extra_bp_conv',
               'z_extra_deciding', 'z_extra_comeback', 'z_extra_rank_pts')
 ALL_NEW_COLS = (*SWITCH_COLS, *FATIGUE_COLS, *EXTRA_COLS)
@@ -69,24 +70,6 @@ def extra_facts(rows_strict, rows_recent, current_surface, day, rank_points):
         switch_streak = None
     switch_n30 = math.log1p(sum((r.get('surface') or '').strip().lower() == surf for r in rows_recent if r['match_date'] >= near30)) if surf else None
 
-    # --- fatigue（跨週負荷／休息代理；唔等於實際打波日休息）---
-    if rows_recent:
-        gap_days = max(0, (date.fromisoformat(day) - date.fromisoformat(rows_recent[0]['match_date'])).days)
-        fatigue_gap = math.log1p(min(gap_days, 90))
-    else:
-        fatigue_gap = None
-    recent30 = [r for r in rows_recent if r['match_date'] >= near30]
-    fatigue_m30 = math.log1p(len(recent30))
-    svg_vals = [float(r['service_games_played']) for r in recent30 if r.get('service_games_played') is not None]
-    if not recent30:
-        fatigue_svg30 = 0.0
-    elif svg_vals:
-        fatigue_svg30 = math.log1p(sum(svg_vals))
-    else:
-        fatigue_svg30 = None
-    # 注意：ingest_sackmann._deciding_set_won 只要 len(sets)>=3 就非空（BO5 直落三盤亦係非空），所以呢欄實際係「近 30 日打滿 3 盤或以上場數」代理
-    fatigue_dec30 = math.log1p(sum(r.get('deciding_set_won') is not None for r in recent30))
-
     # --- extra（其他 DB 已有、未入 A、經 as_of_clause 嘅賽前統計）---
     df_rates = [float(r['double_fault_count']) / float(r['service_games_played'])
                 for r in rows_strict
@@ -100,10 +83,7 @@ def extra_facts(rows_strict, rows_recent, current_surface, day, rank_points):
         z_switch_diff=switch_diff,
         z_switch_surface_streak=switch_streak,
         z_switch_n30_surface=switch_n30,
-        z_fatigue_days_gap=fatigue_gap,
-        z_fatigue_m30=fatigue_m30,
-        z_fatigue_svg30=fatigue_svg30,
-        z_fatigue_deciding30=fatigue_dec30,
+        **fatigue.facts(rows_recent, day),
         z_extra_df_rate=_mean(df_rates, 5),
         z_extra_hold_rate=_mean((r.get('hold_rate') for r in rows_strict), 5),
         z_extra_break_rate=_mean((r.get('break_rate') for r in rows_strict), 5),
@@ -116,8 +96,8 @@ def extra_facts(rows_strict, rows_recent, current_surface, day, rank_points):
 
 def pair_extra(mine, theirs):
     """主體減對手（反對稱）；任一邊缺就留空。"""
-    out = {}
-    for col in ALL_NEW_COLS:
+    out = fatigue.difference(mine, theirs)
+    for col in (*SWITCH_COLS, *EXTRA_COLS):
         if col == 'z_extra_rank_pts':
             a, b = mine['_rank_pts'], theirs['_rank_pts']
             out[col] = math.log(a / b) if (a is not None and b is not None and a > 0 and b > 0) else None

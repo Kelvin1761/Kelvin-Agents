@@ -59,9 +59,29 @@ def twins(rows):
     return out
 
 
+def event_key(r):
+    return r["src"], r["ev"], r["day"][:4]
+
+
 def cutoffs(rows):
+    """Unverified event instances cannot date a target or vote on another source's date."""
+    spans = {}
+    for r in rows:
+        key, day = event_key(r), r["d"]
+        lo, hi = spans.get(key, (day, day))
+        spans[key] = min(lo, day), max(hi, day)
+    verified = {key for key, (lo, hi) in spans.items() if key[1] and hi - lo <= 13}
+    indices = [i for i, r in enumerate(rows) if event_key(r) in verified]
+    inferred, mixed = _linked_cutoffs([rows[i] for i in indices])
+    result = [None] * len(rows)
+    for i, day in zip(indices, inferred):
+        result[i] = day
+    return result, mixed
+
+
+def _linked_cutoffs(rows):
     """每行嘅截數日 = 賽事開始日。2026 年 tennismylife 部分賽事用實際日期、Sackmann 用開始日，用自己個日子截會見到今場甚至後面輪次嘅賽果。"""
-    ident = [(r["src"], r["ev"], r["day"][:4]) for r in rows]
+    ident = [event_key(r) for r in rows]
     start, size, links = {}, Counter(ident), defaultdict(list)
     for r, e in zip(rows, ident):
         start[e] = min(start.get(e, r["d"]), r["d"])
@@ -153,12 +173,15 @@ def before(log, who, surface, d):
 def predict(log, targets, ids):
     out = []
     for r in targets:
+        if r["cut"] is None:
+            out.append((np.nan, np.nan))
+            continue
         w, l_ = ids.get(r["w"], r["w"]), ids.get(r["l"], r["l"])
         a, b = before(log, w, "", r["cut"]), before(log, l_, "", r["cut"])
         sa, sb = (before(log, x, r["surface"], r["cut"]) for x in (w, l_)) if r["surface"] else (None, None)
         out.append((np.nan if a is None or b is None else elo_probability(a, b),
                     np.nan if a is None or b is None else elo_probability(sa if sa is not None else a, sb if sb is not None else b)))
-    return np.clip(np.array(out), .02, .98)
+    return np.clip(np.asarray(out).reshape(-1, 2), .02, .98)
 
 
 def compare(p, q, week, seed=20261224):
@@ -179,6 +202,20 @@ def slope(p):
     return b
 
 
+def target_sets(rows, names, mixed, duplicates):
+    gone = set(duplicates.values())
+    repeat = {i for i, j in duplicates.items() if rows[i]["src"] != TE and rows[j]["src"] != TE}
+    once, seen = [], defaultdict(list)
+    for i, r in enumerate(rows):
+        if START <= r["day"] <= END and r["src"] != TE and r["cut"] is not None and i not in repeat:
+            pair = (r["w"], r["l"])
+            if all(abs(r["cut"] - c) > 6 or s == r["src"] for c, s in seen[pair]):
+                once.append(r)
+            seen[pair].append((r["cut"], r["src"]))
+    return {"主要": once,
+            "只得低級來源": [r for i, r in enumerate(rows) if r["src"] == TE and r["cut"] is not None and event_key(r) not in mixed and i not in gone and START <= r["day"] <= END and "/" not in names[r["w"]][0] + names[r["l"]][0]]}
+
+
 def main():
     rows, names = load()
     clean, removed = dedupe(rows)
@@ -188,24 +225,19 @@ def main():
     print("行", len(rows), "去重移走", removed, "合併身份", len(ids), "合併後移走", removed2, flush=True)
     logs = dict(B0=(ratings(rows), {}), D1=(ratings(clean), {}), D2=(ratings(merged), ids))
     mixed = cutoffs(rows)[1]
-    print("2026 主體截數日提早咗", sum(r["cut"] < r["d"] for r in rows if START <= r["day"] <= END and r["src"] != TE), flush=True)
-    gone = set(twins(rows).values())
-    window = [r for r in rows if START <= r["day"] <= END]
-    repeat = {i for i, j in twins(rows).items() if rows[i]["src"] != TE and rows[j]["src"] != TE}
-    once, seen = [], defaultdict(list)
-    for i, r in enumerate(rows):
-        if START <= r["day"] <= END and r["src"] != TE and i not in repeat:
-            pair = (r["w"], r["l"])
-            if all(abs(r["cut"] - c) > 6 or s == r["src"] for c, s in seen[pair]):
-                once.append(r)
-            seen[pair].append((r["cut"], r["src"]))
-    sets = {"主要": once,
-            "只得低級來源": [r for i, r in enumerate(rows) if r["src"] == TE and (TE, r["ev"], r["day"][:4]) not in mixed and i not in gone and START <= r["day"] <= END and "/" not in names[r["w"]][0] + names[r["l"]][0]]}
+    print("2026 主體截數日提早咗", sum(r["cut"] is not None and r["cut"] < r["d"] for r in rows if START <= r["day"] <= END and r["src"] != TE), flush=True)
+    sets = target_sets(rows, names, mixed, twins(rows))
     result = dict(rows=len(rows), removed=removed, identities=len(ids), removed_merged=removed2)
     for label, targets in sets.items():
+        if not targets:
+            result[label] = dict(targets=0, status="no verified targets")
+            continue
         P = {k: predict(log, targets, m) for k, (log, m) in logs.items()}
         have = {k: float(np.isfinite(v[:, 0]).mean()) for k, v in P.items()}
         ok = np.all([np.isfinite(v[:, 0]) for v in P.values()], axis=0)
+        if not ok.any():
+            result[label] = dict(targets=len(targets), coverage=have, status="no paired predictions")
+            continue
         week, day = np.array([r["d"] // 7 for r in targets]), np.array([r["day"] for r in targets])
         level = np.array([r["level"] or "" for r in targets])
         out = dict(targets=len(targets), coverage=have)
@@ -213,9 +245,11 @@ def main():
             for a, b in (("B0", "D1"), ("B0", "D2"), ("D1", "D2")):
                 out[f"{kind} {b}−{a}"] = compare(P[a][ok, col], P[b][ok, col], week[ok])
         early, late = ok & (day < "2026-07-01"), ok & (day >= "2026-07-01")
-        cal = {k: 1 / (1 + np.exp(-slope(v[early, 0]) * np.log(v[late, 0] / (1 - v[late, 0])))) for k, v in P.items()}
+        if early.any() and late.any():
+            cal = {k: 1 / (1 + np.exp(-slope(v[early, 0]) * np.log(v[late, 0] / (1 - v[late, 0])))) for k, v in P.items()}
+            for b in ("D1", "D2"):
+                out[f"校準後 {b}−B0"] = compare(cal["B0"], cal[b], week[late])
         for b in ("D1", "D2"):
-            out[f"校準後 {b}−B0"] = compare(cal["B0"], cal[b], week[late])
             for lv, n in Counter(level[ok]).most_common(6):
                 if n >= 300:
                     q = ok & (level == lv)

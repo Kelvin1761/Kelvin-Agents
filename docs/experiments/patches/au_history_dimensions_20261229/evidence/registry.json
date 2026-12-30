@@ -1,0 +1,54 @@
+{
+  "stability": {
+    "components": {
+      "form_quality_score": 1.0
+    },
+    "ability_coefficient": 0.3356801031107793
+  },
+  "pace_perf": {
+    "components": {
+      "pace_figure_score": 1.0
+    },
+    "ability_coefficient": 0.1440995905536811
+  },
+  "race_shape": {
+    "components": {
+      "pace_map_score": 1.0
+    },
+    "ability_coefficient": null
+  },
+  "jockey_trainer": {
+    "components": {
+      "jockey_score": 0.333333,
+      "trainer_score": 0.285714,
+      "jockey_horse_fit_score": 0.380952
+    },
+    "ability_coefficient": 0.8417176483031119
+  },
+  "class_weight": {
+    "components": {
+      "rating_score": 0.7,
+      "class_score": 0.15
+    },
+    "ability_coefficient": 0.37591890388052396
+  },
+  "track": {
+    "components": {
+      "track_score": 1.0
+    },
+    "ability_coefficient": 0.09599163637133952
+  },
+  "form_line": {
+    "components": {
+      "formline_score": 1.0
+    },
+    "ability_coefficient": null
+  },
+  "preparation": {
+    "components": {
+      "preparation_score": 0.5,
+      "trial_speed_score": 0.5
+    },
+    "ability_coefficient": 0.18651970492137235
+  }
+}

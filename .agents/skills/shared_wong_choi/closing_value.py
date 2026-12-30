@@ -45,11 +45,23 @@ def _num(value):
     return number if math.isfinite(number) and number > 1 else None
 
 
+def bet_cutoff(seal: dict):
+    """實際出單時間（I429）：封存 `sealed_at` 同 NBA `ref.published_at` 揀最後一個可核實（有時區）嘅。
+    唔可以用 `quoted_at`：報價之後、出單之前嘅價唔係收市價。兩個都冇 → None（未核實）。"""
+    ref = seal.get("ref") if isinstance(seal.get("ref"), dict) else {}
+    times = [t for t in (_t(seal.get("sealed_at")), _t(ref.get("published_at"))) if t is not None]
+    return max(times) if times else None
+
+
 def compare(seal: dict, quotes: list[dict], *, max_overround: float = MAX_OVERROUND) -> dict:
-    """seal = `bet_price_seal` 一行；quotes = [{quoted_at, line, price, other}]（同一選項，任何線）。"""
-    bet_time, start = _t(seal.get("quoted_at")), _t(seal.get("start"))
-    if bet_time is None or start is None:
-        return {"status": "unmatched", "reason": "封存冇報價時間或開賽時間"}
+    """seal = `bet_price_seal` 一行；quotes = [{quoted_at, line, price, other}]（同一選項，任何線）。
+    收市價只計實際出單時間（`bet_cutoff`）之後嘅報價。"""
+    bet_time, start = bet_cutoff(seal), _t(seal.get("start"))
+    if start is None:
+        return {"status": "unmatched", "reason": "封存冇開賽時間"}
+    if bet_time is None:
+        return {"status": "unmatched", "reason": "封存冇出單時間（未核實）",
+                "cutoff_unverified": True, "cutoff_note": "出單時間未核實"}
     later = [q for q in quotes if _t(q.get("quoted_at")) is not None and _t(q["quoted_at"]) > bet_time
              and _num(q.get("price")) is not None]
     if not later:
@@ -335,7 +347,7 @@ def evaluate(domain: str, day: str, *, nba_ledger: Path | None = None, tennis_db
                 pick = {"game_tag": ref.get("game_tag"), "player": ref.get("player"),
                         "market": ref.get("market"), "ou_line": seal.get("line"),
                         "side": seal.get("side"), "start_time_utc": seal.get("start"),
-                        "published_at": seal.get("quoted_at"), "p_fair": 0.5}
+                        "published_at": bet_cutoff(seal).isoformat(), "p_fair": 0.5}
                 day_quotes = nba_featured_clv.day_quotes(Path(nba_ledger) / f"{day}.jsonl")
                 # Old ledgers without tip_off cannot establish a batch; retain existing behaviour.
                 if day_quotes and nba_featured_clv.clv_for(pick, day_quotes, seal["start"])["status"] != "same_line":

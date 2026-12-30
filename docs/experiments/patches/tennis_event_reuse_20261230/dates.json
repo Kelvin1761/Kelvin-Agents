@@ -1,0 +1,132 @@
+{
+ "incumbent": {
+  "rows": 54997,
+  "missing": 0,
+  "changed": 0,
+  "table_sha256": {
+   "tennis.00.csv": "081a96fc30496ef42f1f50cf95912bad47dc54f06c79b91723d2f311c12becb0",
+   "tennis.01.csv": "6aadc6c54e9bcc254548e11e90650df1661779238c3eef01e09e0a1a0826d38b",
+   "tennis.02.csv": "e66f5faf1da621d1c073b6b23cc806cb34d09704a1139a78fc532d6ecdc1a070"
+  },
+  "historical_stress_rows": 0,
+  "historical_suspect_event_years": [],
+  "predecessor_sha256": {
+   "tennis.0.csv": "28126722da54d033862c715488dd7885bbee81e8447e5c0a904c1a1542cafb00",
+   "tennis.1.csv": "2a12c2c22eb03b9524a8f48c78fb938dcf7833dca8714c9f98f66cdf9ac5e362",
+   "tennis.2.csv": "a1a5ee051ae7f6d0ec5120d16d0665ff94cf4600d651ac1d3c127507b050d324"
+  }
+ },
+ "archived_worker": {
+  "rows": 60626,
+  "table_sha256": "be8af89fc2b245887f7c8c119bf04f0025b2bbc113abf57af3a7d5c0d7cb2703",
+  "predictions_sha256": "35d14f9b80abe0f5d7f1d7507333c09f95037af20eb8d0da63ebc1b608fdfa42",
+  "seal_sha256": "020701762978a76287e5d3a999ac6859d5d048c426b7e64345c0cbfb71aae5b0",
+  "receipt_sha256": "c0da3b3c6f3a993ceb0f0307c89195a8f75ac6d31b19df5b04e1827ec890e004"
+ },
+ "before": {
+  "paired_scoring_days_with_future_source_result": 65,
+  "paired_scores_with_future_source_result": 3429,
+  "first_paired_day_with_future_source_result": "2026-02-09",
+  "table_sha256": "d12c9618d1b26287406928fca3e19443913fcf95c754e2e08a617b5fa96e5318",
+  "counts": {
+   "sealed_2026": 5664,
+   "paired_for_scoring": 5531,
+   "separate_pair_or_conflict_exclusion": 571,
+   "separate_pair_or_conflict_exclusion_legacy_date_and_sides_reproduced": 571,
+   "separate_pair_or_conflict_exclusion_paired": 570,
+   "unmatched_on_repaired_copy": 36,
+   "different_sides_or_label_on_repaired_copy": 34,
+   "linked_cutoff_changed": 289,
+   "linked_cutoff_changed_legacy_date_and_sides_reproduced": 272,
+   "linked_cutoff_changed_paired": 287,
+   "unverified_event": 150,
+   "unverified_event_legacy_date_and_sides_reproduced": 149,
+   "unverified_event_paired": 144,
+   "legacy_date_differs_on_repaired_copy": 17
+  },
+  "source_minus_sealed_days": {
+   "3": 12,
+   "6": 55,
+   "1": 246,
+   "7": 15,
+   "0": 34,
+   "2": 27,
+   "8": 8,
+   "9": 4,
+   "10": 4,
+   "4": 4,
+   "5": 1,
+   "11": 1,
+   "238": 28
+  },
+  "guarded_minus_sealed_days": {
+   "3": 5,
+   "1": 255,
+   "2": 22,
+   "7": 7
+  },
+  "earliest_affected_daily_fit": "2026-01-26",
+  "affected_used_in_daily_fit": 439,
+  "affected_in_final_fit": 439,
+  "affected_in_annual_2026_fit": 0,
+  "detail": {
+   "file": "before.jsonl.gz",
+   "rows": 1046,
+   "sha256": "1c0746702cffe4a1deb9a7ce41d74133959e71077cbb54edcfa1883c5ebe62be"
+  }
+ },
+ "after": {
+  "paired_scoring_days_with_future_source_result": 66,
+  "paired_scores_with_future_source_result": 3397,
+  "first_paired_day_with_future_source_result": "2026-02-09",
+  "table_sha256": "be8af89fc2b245887f7c8c119bf04f0025b2bbc113abf57af3a7d5c0d7cb2703",
+  "counts": {
+   "sealed_2026": 5626,
+   "paired_for_scoring": 5492,
+   "separate_pair_or_conflict_exclusion": 572,
+   "separate_pair_or_conflict_exclusion_legacy_date_and_sides_reproduced": 572,
+   "separate_pair_or_conflict_exclusion_paired": 571,
+   "linked_cutoff_changed": 272,
+   "linked_cutoff_changed_legacy_date_and_sides_reproduced": 272,
+   "linked_cutoff_changed_paired": 270,
+   "unverified_event": 150,
+   "unverified_event_legacy_date_and_sides_reproduced": 150,
+   "unverified_event_paired": 144
+  },
+  "source_minus_sealed_days": {
+   "3": 10,
+   "6": 54,
+   "1": 239,
+   "7": 15,
+   "0": 34,
+   "2": 24,
+   "8": 8,
+   "9": 4,
+   "10": 4,
+   "4": 1,
+   "11": 1,
+   "238": 28
+  },
+  "guarded_minus_sealed_days": {
+   "3": 5,
+   "1": 238,
+   "2": 22,
+   "7": 7
+  },
+  "earliest_affected_daily_fit": "2026-01-26",
+  "affected_used_in_daily_fit": 422,
+  "affected_in_final_fit": 422,
+  "affected_in_annual_2026_fit": 0,
+  "detail": {
+   "file": "after.jsonl.gz",
+   "rows": 994,
+   "sha256": "29ad5dd2675c20f6560f625b45a9fcb81cf08710ee125382df079d88aacd8ab6"
+  }
+ },
+ "source": {
+  "db": "/Volumes/Kelvin Hardisk 1/WongChoi-Archive/scratch/tennis-ident-20261229/copy.db",
+  "dev_end": "2026-11-30",
+  "fields": "id,match_date,source_provider,source_match_ref,provider_match_id,canonical_event_key,player_id,opponent_id,tour,surface,tournament_level,tournament_external_id,round,format,won,history_status",
+  "dev_projection_sha256": "8fc0fa5525214f9f51111e0a15236b9da7f0f25839ea4f5c60fec60d823391f4"
+ }
+}

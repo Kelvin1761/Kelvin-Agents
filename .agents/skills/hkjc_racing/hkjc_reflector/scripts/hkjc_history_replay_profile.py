@@ -44,10 +44,16 @@ def _archive() -> dict:
             d = str(q.get("date") or "")
             if not re.fullmatch(r"\d{2}/\d{2}/\d{4}", d):
                 continue
+            pos = re.match(r'\d+', str(q.get('pos') or '').strip())
+            odds = str(q.get('win_odds') or '').strip()
             ents.append({
                 "date": d, "venue_track": q.get("venue_track"), "distance": _int(q.get("distance")),
-                "class_grade": str(q.get("class") or "").strip(), "placing": _int(q.get("pos")),
+                "class_grade": str(q.get("class") or "").strip(), "placing": int(pos[0]) if pos else 0,
                 "placing_raw": str(q.get("pos") or "").strip() or None,
+                "margin_raw": q.get("lbw"), "_win_odds": float(odds) if odds.replace(".", "", 1).isdigit() else None,
+                "barrier": _int(q.get("draw")), "going": q.get("going"), "trainer": q.get("trainer"),
+                "running_positions_raw": q.get("running_pos"), "finish_time_raw": q.get("finish_time"),
+                "declared_weight": _int(q.get("body_wt")), "gear": q.get("gear"),
                 "jockey": q.get("jockey"), "weight_carried": _int(q.get("actual_wt")), "rating": _int(q.get("rating")),
             })
         ents.sort(key=lambda e: (e["date"][6:], e["date"][3:5], e["date"][:2]), reverse=True)

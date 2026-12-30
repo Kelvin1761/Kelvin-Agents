@@ -1,0 +1,12 @@
+{
+  "elapsed_seconds": 397.84,
+  "peak_rss_bytes": 1508229120,
+  "decompressed_sha256": {
+    "history.csv.gz": "76d29acd565b252c2a4f16c56cc0035c19be7180057a0143c0a2787e99161252",
+    "panel.csv.gz": "161b7747effd289bedcb0c007855b5cd57e66ab4f43598b167740e99b8cf7ea7",
+    "quality_inputs.csv.gz": "967436eb873ac50ecde1e7760e9819e3ff8f289f4eca04d3e5324710c14ddf86",
+    "monthly.csv": "96e87a5663f85e5561aa206750accd7fa58bfe6192a7fe48cdbb975d644779db",
+    "monthly_features.csv": "aede321fc9033cd7779aba111f8da36f5142b4b636119d9c72587ba6a4d1436e",
+    "panel_audit.json": "919d0a903e81c8503174bc9416428c8aee3ca63994ce785cdbc01ca56e2ac277"
+  }
+}

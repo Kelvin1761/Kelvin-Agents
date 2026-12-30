@@ -565,6 +565,9 @@ def _ml_alone_inputs(match: dict, context: dict, as_of_date, *, as_of: str | Non
             row = ml_inputs.table_row(conn, match["player_a_id"], match["player_b_id"], day,
                                       surface, value("level"), value("round"), value("format"), tour,
                                       snapshot=snapshot, ranking_reader=ranking_reader)
+            if row is not None:
+                row = ml_alone.with_fatigue(conn, row, match, value("tournament"), value("level"),
+                                            day, as_of, value("start_time_utc"))
         return {**(row if row is not None else {"missing": "冇開波前 v2 評分"}), "surface_source": source}
     except Exception as exc:  # noqa: BLE001 - 一場砌唔到唔可以影響其他場同正式 card
         return {"missing": f"{type(exc).__name__}: {exc}"}

@@ -464,6 +464,7 @@ def test_pack_hkjc_dev_four_seasons_excludes_holdout_and_forward_holdout(tmp_pat
         fh.write(
             json.dumps({
                 "horse_id": "HK_2020_E001",
+                "snapshot": {"現在位置 (到達日期)": "香港 (05/11/2026)", "現時評分": "80"},
                 "runs": [
                     {"date": "01/05/2020", "pos": "1"},
                     {"date": "12/11/2023", "pos": "2"},
@@ -499,6 +500,7 @@ def test_pack_hkjc_dev_four_seasons_excludes_holdout_and_forward_holdout(tmp_pat
     with gzip.open(pack_dir / "corpus" / "hk_dev_racing" / "parsed" / "horses.jsonl.gz", "rt") as fh:
         rec = json.loads(fh.readline())
     assert [r["date"] for r in rec["runs"]] == ["01/05/2020", "12/11/2023"]
+    assert "snapshot" not in rec  # 抓頁當日現況，遲過 holdout_start
 
     # Every table the live engine scores with travels, cut strictly before the holdout.
     for name, key in colab_replay.HKJC_DATED_TABLES.items():

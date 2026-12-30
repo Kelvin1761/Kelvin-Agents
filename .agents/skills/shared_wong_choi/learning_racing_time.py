@@ -60,11 +60,10 @@ def sealed_race_times(raw, decision_at, race):
         return None
 
 
-def parse_hkjc_card(raw, meeting, race):
-    """Parse the identity and scheduled start from sealed racecard bytes."""
+def hkjc_card_identity(raw, meeting, race):
+    """Validate date, race number and venue, also for replay cards without a clock."""
     import re
     from datetime import date
-    from zoneinfo import ZoneInfo
     day = date.fromisoformat(meeting[:10])
     venues = {'ShaTin': '沙田', 'HappyValley': '跑馬地', '沙田': '沙田', '跑馬地': '跑馬地'}
     venue = venues.get(meeting[11:])
@@ -80,6 +79,14 @@ def parse_hkjc_card(raw, meeting, race):
             or field(r'^場次[:：][ \t]*第[ \t]*(\d+)[ \t]*場[ \t]*$') != str(race)
             or field(r'^地點[:：][ \t]*(\S+)[ \t]*$') != venue):
         raise ValueError('racecard identity mismatch')
+    return day, content
+
+
+def parse_hkjc_card(raw, meeting, race):
+    """Parse identity and scheduled start from sealed racecard bytes."""
+    import re
+    from zoneinfo import ZoneInfo
+    day, content = hkjc_card_identity(raw, meeting, race)
     time_fields = re.findall(r'^(?:開跑)?時間[:：][^\r\n]*', content, re.M)
     if len(time_fields) != 1:
         raise ValueError('invalid racecard time')

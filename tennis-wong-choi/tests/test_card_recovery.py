@@ -277,6 +277,95 @@ def test_live_check_accepts_a_completed_zero_pick_day_and_rejects_yesterday(monk
         assert recovery.live_tennis_status("2026-12-29")["published"] is False
 
 
+def _exhausted_dashboard_case(tmp_path, monkeypatch, live):
+    """咭已完成、自動補發額度 2/2 用晒，網站狀態由 ``live`` 決定。"""
+    from scripts import tennis_card_recovery as recovery
+
+    log = tmp_path / "schedule.log"
+    state = tmp_path / "state.json"
+    log.write_text(
+        "[2026-12-30T09:00:01+11:00] Starting SAME-DAY refresh for 2026-12-30 "
+        "run_source=launchd mode=card\n"
+        '[2026-12-30T09:25:00+11:00] HEALTH_JSON {"date":"2026-12-30",'
+        '"severity":"ok","priced":40,"deploy":"failed"}\n',
+        encoding="utf-8",
+    )
+    state.write_text(json.dumps({
+        "day": "2026-12-30", "analysis_attempts": 0,
+        "dashboard_attempts": 2, "low_disk_alerted": False,
+    }))
+    monkeypatch.setattr(recovery, "LOCK_PATH", tmp_path / "lock")
+    monkeypatch.setattr(recovery, "runner_active", lambda _: False)
+    monkeypatch.setattr(recovery, "live_tennis_status", lambda day: live)
+    monkeypatch.setattr(
+        recovery, "recover_dashboard",
+        lambda day: (_ for _ in ()).throw(AssertionError("額度用完唔可以再發")),
+    )
+    sent = []
+    monkeypatch.setattr(recovery, "notify", lambda message: sent.append(message))
+    return recovery, log, state, sent
+
+
+def test_exhausted_and_unreachable_site_is_unverified_not_failed(tmp_path, monkeypatch, capsys):
+    """I534：額度用完而網站讀唔到。舊版直接 exit 1 / failed（dashboard_recovery_exhausted），
+    但冇讀到網站就冇證據話網站錯 —— 要報暫時（75 / partial），保留警告，之後再查。"""
+    recovery, log, state, sent = _exhausted_dashboard_case(tmp_path, monkeypatch, None)
+
+    assert recovery.main([
+        "--today", "2026-12-30", "--log", str(log), "--state", str(state), "--control-json",
+    ]) == 75
+    out = capsys.readouterr().out
+    payload = json.loads(out.splitlines()[-1])
+    assert payload["status"] == "partial" and payload["reason"] == "dashboard_unverified"
+    assert "WARNING DASHBOARD UNVERIFIED" in out
+    saved = json.loads(state.read_text())
+    assert saved["dashboard_attempts"] == 2  # 冇多燒額度
+    assert sent and "未核實" in sent[0]
+    assert "需要另行覆查" in sent[0]
+
+
+def test_unreachable_check_does_not_overwrite_concurrent_manual_recovery(tmp_path, monkeypatch):
+    """舊版網站讀取後用舊 state 覆寫，會抹走期間開始嘅手動復原。"""
+    recovery, log, state, _sent = _exhausted_dashboard_case(tmp_path, monkeypatch, None)
+
+    def unreachable_after_manual_start(day):
+        current = json.loads(state.read_text())
+        current.update(manual_dashboard_attempts=1, dashboard_last_started_at="2026-12-30T12:30:00")
+        state.write_text(json.dumps(current))
+        return None
+
+    monkeypatch.setattr(recovery, "live_tennis_status", unreachable_after_manual_start)
+    for _ in range(2):
+        assert recovery.main(["--today", "2026-12-30", "--log", str(log), "--state", str(state)]) == 75
+    saved = json.loads(state.read_text())
+    assert saved["manual_dashboard_attempts"] == 1
+    assert saved["dashboard_last_started_at"] == "2026-12-30T12:30:00"
+
+
+def test_exhausted_and_site_really_wrong_still_fails(tmp_path, monkeypatch, capsys):
+    """讀到網站、但係舊日 feed：真係錯，照舊 exit 1 / failed（檢查冇放寬）。"""
+    live = {"published": False, "run_id": "tennis:2026-12-29", "status": "valid"}
+    recovery, log, state, _sent = _exhausted_dashboard_case(tmp_path, monkeypatch, live)
+
+    assert recovery.main([
+        "--today", "2026-12-30", "--log", str(log), "--state", str(state), "--control-json",
+    ]) == 1
+    payload = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert payload["status"] == "failed" and payload["reason"] == "dashboard_recovery_exhausted"
+
+
+def test_exhausted_but_site_correct_reports_success(tmp_path, monkeypatch, capsys):
+    """額度用完、網站其實已經係今日 feed：報成功（exit 0），唔報失敗。"""
+    live = {"published": True, "run_id": "tennis:2026-12-30", "status": "valid"}
+    recovery, log, state, _sent = _exhausted_dashboard_case(tmp_path, monkeypatch, live)
+
+    assert recovery.main([
+        "--today", "2026-12-30", "--log", str(log), "--state", str(state), "--control-json",
+    ]) == 0
+    payload = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert payload["status"] == "dormant"
+
+
 def test_dashboard_deploy_starts_a_real_process(tmp_path, monkeypatch):
     """唔 mock Popen：參數錯會令補班一開波就 TypeError（2026-12-29）。"""
     from scripts import tennis_card_recovery as recovery

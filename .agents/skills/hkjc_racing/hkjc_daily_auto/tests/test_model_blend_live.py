@@ -363,3 +363,25 @@ def test_catch_up_run_after_start_scores_once_with_saved_prediction(tmp_path, mo
         sched._PRERACE_STEPS.clear()
     assert seen == (["1"] if one_pass else [None]) and bool(blended) is not one_pass and step["result"] == "applied_1_of_1"
     assert json.loads((tmp_path / "Race_1_Logic.json").read_text())["python_auto_model_blend"]["applied"]
+
+
+def test_candidate_cache_is_separate_from_current_ranking(tmp_path, monkeypatch):
+    m, preds, horses = fixture()
+    meeting = tmp_path / 'meeting'
+    meeting.mkdir()
+    (meeting / 'Race_1_Logic.json').write_text(json.dumps({'horses': horses['1']}))
+    old = meeting / live.model_blend.FILE_NAME
+    live.write_atomic(old, live.build(m, preds, horses, NOW))
+    original = old.read_bytes()
+    version = dict(feature_version=live.paper.CLEAN_VERSION, context_sha256='new')
+    m.update(version)
+    monkeypatch.setattr(live.paper, 'prepare', lambda *a, **kw: m)
+    monkeypatch.setattr(live.paper, 'submit', lambda *a, **kw: pytest.fail('unexpected submission'))
+    candidate = meeting / f'Model_Blend.{live.paper.CLEAN_VERSION}.json'
+    live.write_atomic(candidate, live.build(m, preds, horses, NOW))
+    assert live.refresh(meeting, tmp_path/'root', clock=lambda: NOW) == 'unchanged'
+    assert old.read_bytes() == original and json.loads(candidate.read_text())['races']['1']['context_sha256'] == 'new'
+    m['context_sha256'] = 'changed'
+    with pytest.raises(pytest.fail.Exception, match='unexpected submission'):
+        live.refresh(meeting, tmp_path/'root', clock=lambda: NOW)
+    assert old.read_bytes() == original

@@ -1,0 +1,10 @@
+{
+  "source": "synthetic",
+  "seed": 20261229,
+  "dimension": "stability",
+  "historical_rows": 8600,
+  "dev_rows": 46200,
+  "days": 110,
+  "seconds": 49.28,
+  "peak_rss_bytes": 283508736
+}

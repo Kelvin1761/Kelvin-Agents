@@ -278,6 +278,14 @@ HKJC_VIEW_PACKS = frozenset((
     '09c074217215feab358bd2bc4416758124d5691a66d4bc68588c112ea7b0536f',  # 2022/23
     'fc0b69c19f246b48f5f19b5409c358b32902b29e3a60dc63c2e03319dcfb0044',  # 2023/24
 ))
+# D27: extra columns for specifically approved input file SHA-256 values.
+HKJC_CLEAN_COLUMNS = frozenset('''f_class_score f_confidence_score f_consistency_score f_distance_score f_form_score
+f_formline_strength_score f_margin_trend_score f_race_shape_context_score f_risk_score
+f_same_distance_signal_score f_speed_score f_track_going_score f_trackwork_trend_score m_class_advantage
+m_distance_fit m_form_line m_horse_health m_race_shape m_sectional m_stability m_trackwork m_trainer_signal
+raw x_l1_odds x_l2_odds x_l3_odds x_l4_odds x_l5_odds x_l6_odds'''.split())
+HKJC_CLEAN_PACKS = frozenset()
+HKJC_CLEAN_PRICE_EXEMPT = frozenset(('m_form_line', *(f'x_l{i}_odds' for i in range(1, 7))))
 DOMAIN_COLUMNS = {
     'hkjc': ('race', '|'.join(HKJC_VIEW_COLUMNS)),
     'au': ('race_id', r'race_id|date|horse_no|finish_pos|ability|barrier|weight_kg|distance_m|field_size'
@@ -350,7 +358,8 @@ def validate_hkjc_views_pack(script, inputs):
     """Bind script and shards to the approved experiment even across retries or relocation."""
     files = hashes({'script': script, 'input': inputs})
     members = [(Path(f['path']).name, f['sha256']) for f in files]
-    if colab_job.member_digest(members) not in HKJC_VIEW_PACKS:
+    if (colab_job.member_digest(members) not in HKJC_VIEW_PACKS
+            and not (HKJC_CLEAN_PACKS and inputs and all(colab_job.inspect_file(path)['sha256'] in HKJC_CLEAN_PACKS for path in inputs))):
         raise ValueError('HKJC domain requires a sealed EXP-20261229-03 fold')
 
 
@@ -361,14 +370,17 @@ def validate_domain_csv(path, domain, cutoff, blocked):
     if domain == 'hkjc' and cutoff > domain_dev_end(domain):
         raise ValueError('queue cutoff cannot be later than domain dev end')
     identity, allowed = DOMAIN_COLUMNS[domain]
+    clean = domain == 'hkjc' and bool(HKJC_CLEAN_PACKS) and colab_job.inspect_file(path)['sha256'] in HKJC_CLEAN_PACKS
     with (gzip.open if name.endswith('.gz') else open)(Path(path).expanduser(), 'rt', encoding='utf-8-sig', newline='') as stream:
         reader = csv.reader(stream, strict=True)
         header = next(reader, None) or []
         if len(header) != len(set(header)) or not {identity, 'date'} <= set(header) or (domain == 'tennis' and 'tour' not in header):
             raise ValueError('domain CSV needs unique headers with date and event identity')
         for column in header:
-            if (not re.fullmatch(allowed, column) or PRICE_PARTS.search(column) or PRICE_TOKENS.intersection(column.split('_'))
-                    or (domain != 'au' and 'line' in column.split('_'))):   # AU 嘅 form_line 係賽績線，唔係盤口
+            extra = clean and column in HKJC_CLEAN_COLUMNS
+            exempt = extra and column in HKJC_CLEAN_PRICE_EXEMPT
+            if (not (re.fullmatch(allowed, column) or extra) or (not exempt and (PRICE_PARTS.search(column) or PRICE_TOKENS.intersection(column.split('_'))
+                    or (domain != 'au' and 'line' in column.split('_'))))):   # AU 嘅 form_line 係賽績線，唔係盤口
                 raise ValueError('column not allowed: ' + column)
         at, who, rows = header.index('date'), header.index(identity), 0
         for row in reader:

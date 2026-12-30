@@ -14,10 +14,12 @@ import hashlib
 import json
 import math
 import os
+import sqlite3
 from pathlib import Path
 
 EXPERIMENT = "EXP-20261227-02"
 SWITCH = "TENNIS_ML_ALONE"
+FATIGUE_SWITCH = "TENNIS_ML_ALONE_FATIGUE"
 MODEL_ENV = "TENNIS_ML_ALONE_MODEL"
 LABEL = "網球機器學習勝率・試上線・forward 監察中"
 TOOLTIP = ("正式勝率改用網球機器學習（單獨用，EXP-20261227-02 A）：歷史對校準 v2 每場 log-loss −0.01039 [−0.01255, −0.00822]。"
@@ -31,6 +33,20 @@ _CACHE: dict = {}
 
 def enabled() -> bool:
     return os.environ.get(SWITCH, "1").strip() != "0"
+
+
+def with_fatigue(conn, base, match, name, level, day, decision, start):
+    """Collect I516 inputs alongside A. The frozen incumbent still reads its own columns."""
+    if os.environ.get(FATIGUE_SWITCH, "").strip() != "1":
+        return base
+    from tennis_wc.model.features import cross_week_fatigue as fatigue
+    try:
+        fields = fatigue.forecast_fields(conn, match, name, level, day, decision, start)
+    except (ValueError, TypeError, KeyError, sqlite3.DatabaseError) as exc:
+        # An optional collection failure must be visible and preserve the incumbent prediction.
+        fields = dict.fromkeys(fatigue.COLUMNS)
+        fields["fatigue_error"] = f"{type(exc).__name__}: {exc}"
+    return {**base, **fields, "fatigue_as_of": decision}
 
 
 def prediction_allowed(pricing_json) -> bool:

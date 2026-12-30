@@ -82,8 +82,9 @@ def test_default_root_under_pytest_is_not_real_data_root(monkeypatch):
 
 # ---------------------------------------------------------------- 對收市價
 
-SEAL = {"price": 2.1, "quoted_at": "2026-12-29T09:00:00+00:00", "start": "2026-12-29T10:00:00+00:00",
-        "line": 24.5, "side": "over"}
+SEAL = {"price": 2.1, "quoted_at": "2026-12-29T09:00:00+00:00", "sealed_at": "2026-12-29T09:00:00+00:00",
+        "start": "2026-12-29T10:00:00+00:00", "line": 24.5, "side": "over"}
+SEALED = "2026-12-29T09:01:00Z"      # evaluate 測試用嘅出單時間（唔寫就係今日真時間，晚過所有報價）
 
 
 def _q(at, price, other=None, line=24.5):
@@ -113,6 +114,57 @@ def test_compare_unmatched_reasons():
     assert C.compare({**SEAL, "start": None}, [_q("09:30", 1.9, 1.9)])["status"] == "unmatched"
 
 
+def test_compare_cutoff_is_actual_bet_time_not_quote_time():
+    """09:00 原價、09:05 出單、09:02 報價唔係收市價（舊版用 quoted_at 篩，會當 09:02 係收市 → ok）。"""
+    seal = {**SEAL, "sealed_at": "2026-12-29T09:05:00+00:00"}
+    assert C.compare(seal, [_q("09:02", 1.7, 2.2)])["reason"] == "出單後冇再有報價"
+    out = C.compare(seal, [_q("09:02", 1.7, 2.2), _q("09:30", 2.0, 1.85)])
+    assert out["status"] == "ok" and out["close_price"] == 2.0
+
+
+def test_compare_uses_latest_verifiable_of_sealed_and_published():
+    """NBA 發佈時間（ref.published_at）晚過封存時間就用發佈；冇時區嗰個唔算（舊版兩樣都唔睇 → ok）。"""
+    seal = {**SEAL, "sealed_at": "2026-12-29T09:01:00+00:00", "ref": {"published_at": "2026-12-29T09:05:00+00:00"}}
+    assert C.compare(seal, [_q("09:03", 1.7, 2.2)])["status"] == "unmatched"
+    naive = {**SEAL, "sealed_at": "2026-12-29T09:01:00+00:00", "ref": {"published_at": "2026-12-29T09:05:00"}}
+    assert C.compare(naive, [_q("09:03", 1.7, 2.2)])["status"] == "ok"
+
+
+def test_compare_without_bet_time_is_unverified():
+    """欠出單時間：唔可以退返用 quoted_at（舊版照計 → ok）。"""
+    seal = {k: v for k, v in SEAL.items() if k != "sealed_at"}
+    out = C.compare(seal, [_q("09:30", 1.9, 1.95)])
+    assert out["status"] == "unmatched" and out["cutoff_unverified"] is True and "未核實" in out["reason"]
+    assert C.summarize([out])["ok"] == 0
+
+
+def test_evaluate_three_domains_skip_quote_before_bet_time(tmp_path, monkeypatch):
+    """三個旺財同一口徑：09:00 報價、09:05 出單，09:02 嘅價唔當收市（舊版三個都會 ok）。"""
+    monkeypatch.setattr(C, '_nba_availability_folders', lambda day: [])
+    at = "2026-12-29T09:05:00Z"
+    ref = {'game_tag': 'G', 'player': 'P', 'market': 'pts'}
+    S.seal('nba', DAY, [_bet(ref=ref)], sealed_at=at, root=tmp_path)
+    row = {'row_type': 'price_obs', 'price_source': 'ou_two_way', **ref, 'price': 1.7,
+           'complement_price': 2.2, 'ou_line': 24.5, 'captured_at': '2026-12-29T09:02:00Z'}
+    (tmp_path / f'{DAY}.jsonl').write_text(json.dumps(row) + '\n')
+    assert C.evaluate('nba', DAY, nba_ledger=tmp_path, root=tmp_path)['results']['b1']['status'] == 'unmatched'
+
+    db = _tennis_db(tmp_path / 't.db', preclose=[('Win', 'Yes', None, 1.7, '2026-12-29T09:02:00Z', 1)])
+    with sqlite3.connect(db) as conn:
+        conn.execute('CREATE TABLE matches (id INTEGER, start_time_utc TEXT)')
+        conn.execute("INSERT INTO matches VALUES (7, '2026-12-29T10:00:00Z')")
+    S.seal('tennis', DAY, [_bet(ref={'match_id': 7, 'feed_market_name': 'Win', 'feed_selection_name': 'Yes'},
+                                line=None)], sealed_at=at, root=tmp_path)
+    assert C.evaluate('tennis', DAY, tennis_db=db, root=tmp_path)['results']['b1']['status'] == 'unmatched'
+
+    folder = tmp_path / 'au'
+    folder.mkdir()
+    (folder / 'odds_history.json').write_text(json.dumps({"3": {"2026-12-29T20:02:00|refresh": {"5": [6.0, 2.0]}}}))
+    S.seal('au', DAY, [_bet(ref={'folder': str(folder), 'race': 3, 'number': 5}, line=None, side='place')],
+           sealed_at=at, root=tmp_path)
+    assert C.evaluate('au', DAY, root=tmp_path)['results']['b1']['status'] == 'unmatched'
+
+
 def test_compare_one_sided_has_no_fair_value():
     out = C.compare({**SEAL, "line": None}, [_q("09:50", 2.0, None, line=None)])
     assert out["status"] == "ok" and out["two_sided"] is False and "clv_fair" not in out
@@ -129,7 +181,8 @@ def test_summarize_counts_each_status_separately():
 def test_nba_reader_and_evaluate_with_withdrawn_note(tmp_path):
     seal_root = tmp_path / "seals"
     ref = {"game_tag": "LAL_BOS", "player": "P", "market": "points"}
-    S.seal("nba", DAY, [_bet("a", ref=ref, side="under"), _bet("b", ref={**ref, "player": "Q"})], root=seal_root)
+    S.seal("nba", DAY, [_bet("a", ref=ref, side="under"), _bet("b", ref={**ref, "player": "Q"})],
+           sealed_at=SEALED, root=seal_root)
     S.note("nba", DAY, "b", "withdrawn", "收咗盤", root=seal_root)
     ledger = tmp_path / "ledger"
     ledger.mkdir()
@@ -213,7 +266,8 @@ def test_au_reader_uses_place_price_sydney_time(tmp_path):
     (tmp_path / "odds_history.json").write_text(json.dumps({"3": {
         "2026-12-29T19:30:00|morning-refresh": {"5": [6.0, 2.4]},
         "2026-12-29T20:55:00|late": {"5": [5.0, 2.2]}}}))
-    seal = {"price": 2.4, "quoted_at": "2026-12-29T19:30:00+11:00", "start": "2026-12-29T21:00:00+11:00",
+    seal = {"price": 2.4, "quoted_at": "2026-12-29T19:30:00+11:00", "sealed_at": "2026-12-29T19:30:00+11:00",
+            "start": "2026-12-29T21:00:00+11:00",
             "line": None, "ref": {"folder": str(tmp_path), "race": 3, "number": 5}}
     out = C.compare(seal, C.au_quotes(seal))
     assert out["status"] == "ok" and out["close_price"] == 2.2 and out["minutes_before_start"] == 5.0
@@ -229,7 +283,8 @@ def test_au_reader_falls_back_to_archive_and_skips_outside_field(tmp_path):
         "2026-12-29T19:30:00|morning-refresh": {str(i): [6.0, 2.4] for i in range(1, 6)},
         "2026-12-29T20:50:00|late": {str(i): [5.0, 2.2] for i in range(1, 6)},
         "2026-12-29T20:55:00|late": {str(i): [3.0, 1.5] for i in range(5, 12)}}}))   # 錯場：6–11 唔喺名單
-    seal = {"price": 2.4, "quoted_at": "2026-12-29T19:30:00+11:00", "start": "2026-12-29T21:00:00+11:00",
+    seal = {"price": 2.4, "quoted_at": "2026-12-29T19:30:00+11:00", "sealed_at": "2026-12-29T19:30:00+11:00",
+            "start": "2026-12-29T21:00:00+11:00",
             "line": None, "ref": {"folder": str(tmp_path / name), "meeting": name, "race": 3, "number": 5}}
     out = C.compare(seal, C.au_quotes(seal))
     assert out["status"] == "ok" and out["close_price"] == 2.2 and out["minutes_before_start"] == 10.0
@@ -269,7 +324,7 @@ def test_tennis_evaluate_uses_updated_start_and_rejects_missing(tmp_path):
     conn.commit()
     conn.close()
     ref = {'match_id': 7, 'feed_market_name': 'Win', 'feed_selection_name': 'Yes'}
-    S.seal('tennis', DAY, [_bet(ref=ref, line=None)], root=tmp_path)
+    S.seal('tennis', DAY, [_bet(ref=ref, line=None)], sealed_at=SEALED, root=tmp_path)
     assert C.evaluate('tennis', DAY, tennis_db=db, root=tmp_path)['results']['b1']['status'] == 'ok'
     conn = sqlite3.connect(db)
     conn.execute("UPDATE matches SET start_time_utc='2026-12-29T10:00:00Z'")
@@ -288,7 +343,7 @@ def test_nba_official_availability_catches_missing_diagnostic_note(tmp_path, mon
     folder.mkdir()
     monkeypatch.setattr(C, '_nba_availability_folders', lambda day: [folder])
     ref = {'game_tag': 'G', 'player': 'P', 'market': 'pts'}
-    S.seal('nba', DAY, [_bet(ref=ref)], root=tmp_path)
+    S.seal('nba', DAY, [_bet(ref=ref)], sealed_at=SEALED, root=tmp_path)
     row = {'row_type': 'price_obs', 'price_source': 'ou_two_way', **ref, 'price': 1.9,
            'complement_price': 1.9, 'ou_line': 24.5, 'captured_at': '2026-12-29T09:30:00Z'}
     (tmp_path / f'{DAY}.jsonl').write_text(json.dumps(row) + '\n')
@@ -316,7 +371,7 @@ def test_cli_nba_standalone_without_pythonpath(tmp_path):
 def test_nba_latest_batch_line_changed(tmp_path, monkeypatch):
     monkeypatch.setattr(C, '_nba_availability_folders', lambda day: [])
     ref = {'game_tag': 'G', 'player': 'P', 'market': 'pts'}
-    S.seal('nba', DAY, [_bet(ref=ref)], root=tmp_path)
+    S.seal('nba', DAY, [_bet(ref=ref)], sealed_at=SEALED, root=tmp_path)
     row = {'row_type': 'price_obs', 'price_source': 'ou_two_way', **ref, 'side': 'over',
            'price': 1.9, 'complement_price': 1.9, 'ou_line': 24.5,
            'captured_at': '2026-12-29T09:30:00Z', 'tip_off': '2026-12-29T10:00:00Z'}
@@ -334,7 +389,7 @@ def test_tennis_conflicting_start_excluded_from_ten_min(tmp_path):
         conn.execute("INSERT INTO matches VALUES (7, '2026-12-29T10:00:00Z')")
         conn.execute('CREATE TABLE raw_api_responses (id INTEGER, response_json TEXT, endpoint TEXT)')
         conn.execute('INSERT INTO raw_api_responses VALUES (?, ?, ?)', (1, json.dumps({'start_time_utc': '2026-12-29T10:03:00Z'}), '/event-odds-preclose'))
-    S.seal('tennis', DAY, [_bet(ref={'match_id': 7, 'feed_market_name': 'Win', 'feed_selection_name': 'Yes'}, line=None)], root=tmp_path)
+    S.seal('tennis', DAY, [_bet(ref={'match_id': 7, 'feed_market_name': 'Win', 'feed_selection_name': 'Yes'}, line=None)], sealed_at=SEALED, root=tmp_path)
     report = C.evaluate('tennis', DAY, tennis_db=db, root=tmp_path)
     assert report['results']['b1']['cutoff_unverified'] is True
     assert report['summary']['within_10_min'] == 0
@@ -372,7 +427,8 @@ def test_tennis_live_response_without_quote_checks_identity_and_cutoff(tmp_path)
         add(3, {**base, 'event_id': '999', 'start_time_utc': '2026-12-29T10:00:00Z'}, '2026-12-29T09:57:00Z')
         add(4, {**base, 'player_b_name': 'Carol Brown'}, '2026-12-29T09:58:00Z')
         add(5, {**base, 'player_b_name': None}, '2026-12-29T09:59:00Z')
-    S.seal('tennis', DAY, [_bet(ref={'match_id': 7, 'feed_market_name': 'Win', 'feed_selection_name': 'Yes'}, line=None)], root=tmp_path)
+    S.seal('tennis', DAY, [_bet(ref={'match_id': 7, 'feed_market_name': 'Win', 'feed_selection_name': 'Yes'}, line=None)],
+           sealed_at=SEALED, root=tmp_path)
     report = C.evaluate('tennis', DAY, tennis_db=db, root=tmp_path)
     assert report['results']['b1']['cutoff_unverified'] is True
     assert report['summary']['within_10_min'] == 0

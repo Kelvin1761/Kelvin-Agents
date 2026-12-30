@@ -253,6 +253,31 @@ def test_late_worker_result_then_crash_is_still_an_error(tmp_path, monkeypatch):
         assert 'late_sportsbet_worker_exited' in out['error']
 
 
+def test_late_worker_nonzero_exit_with_grandchild_holding_pipe_is_error(tmp_path, monkeypatch):
+    """worker 已 rc=3 退出，但背景子程序揸住 stdout：communicate 會逾時。
+    舊版一律回 {'skipped': 'late_sportsbet_budget_exhausted'}，將崩潰當成時間用晒。"""
+    import time
+    from scripts import tennis_betfair_tick as tick
+    monkeypatch.setattr(tick, 'PRECLOSE_LOCK', tmp_path / 'lock')
+    monkeypatch.setattr(tick, 'LATE_BUDGET_SECONDS', 0.5)
+    monkeypatch.setattr(tick, 'LATE_WORKER_GRACE_SECONDS', 0.0)
+    started = time.monotonic()
+    out = tick.late_sportsbet_locked('2026-10-14', command=['/bin/sh', '-c', 'echo boom >&2; sleep 30 & exit 3'])
+    assert time.monotonic() - started < 5
+    assert 'late_sportsbet_worker_exited rc=3' in out['error'] and 'boom' in out['error']
+
+
+def test_late_worker_result_kept_when_only_grandchild_holds_pipe(tmp_path, monkeypatch):
+    """worker 印咗結果、0 退出，淨係背景子程序揸住管道：結果照收（舊版報 budget_exhausted）。"""
+    from scripts import tennis_betfair_tick as tick
+    monkeypatch.setattr(tick, 'PRECLOSE_LOCK', tmp_path / 'lock')
+    monkeypatch.setattr(tick, 'LATE_BUDGET_SECONDS', 0.5)
+    monkeypatch.setattr(tick, 'LATE_WORKER_GRACE_SECONDS', 0.0)
+    out = tick.late_sportsbet_locked(
+        '2026-10-14', command=['/bin/sh', '-c', f"sleep 30 & echo '{tick.LATE_RESULT}{{\"refreshed\": 1}}'"])
+    assert out == {'refreshed': 1}
+
+
 def test_late_worker_grandchild_is_killed_even_after_worker_exits(tmp_path, monkeypatch):
     import subprocess
     import time
@@ -263,7 +288,8 @@ def test_late_worker_grandchild_is_killed_even_after_worker_exits(tmp_path, monk
     pid = tmp_path / 'pid'
     started = time.monotonic()
     out = tick.late_sportsbet_locked('2026-10-14', command=['/bin/sh', '-c', f'sleep 30 & echo $! > {pid}'])
-    assert out == {'skipped': 'late_sportsbet_budget_exhausted'}
+    # worker 已退出（冇結果行）：唔係「仲跑緊」，唔可以報 budget_exhausted
+    assert 'late_sportsbet_worker_exited rc=0' in out['error']
     assert time.monotonic() - started < 5
     for _ in range(50):
         state = subprocess.run(['ps', '-o', 'stat=', '-p', pid.read_text().strip()], capture_output=True, text=True).stdout.strip()

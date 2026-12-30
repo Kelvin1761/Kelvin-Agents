@@ -1,9 +1,29 @@
 import sys
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import hkjc_pit_sections_build as build
+
+
+def test_incident_history_preserves_formal_start_definition(tmp_path, monkeypatch):
+    import build_comprehensive_stats as bcs
+    monkeypatch.syspath_prepend(str(build.REPO / '.agents/skills/hkjc_racing/hkjc_reflector/scripts'))
+    import hkjc_history_replay_build as rb
+    monkeypatch.setattr(bcs, 'HK_RACING', tmp_path)
+    monkeypatch.setattr(bcs, 'DB_ROOT', tmp_path / 'empty')
+    folder = tmp_path / '_research_old_season_results'
+    folder.mkdir()
+    rows = [dict(horse_no='1', horse_name='馬(A001)', pos='WXNR'),
+            dict(horse_no='2', horse_name='馬(A002)', pos='UR'),
+            dict(horse_no='3', horse_name='馬(A003)', pos='WX'),
+            dict(horse_no='', horse_name='馬(A004)', pos='1')]
+    (folder / 'sample.json').write_text(json.dumps({'1': dict(racedate='2024-07-31', race_no=1, results=rows)}))
+    assert not rb._started(rows[0])
+    for _ in range(2):
+        result = build.incident_history_table()
+        assert set(result['horses']) == {'A001', 'A002'}
 
 
 def test_shadow_write_failure_does_not_block_formal_tables(tmp_path, monkeypatch):

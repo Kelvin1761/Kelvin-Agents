@@ -263,6 +263,16 @@ def main(argv: list[str] | None = None) -> int:
         counter = "manual_dashboard_attempts" if args.manual else "dashboard_attempts"
         attempts = int(state.get(counter) or 0)
         if not args.manual and attempts >= MAX_DASHBOARD_ATTEMPTS:
+            if live is None:
+                # I534：網站讀唔到 ≠ 網站錯，報暫時（75）。
+                print(f"WARNING DASHBOARD UNVERIFIED: production unreachable; "
+                      f"{attempts}/{MAX_DASHBOARD_ATTEMPTS} attempts used for {day}.")
+                notify(
+                    f"⚠️ Tennis Dashboard 未核實：{day}\n"
+                    f"補發額度已用 {attempts}/{MAX_DASHBOARD_ATTEMPTS}，而網站暫時讀唔到。\n"
+                    "未當失敗處理；需要另行覆查網站，當日未必有下一班自動覆查。"
+                )
+                return finish(75, "partial", "dashboard_unverified")
             print(f"DASHBOARD RECOVERY EXHAUSTED: {attempts}/{MAX_DASHBOARD_ATTEMPTS} "
                   f"attempts used for {day}.")
             return finish(1, "failed", "dashboard_recovery_exhausted")

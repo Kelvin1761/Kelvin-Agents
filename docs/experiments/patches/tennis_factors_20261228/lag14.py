@@ -14,7 +14,7 @@ LAG = 14
 
 def facts(recent, surface, day, lag):
     cut = (date.fromisoformat(day) - timedelta(days=lag)).isoformat()
-    return B.extra_facts([], [r for r in recent if r['match_date'] <= cut], surface, day, None)
+    return B.fatigue.facts([r for r in recent if r['match_date'] <= cut], day)
 
 
 def main(db, src, out, part):
@@ -36,15 +36,11 @@ def main(db, src, out, part):
             hist = [B.fetch_player_rows(conn, s['player_id'], s['tournament_external_id'], row['date'])[1] for s in (p, q)]
             if i % 50 == 0:                 # 抽樣證明同原表同一個來源、同一個方向
                 same = [facts(x, surface, row['date'], 0) for x in hist]
-                for c in B.FATIGUE_COLS:
-                    a, b = same[0][c], same[1][c]
-                    want = a - b if a is not None and b is not None else None
+                for c, want in B.fatigue.difference(*same).items():
                     if (row[c] == '') != (want is None) or want is not None and abs(float(row[c]) - want) > 1e-9:
                         moved += 1
             new = [facts(x, surface, row['date'], LAG) for x in hist]
-            for c in B.FATIGUE_COLS:
-                a, b = new[0][c], new[1][c]
-                row[c] = a - b if a is not None and b is not None else ''
+            row.update(B.fatigue.difference(*new))
             w.writerow(row)
             done += 1
     dest.with_suffix('.tmp').replace(dest)

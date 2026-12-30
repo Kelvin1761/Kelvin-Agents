@@ -2606,3 +2606,84 @@ def test_hkjc_approved_fold_survives_relocation_but_rejects_changed_members(tmp_
         member.write_bytes(original)
     with pytest.raises(ValueError, match='EXP-20261229-03'):
         cq.validate_job({**args, 'input': args['input'] * 2}, 'views', 0, 1, 1)
+
+
+
+D27_COLUMNS = """f_class_score f_confidence_score f_consistency_score f_distance_score f_form_score
+f_formline_strength_score f_margin_trend_score f_race_shape_context_score f_risk_score
+f_same_distance_signal_score f_speed_score f_track_going_score f_trackwork_trend_score m_class_advantage
+m_distance_fit m_form_line m_horse_health m_race_shape m_sectional m_stability m_trackwork m_trainer_signal
+raw x_l1_odds x_l2_odds x_l3_odds x_l4_odds x_l5_odds x_l6_odds""".split()
+
+
+def test_d27_file_sha_allowance_and_boundaries(tmp_path, monkeypatch):
+    import hashlib
+    script = tmp_path / 'run.py'
+    script.write_text('print(1)')
+    shard = tmp_path / 'dev.csv'
+    header = ['date', 'race', *D27_COLUMNS]
+    def write(day='2024-07-31', extra=None, value='1'):
+        columns = header + ([extra] if extra else [])
+        shard.write_text(','.join(columns) + '\n' + ','.join([day, '1'] + [value] * (len(columns) - 2)) + '\n')
+    def approve():
+        monkeypatch.setattr(cq, 'HKJC_CLEAN_PACKS', frozenset({hashlib.sha256(shard.read_bytes()).hexdigest()}))
+    args = dict(script=str(script), input=[str(shard)], domain='hkjc')
+    assert set(D27_COLUMNS) == cq.HKJC_CLEAN_COLUMNS and len(D27_COLUMNS) == 29
+    write()
+    monkeypatch.setattr(cq, 'HKJC_CLEAN_PACKS', frozenset())
+    with pytest.raises(ValueError):
+        cq.validate_job(args, 'clean', 0, 1, 1)
+    approve()
+    for _ in range(2):
+        assert cq.validate_job(args, 'clean', 0, 1, 1)[0]['holdout_after'] == '2024-07-31'
+    shard.write_bytes(shard.read_bytes() + b'\n')
+    with pytest.raises(ValueError):
+        cq.validate_job(args, 'clean', 0, 1, 1)
+    for extra in ('x_l7_odds', 'win_odds', 'x_l1_sp'):
+        write(extra=extra)
+        approve()
+        with pytest.raises(ValueError, match='column not allowed'):
+            cq.validate_job(args, 'clean', 0, 1, 1)
+    for day, value in [('2024-08-01', '1'), ('2024-07-31', 'NaN')]:
+        write(day=day, value=value)
+        approve()
+        with pytest.raises(ValueError):
+            cq.validate_job(args, 'clean', 0, 1, 1)
+
+
+def test_d27_empty_list_preserves_legacy_domainless_inputs(tmp_path, monkeypatch):
+    script = tmp_path / 'run.py'
+    script.write_text('print(1)')
+    shard = tmp_path / 'dev.csv'
+    shard.write_text('date,race,x_l1_odds\n2024-07-31,1,5\n')
+    monkeypatch.setattr(cq, 'HKJC_CLEAN_PACKS', frozenset())
+    args = dict(script=str(script), input=[str(shard)])
+    for _ in range(2):
+        assert cq.validate_job(args, 'legacy', 0, 1, 1)[0]['domain'] == ''
+
+
+def test_d27_empty_allowlist_matches_origin_main(tmp_path, monkeypatch):
+    import subprocess
+    import types
+    origin = types.ModuleType('colab_queue_origin_for_comparison')
+    origin.__file__ = cq.__file__
+    source = subprocess.check_output(['git', 'show', 'origin/main:.agents/scripts/colab_queue.py'], text=True)
+    exec(compile(source, cq.__file__, 'exec'), origin.__dict__)
+    monkeypatch.setattr(cq, 'HKJC_CLEAN_PACKS', frozenset())
+    path = tmp_path / 'dev.csv'
+    cases = [
+        'date,race,x_rating\n2024-07-31,1,60\n',
+        'date,race,x_l1_odds\n2024-07-31,1,5\n',
+        'date,race,x_rating\n2024-08-01,1,60\n',
+        'date,race,x_rating\n2024-07-31,1,NaN\n',
+        'date,race,x_rating\n2024-07-31,1,\n',
+    ]
+    def result(module):
+        try:
+            module.validate_domain_csv(path, 'hkjc', module.domain_dev_end('hkjc'), set())
+            return 'accepted'
+        except ValueError as exc:
+            return str(exc)
+    for content in cases:
+        path.write_text(content)
+        assert result(cq) == result(origin)

@@ -1,0 +1,36 @@
+{
+  "files": {
+    "card_same_day_or_later": 644,
+    "logic_same_day_or_later": 820,
+    "card_no_eligible_field": 9,
+    "card_rebuilt_races": 168,
+    "logic_rebuilt_races": 1
+  },
+  "features": {
+    "card/pace_map_score": {
+      "rebuilt": 2122,
+      "nonneutral": 1948
+    },
+    "logic/distance_score": {
+      "rebuilt": 9,
+      "nonneutral": 9
+    },
+    "logic/track_score": {
+      "rebuilt": 9,
+      "nonneutral": 3
+    }
+  },
+  "black_run_claim_card": {
+    "key": [
+      "2026-06-27",
+      "rosehillgardens",
+      6,
+      false,
+      "blackrun"
+    ],
+    "jockey": "braith nock",
+    "barrier": 1,
+    "allocated": 59.5,
+    "carried": 58.0
+  }
+}

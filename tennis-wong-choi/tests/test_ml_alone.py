@@ -256,6 +256,23 @@ def test_daily_reuses_payload_only_when_it_matches_training(frozen, tmp_path, mo
     assert different['player_a']['fatigue']['rest_days']['value'] == 1
     assert different['ml_alone_inputs'] == {**training, 'surface_source': 'match_context'}
 
+    from tennis_wc.model.features import cross_week_fatigue as fatigue
+    from tennis_wc.store.predictions import store_prediction
+    monkeypatch.setenv(ml_alone.FATIGUE_SWITCH, '1')
+    collected, _ = fb.assemble_match_feature_snapshot(1)
+    pricing = price_match_snapshot(collected)
+    assert pricing == price_match_snapshot(different)
+    assert collected['ml_alone_inputs'] == {
+        **different['ml_alone_inputs'], 'fatigue_as_of': clock,
+        **dict(zip(fatigue.COLUMNS, (None, 0., 0., 0.)))}
+    pred_id = store_prediction(1, collected['feature_set_version'], pricing, feature_snapshot=collected)
+    with get_connection() as conn:
+        sealed = conn.execute('SELECT pricing_json FROM predictions WHERE id=?', (pred_id,)).fetchone()
+    assert json.loads(sealed[0])['feature_snapshot']['ml_alone_inputs'] == collected['ml_alone_inputs']
+    monkeypatch.setenv(ml_alone.FATIGUE_SWITCH, '0')
+    restored, _ = fb.assemble_match_feature_snapshot(1)
+    assert restored == different and price_match_snapshot(restored) == pricing
+
 
 def _load(path, name):
     spec = importlib.util.spec_from_file_location(name, path)

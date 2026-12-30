@@ -160,7 +160,17 @@ def late_sportsbet_locked(today: str, *, command: list[str] | None = None) -> di
         try:
             stdout, stderr = process.communicate(timeout=LATE_BUDGET_SECONDS + LATE_WORKER_GRACE_SECONDS)
         except subprocess.TimeoutExpired:
-            return {"skipped": "late_sportsbet_budget_exhausted"}
+            if process.poll() is None:   # worker 真係仲跑緊
+                return {"skipped": "late_sportsbet_budget_exhausted"}
+            # worker 已退出，只係佢開落嘅程序仲揸住輸出管道：清走佢哋，照常睇退出碼同結果
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+            try:
+                stdout, stderr = process.communicate(timeout=1.0)
+            except subprocess.TimeoutExpired:
+                stdout, stderr = "", "worker 已退出，但輸出管道仍被佔住"
         finally:
             try:  # worker 自己退咗都要清埋佢開落嘅程序；早已冇晒就算
                 os.killpg(process.pid, signal.SIGKILL)

@@ -184,3 +184,20 @@ def test_missing_validation_source_fails_one_job_and_continues(data, tmp_path, m
     assert q.run_once() == 1
     assert [item['id'] for _, item in q.items('failed')] == ['broken']
     assert [item['id'] for _, item in q.items('done')] == ['other']
+
+
+def test_full_f2_training_uses_prerace_validation(data, monkeypatch):
+    script, training, current = data
+    columns = [*queue.HKJC_VIEW_COLUMNS, *queue.HKJC_CLEAN_COLUMNS]
+    for path in training:
+        path.write_text(','.join(columns) + '\n' + ','.join('2024-01-01' if c == 'date' else '1' for c in columns) + '\n')
+    resource = job.TABICL_RESOURCE
+    frozen = json.loads(resource.read_text())
+    frozen['training_sha256'] = {p.name: digest(p) for p in training}
+    resource.write_text(json.dumps(frozen))
+    monkeypatch.setattr(job, 'TABICL_RESOURCE_SHA256', digest(resource))
+    import hkjc_tabicl_paper as paper
+    meeting = json.loads((current.parent / 'manifest.json').read_text())['meeting']
+    new_dir = current.parent.parent / 'prepared_updated'
+    paper.prepare(Path(meeting), new_dir)
+    queue.validate_job(args((script, training, new_dir / 'prerace.csv')), 'prerace', 0, 1, 1, clock=lambda: NOW)

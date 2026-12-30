@@ -152,18 +152,106 @@ def build(rows: list[dict]) -> dict:
             "nsec": {k: max(v, key=v.get) for k, v in cnt.items()}}
 
 
-def market_history_table() -> dict:
+# Verified numeric finishes on the three truncated source days (EXP-20261229-08).
+MIN_GAP_STARTS = {"2022-12-24": 126, "2023-02-22": 94, "2024-02-15": 104}
+
+
+def require_gap_coverage(original, extra):
+    for day, minimum in MIN_GAP_STARTS.items():
+        horses = set()
+        for frame in (original, extra):
+            rows = frame[(frame.Date == day) & frame.Rank.notna()]
+            horses.update(rows.HorseID.dropna())
+        if len(horses) < minimum:
+            raise ValueError(f"incomplete gap history {day}: {len(horses)} < {minimum}")
+
+
+def market_history_table(*, profile_archive=None) -> dict:
     """上仗賠率表（EXP-20261115-07）：每匹馬每仗嘅 HKJC 最終獨贏賠率（舊季研究檔＋現行庫，同回放一樣嘅來源）。"""
     sys.path.insert(0, str(REPO / ".agents/skills/hkjc_racing/hkjc_reflector/scripts"))
     import hkjc_history_replay_pit
     df = hkjc_history_replay_pit.load_all_rows_extended()
+    original = df
     df = df[df["Odds"].notna() & df["HorseID"].notna() & df["Rank"].notna()]
     horses: dict[str, list] = {}
     for r in df.itertuples():
         horses.setdefault(str(r.HorseID), []).append([str(r.Date)[:10], float(r.Odds)])
     for v in horses.values():
         v.sort()
-    return {"version": 1, "last_date": max(str(d)[:10] for d in df["Date"]), "horses": horses}
+    table = {"version": 1, "last_date": max(str(d)[:10] for d in df["Date"]), "horses": horses}
+    if profile_archive is None:
+        return table
+    # Isolated clean rebuild. Existing scheduled and manual v1 builders keep their
+    # registered behaviour until a future release selects the new table.
+    from hkjc_history_replay_build import _normalise_new_schema
+    repo = hkjc_history_replay_pit.bcs
+    def days():
+        old = sorted(hkjc_history_replay_pit.OLD_DIR.glob("????-??-??.json"))
+        for fp in [*old, *sorted(repo.DB_ROOT.glob("hkjc results */*/full_day_results.json"))]:
+            day = fp.parent.name if fp.name == 'full_day_results.json' else fp.stem
+            records = json.loads(fp.read_text())
+            for key, race in records.items():
+                if not race.get('racedate'):
+                    records[key] = _normalise_new_schema(race, fp)
+                    if records[key] is None:
+                        raise ValueError(f'unverified official result {fp} R{key}')
+            yield day, records
+    extra = hkjc_history_replay_pit.recover_profile_rows(original, profile_archive)
+    require_gap_coverage(original, extra)
+    clean = clean_market_history(table, days(), extra.itertuples())
+    clean['recovered_days'] = sorted(hkjc_history_replay_pit.GAP_DAYS)
+    return clean
+
+
+def official_start_price(row):
+    """Validate status and settlement price before excluding withdrawals or missing numbers."""
+    import math
+    from hkjc_racing_engine.starts import is_valid_start
+    status = str(row.get('pos') or '').strip()
+    if not status:
+        raise ValueError('missing official result status')
+    started = is_valid_start(status)
+    value = row.get('win_odds')
+    price = None if value in (None, '', '-', '--', '---') else float(value)
+    if price is not None and (not math.isfinite(price) or price < 1 or not started):
+        raise ValueError('conflicting official status/odds')
+    return status, started, price
+
+
+def clean_market_history(table, official_days, supplements=()):
+    """Build a separate v2 table from verified starts before numeric rank is discarded."""
+    from hkjc_history_replay_build import _code
+    prices = {code: dict(rows) for code, rows in table['horses'].items()}
+    for code, rows in table['horses'].items():
+        if len(prices[code]) != len(rows):
+            raise ValueError(f'duplicate market history {code}')
+    def merge(code, day, price):
+        history = prices.setdefault(code, {})
+        if day in history and history[day] != price:
+            raise ValueError(f'conflicting market history {day} {code}')
+        history[day] = price
+    observed = {}
+    for day, races in official_days:
+        for number, race in races.items():
+            if race.get('racedate') != day or str(race.get('race_no')) != str(number):
+                raise ValueError(f'conflicting result identity {day} R{number}')
+            for row in race['results']:
+                status, started, price = official_start_price(row)
+                if not started:
+                    continue
+                if not str(row.get('horse_no', '')).strip().isdigit():
+                    raise ValueError(f'starter without a number {day} R{number}')
+                code = _code(row.get('horse_name'))
+                if not code:
+                    raise ValueError(f'missing result horse ID {day} R{number}')
+                signature = (str(number), str(row['horse_no']), status, price)
+                if observed.setdefault((day, code), signature) != signature:
+                    raise ValueError(f'duplicate official start {day} {code}')
+                merge(code, day, price)
+    for row in supplements:
+        merge(row.HorseID, row.Date, float(row.Odds))
+    return {'version': 2, 'last_date': max(day for hist in prices.values() for day in hist),
+            'horses': {code: sorted(hist.items()) for code, hist in prices.items()}}
 
 
 def write_market_history(table: dict) -> Path:
@@ -207,7 +295,7 @@ def incident_history_table() -> dict:
         per = rb._incident_by_horse(inc) if inc else None
         for row in race.get("results", []):
             code = rb._code(str(row.get("horse_name") or ""))
-            if not code or not rb._started(row):
+            if not code or not rb._formal_incident_started(row):
                 continue
             horses.setdefault(code, []).append([d, None if per is None else flags(per.get(code, ""))])
     for v in horses.values():
@@ -446,11 +534,54 @@ def write_win_ratings(table: dict) -> Path:
     return p
 
 
-def run_style_table() -> dict:
+def run_style_table(*, profile_archive=None) -> dict:
     """跑法歷史表（EXP-20261116-01 檔位 × 跑法）：每匹馬每仗「第一個沿途位置 ÷ 完成匹數」（同回放 freeze.py 一樣嘅來源同計法）。"""
     sys.path.insert(0, str(REPO / ".agents/skills/hkjc_racing/hkjc_reflector/scripts"))
     import hkjc_history_replay_pit
     df = hkjc_history_replay_pit.load_all_rows_extended()
+    table = _style_rows(df)
+    if profile_archive is None:
+        return table
+    extra = hkjc_history_replay_pit.recover_profile_rows(df, profile_archive)
+    return supplement_run_style(table, extra, df)
+
+
+def supplement_run_style(table, extra, original):
+    """Use observed first positions only in recovered fields with accounted finish places."""
+    from hkjc_history_replay_pit import GAP_DAYS
+    require_gap_coverage(original, extra)
+    skipped, valid = [], []
+    for (day, race), group in extra.groupby(["Date", "RaceNo"]):
+        if day not in GAP_DAYS or group.HorseID.duplicated().any():
+            raise ValueError(f"invalid run style identities {day} R{race}")
+        if ((original.Date == day) & (original.RaceNo == race)).any():
+            raise ValueError(f"partly overlapping run style field {day} R{race}")
+        ranks = sorted(group.Rank.tolist())
+        if any(rank != i and (i == 1 or rank != ranks[i - 2]) for i, rank in enumerate(ranks, 1)):
+            skipped.append([day, int(race)])
+            continue
+        tied = group[group.Rank.duplicated(keep=False)]
+        if not tied.empty and ("FinishTimeSec" not in tied or tied.FinishTimeSec.isna().any()
+                               or tied.groupby("Rank").FinishTimeSec.nunique().ne(1).any()):
+            raise ValueError(f"unconfirmed dead heat {day} R{race}")
+        valid.extend(group.index)
+    add = _style_rows(extra.loc[valid])
+    horses = dict(table["horses"])
+    for code, runs in add["horses"].items():
+        prev = horses.get(code, [])
+        merged = dict(prev)
+        if len(merged) != len(prev):
+            raise ValueError(f"duplicate run style horse {code}")
+        for day, value in runs:
+            if day in merged and merged[day] != value:
+                raise ValueError(f"conflicting run style {day} {code}")
+            merged[day] = value
+        horses[code] = [list(x) for x in sorted(merged.items())]
+    return dict(table, version=2, horses=horses, recovered_days=sorted(GAP_DAYS),
+                incomplete_fields=sorted(skipped))
+
+
+def _style_rows(df):
     df = df[df["Rank"].notna()].copy()
     df["d"] = df["Date"].astype(str).str[:10]
     df["F"] = df.groupby(["d", "RaceNo"])["Rank"].transform("count")

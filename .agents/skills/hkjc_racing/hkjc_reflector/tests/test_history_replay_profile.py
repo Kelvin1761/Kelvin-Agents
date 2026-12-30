@@ -66,3 +66,24 @@ def test_result_fallback_only_uses_strictly_earlier_races():
     index = {"跑得威": [("2021-01-01", "OLD1"), ("2023-01-15", "C127"), ("2023-02-01", "TODAY")]}
     assert rp._prior_id(index, "跑得威", "2023-02-01") == "C127"
     assert rp._prior_id(index, "跑得威", "2021-01-01") is None and rp._prior_id(index, "冇", "2023-02-01") is None
+
+
+def test_archive_exposes_the_same_recorded_fields_as_live(tmp_path, monkeypatch):
+    import gzip
+    import json
+    row = dict(date='01/01/2024', venue_track='沙田草地', pos='3 DH', draw='9',
+               rating='75', actual_wt='126', lbw='1-1/2', win_odds='12.5',
+               trainer='練', going='好', running_pos='3 2 3', finish_time='1.22.36',
+               body_wt='1080', gear='B', distance='1400')
+    path = tmp_path / 'dev.gz'
+    with gzip.open(path, 'wt') as out:
+        out.write(json.dumps(dict(horse_id='HK_2020_A001', runs=[row, dict(row, date='01/12/2023', pos='WX', win_odds='---')]))+'\n')
+    monkeypatch.setattr(rp, 'ARCHIVE', path)
+    rp._archive.cache_clear()
+    try:
+        a, w = rp._scraper('A001')['entries']
+        assert (a['placing'], a['margin_raw'], a['barrier'], a['_win_odds']) == (3, '1-1/2', 9, 12.5)
+        assert (a['trainer'], a['running_positions_raw'], a['gear']) == ('練', '3 2 3', 'B')
+        assert w['placing_raw'] == 'WX' and w['_win_odds'] is None
+    finally:
+        rp._archive.cache_clear()
