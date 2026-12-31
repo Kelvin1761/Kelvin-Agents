@@ -27,7 +27,7 @@ YMAX = {'PTS': 90, 'REB': 40, 'AST': 32, 'FG3M': 18}
 # 打包之後、入隊之前由總指揮填（pack.py 印出）；冇填唔跑。欄數 = EXP-47 108 欄 + 43 個上載新欄（L 25、L2 5、UB 13）。
 EXPECT_ROWS, EXPECT_FIRST, EXPECT_COLS, EXPECT_LAST = 241254, '2014-11-03', 151, '2026-06-13'
 # 最終模型臂：p1 判決出咗之後先填；只有 L 過關先填 ['L']（家族得 L 一個；L1／L2／UB 只報，唔准做最終模型）。
-FINAL_ARMS = None
+FINAL_ARMS = ['L']
 
 # 新欄（同 build.py L1_COLS／L_COLS／L2_COLS／UB_COLS 一字不差；test_absence.py 會對）
 L1 = ['z_minutes_lvacn', 'z_minutes_lvac', 'z_minutes_lvacbig', 'z_minutes_lvacsml', 'z_minutes_lvacgrp']
