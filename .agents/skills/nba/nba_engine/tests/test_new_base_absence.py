@@ -896,3 +896,155 @@ def test_absence_context_only_reads_own_team_list(monkeypatch):
     got = F.absence_context({"injuries": lists, "captured": {t: at.isoformat() for t in lists}, "now": at, "tip": None},
                             [], [], 2099, "2098-12-31", [("AAA", 1), ("BBB", 2)], {}, {})
     assert got["status"] == "available" and seen == [{"AAA": {}}, {"BBB": {"Gary Payton II": "Out"}}]
+
+
+@pytest.mark.parametrize("reason", ["below_15_minutes", "history_lt5"])
+@pytest.mark.parametrize("mode", ["base", "absence", "at_age_limit", "stale", "at_tip", "missing_l"])
+def test_priced_player_outside_population(monkeypatch, reason, mode):
+    from nba_engine import featured
+    odds, package = _setup(monkeypatch)
+    monkeypatch.setenv(new_base.ABSENCE_ENV, "0" if mode == "base" else "1")
+    base = package["new_base"]
+    extra = base["absence"]
+    if mode == "at_age_limit":
+        captured = "2098-12-31T23:29:59+00:00"
+        _with_absence(package, computed="2098-12-31T23:59:59+00:00", captured=captured)
+        extra = base["absence"]
+    if mode == "stale":
+        extra["lists"]["AAA"]["captured_at"] = "2098-12-31T22:29:59Z"
+    if mode == "at_tip":
+        extra["computed_at"] = TIP
+    if mode == "missing_l":
+        del extra["features"]["BBB"]["BBB0"]
+    full, _ = build_legs(odds, package)
+    odds["player_props_two_way"] = {"rebounds": {leg.player: {"5.5": {"over": 1.9, "under": 1.9}} for leg in full}}
+    del base["features"]["AAA"]["AAA0"], extra["features"]["AAA"]["AAA0"]
+    base["missing"] = {"AAA": {"AAA0": reason}}
+    for _ in range(2):
+        estimates = {}
+        legs, _ = build_legs(odds, package, estimates=estimates)
+        mine = [leg for leg in legs if leg.player_id == "AAA0"]
+        assert mine and all(leg.official_source == "excluded" and leg.official_reason == reason
+                            and leg.p_official is None and leg.p_official_new_base is None for leg in mine)
+        assert "AAA0" not in estimates
+        peers = [leg for leg in legs if leg.player_id != "AAA0"]
+        assert peers and all(leg.official_source == ("new_base_absence" if mode in ("absence", "at_age_limit") else "new_base")
+                             for leg in peers)
+        assert [leg.p_final for leg in legs] == [leg.p_final for leg in full]
+        assert [leg.official_fields() for leg in peers] == [leg.official_fields() for leg in full if leg.player_id != "AAA0"]
+        current = featured.candidates(odds, legs, "p_official")
+        assert {c["player"] for c in current} == {leg.player for leg in peers}
+        assert featured.candidates(odds, legs) == featured.candidates(odds, full)
+        single = {"player_props_two_way": {"rebounds": {mine[0].player: {"5.5": {"over": 1.9, "under": 1.9}}}}}
+        assert featured.game_pick(single, legs, "p_official") is None
+        assert featured.backfill_pick(single, legs, [], "p_official", v3=True) is None
+        side = report.sidecar("", odds, package, legs, [], None, {})
+        excluded = [r for r in side["two_way_legs"] if r["player"] == mine[0].player]
+        assert len(excluded) == 2 and all(r["official_reason"] == reason and r["p_official"] is None
+                                          and r["p_final"] is not None for r in excluded)
+        disclosure = featured.base_disclosure({}, side["legs"])
+        assert disclosure["source"] == peers[0].official_source and not disclosure["all_legacy"]
+        assert len(disclosure["excluded_players"]) == 1 and mine[0].player in disclosure["excluded_players"][0]
+
+
+@pytest.mark.parametrize("bad", ["wrong_team", "duplicate_missing", "missing_column", "unknown_reason",
+                                 "model_missing", "missing_m3", "all_excluded"])
+def test_population_exception_never_masks_whole_game_fallback(monkeypatch, bad):
+    odds, package = _setup(monkeypatch)
+    base = package["new_base"]
+    base["missing"] = {"AAA": {"AAA0": "history_lt5"}}
+    del base["features"]["AAA"]["AAA0"]
+    if bad == "wrong_team":
+        base["missing"]["BBB"] = base["missing"].pop("AAA")
+    elif bad == "duplicate_missing":
+        base["missing"]["BBB"] = dict(base["missing"]["AAA"])
+    elif bad == "missing_column":
+        base["features"]["BBB"]["BBB0"] = {}
+    elif bad == "unknown_reason":
+        del base["features"]["BBB"]["BBB0"]
+        base["missing"]["BBB"] = {"BBB0": "history_lt5:unverified"}
+    elif bad == "missing_m3":
+        player = package["players"]["BBB"][0]
+        player["gamelog"] = {**player["gamelog"], "season_log": None}
+    elif bad == "model_missing":
+        monkeypatch.setattr(new_base, "available_model", lambda: (None, "model_unavailable:file_missing"))
+    else:
+        for team, players in base["features"].items():
+            base["missing"].setdefault(team, {}).update(dict.fromkeys(players, "below_15_minutes"))
+            players.clear()
+    legs, _ = build_legs(odds, package)
+    assert legs and all(l.official_source == "legacy" and l.p_final == l.p_official for l in legs)
+
+@pytest.mark.parametrize("bad", ["unknown_missing", "wrong_team", "disputed_exclusion"])
+def test_mixed_game_contradictory_absence_data_falls_back(monkeypatch, bad):
+    odds, package = _setup(monkeypatch)
+    monkeypatch.setenv(new_base.ABSENCE_ENV, "1")
+    base = package["new_base"]
+    extra = base["absence"]
+    del base["features"]["AAA"]["AAA0"], extra["features"]["AAA"]["AAA0"]
+    base["missing"] = {"AAA": {"AAA0": "history_lt5"}}
+    if bad == "unknown_missing":
+        extra["missing"]["BBB"]["BBB0"] = None
+    elif bad == "wrong_team":
+        extra["features"]["AAA"]["BBB0"] = extra["features"]["BBB"]["BBB0"]
+    else:
+        extra["missing"]["AAA"]["AAA0"] = "below_15_minutes"
+    legs, _ = build_legs(odds, package)
+    assert {l.official_source for l in legs if l.player_id == "AAA0"} == {"excluded"}
+    assert {l.official_source for l in legs if l.player_id != "AAA0"} == {"new_base"}
+
+
+def test_excluded_team_still_needs_its_absence_list(monkeypatch):
+    odds, package = _setup(monkeypatch)
+    monkeypatch.setenv(new_base.ABSENCE_ENV, "1")
+    base = package["new_base"]
+    extra = base["absence"]
+    base["missing"]["AAA"] = dict.fromkeys(base["features"].pop("AAA"), "below_15_minutes")
+    extra["missing"]["AAA"] = dict(base["missing"]["AAA"])
+    extra["features"]["AAA"].clear()
+    legs, _ = build_legs(odds, package)
+    assert {l.official_source for l in legs if l.team == "BBB"} == {"new_base_absence"}
+    del extra["lists"]["AAA"]
+    legs, _ = build_legs(odds, package)
+    assert {l.official_source for l in legs if l.team == "AAA"} == {"excluded"}
+    assert {(l.official_source, l.absence_status) for l in legs if l.team == "BBB"} == {
+        ("new_base", "absence:list_missing:AAA")}
+
+
+def test_reapplying_to_existing_legs_replaces_official_fields(monkeypatch):
+    from nba_engine.legs import _apply_official
+    odds, package = _setup(monkeypatch)
+    monkeypatch.setenv(new_base.ABSENCE_ENV, "1")
+    estimates = {}
+    legs, _ = build_legs(odds, package, estimates=estimates)
+    base = package["new_base"]
+    base["missing"] = {"AAA": {"AAA0": "history_lt5"}}
+    del base["features"]["AAA"]["AAA0"], base["absence"]["features"]["AAA"]["AAA0"]
+    for mode in ("1", "0", "broken"):
+        monkeypatch.setenv(new_base.ABSENCE_ENV, mode)
+        if mode == "broken":
+            del base["features"]["BBB"]["BBB0"]
+        _apply_official(legs, package, estimates)
+        fresh_estimates = {}
+        fresh, _ = build_legs(odds, package, estimates=fresh_estimates)
+        assert [l.official_fields() for l in legs] == [l.official_fields() for l in fresh]
+        assert estimates == fresh_estimates
+
+
+def test_original_dev_reconstruction_keeps_whole_game_population(monkeypatch, tmp_path):
+    quality = _load(PATCH.parent / "nba_new_base_live_20261228/live_quality.py", "_quality_population")
+    odds, package = _setup(monkeypatch)
+    base = package["new_base"]
+    base["missing"] = {"AAA": {"AAA0": "below_15_minutes"}}
+    del base["features"]["AAA"]["AAA0"]
+    tip = "2026-11-12T01:00:00Z"
+    odds["event_start_time"] = package["meta"]["date"] = tip
+    package["meta"]["history_date_to"] = "11/10/2026"
+    manifest = {"target_date": "2026-11-12", "created_at": "2026-11-11T22:00:00Z", "game_tags": ["AAA_BBB"], "files": []}
+    for name, value in [("Sportsbet_Odds_AAA_BBB.json", odds), ("nba_game_data_AAA_BBB.json", package)]:
+        raw = json.dumps(value).encode()
+        (tmp_path / name).write_bytes(raw)
+        manifest["files"].append({"name": name, "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()})
+    monkeypatch.setattr(quality.features, "game_context", lambda *a, **kw: base)
+    legs = quality.score_game(tmp_path, manifest, "AAA_BBB", {"AAA": 1, "BBB": 2})
+    assert legs and all(l.p_new_base is None and l.official_source == "legacy" for l in legs.values())

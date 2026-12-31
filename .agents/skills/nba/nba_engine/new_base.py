@@ -35,6 +35,7 @@ ABSENCE_MANIFEST = Path(__file__).with_name("new_base_absence_model.json")
 ABSENCE_EXP = "EXP-20261231-01"
 ABSENCE_CONTRACT = 1
 ABSENCE_SOURCE = "new_base_absence"
+POPULATION_REASONS = frozenset({"below_15_minutes", "history_lt5"})
 
 
 class ModelUnavailable(RuntimeError):
@@ -331,7 +332,7 @@ def _absence_block_reason(package, block, extra):
         return "list_unreadable:computed_at"
     if tip is not None and computed >= tip:
         return "computed_after_tip"
-    for team in block["features"]:
+    for team in block["features"] | block.get("missing", {}):
         entry = lists.get(team)
         if not isinstance(entry, dict) or team not in feats:
             return f"list_missing:{team}"
@@ -357,11 +358,7 @@ def absence_probabilities(package, *, required=None) -> tuple[dict, dict, str | 
         why = _absence_block_reason(package, block, extra)
         if why:
             return {}, {}, f"absence:{why}", None
-        reasons = {str(pid): f"absence:{r}" for team in (extra.get("missing") or {}).values()
-                   for pid, r in team.items() if required is None or str(pid) in required}
-        if reasons:
-            return {}, reasons, "absence:game_missing_features", None
-        dists, reasons, reason, model_id = _probabilities(package, required, available_absence_model, extra["features"])
+        dists, reasons, reason, model_id = _probabilities(package, required, available_absence_model, extra)
         return dists, {pid: f"absence:{r}" for pid, r in reasons.items()}, None if reason is None else f"absence:{reason}", model_id
     except Exception as exc:
         return {}, {}, f"absence:error:{type(exc).__name__}", None
@@ -373,22 +370,36 @@ def _probabilities(package, required, loader, extra):
         return {}, {}, "no_package_features", None               # 舊 package（試上線前封存）
     if block.get("status") != "available":
         return {}, {}, f"package:{block.get('status')}", None
-    if any(not isinstance(block.get(key, {}), dict) for key in ("missing", "features")):
+    if not all(valid_team_maps(block.get(key, {})) for key in ("missing", "features")):
         return {}, {}, "invalid_features", None
-    reasons = {str(pid): str(why) for team in (block.get("missing") or {}).values() if isinstance(team, dict)
-               for pid, why in team.items() if required is None or str(pid) in required}
-    if not valid_team_maps(block.get("missing", {})):
-        return {}, {}, "invalid_features", None
-    if reasons:
+    reasons = {}
+    for team, group in block.get("missing", {}).items():
+        for pid, why in group.items():
+            pid = str(pid)
+            if required is not None and pid not in required:
+                continue
+            if pid in reasons or (required is not None and required[pid] != team):
+                return {}, {}, "conflicting_player_features", None
+            reasons[pid] = str(why)
+    if reasons and (not POPULATION_REASONS.issuperset(reasons.values()) or not any(block.get("features", {}).values())
+                    or (required is not None and required.keys() <= reasons.keys())):
         return {}, reasons, "game_missing_features", None
+    if extra is not None:
+        extra_errors = {pid: str(why) for team, group in extra.get("missing", {}).items() for pid, why in group.items()
+                        if (required is None or pid in required) and
+                        block.get("missing", {}).get(team, {}).get(pid, object()) != why}
+        if extra_errors:
+            return {}, extra_errors, "game_missing_features", None
+        for team, group in extra["features"].items():
+            if any((required is None or pid in required) and pid not in block.get("features", {}).get(team, {})
+                   for pid in group):
+                return {}, {}, "conflicting_player_features", None
     model, failure = loader()
     if failure:
         return {}, reasons, failure, None
     rows, ids = [], []
-    seen = set()
+    seen = set(reasons)
     for team, players in (block.get("features") or {}).items():
-        if not isinstance(players, dict):
-            return {}, {}, "invalid_features", None
         for pid, f in players.items():
             pid = str(pid)
             if required is not None and pid not in required:
@@ -397,7 +408,7 @@ def _probabilities(package, required, loader, extra):
                 return {}, {}, "conflicting_player_features", None
             seen.add(pid)
             if extra is not None:                         # 第二模型：同一個人嘅 102 欄＋L 25 欄
-                more = (extra.get(team) or {}).get(pid)
+                more = (extra["features"].get(team) or {}).get(pid)
                 if not isinstance(more, dict) or not isinstance(f, dict):
                     reasons[pid] = "missing_feature:absence_player"
                     continue
@@ -412,7 +423,7 @@ def _probabilities(package, required, loader, extra):
             ids.append(str(pid))
     if required is not None:
         reasons.update({pid: "not_in_package" for pid in required.keys() - seen})
-    if reasons:
+    if not POPULATION_REASONS.issuperset(reasons.values()):
         return {}, reasons, "game_missing_features", model.model_id
     try:
         import numpy as np

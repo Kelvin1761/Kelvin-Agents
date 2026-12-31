@@ -289,6 +289,8 @@ def _estimate_fields(row, sidecar, leg=None):
     leg = leg or row
     if leg.get('team') and leg['team'] != row.get('team'):
         return {}
+    if row.get('official_source') == 'excluded':
+        return {}
     if row.get('official_source') == 'legacy':
         return {'new_base_unavailable': True}
     block = sidecar.get('new_base_estimates')

@@ -96,7 +96,7 @@ _ABSENCE_EXPLAIN = {"list_superseded": "傷停名單更新咗、未重計", "lis
                     "error": "傷停資料抽取失敗", "game_missing_features": "有盤口球員缺傷停欄"}
 
 
-def fallback_reason(code):
+def fallback_reason(code, *, player="球員"):
     reason = str(code or "")
     if reason.startswith("absence:"):                 # 第二模型退回現行新底
         category, sep, detail = reason[len("absence:"):].partition(":")
@@ -105,7 +105,7 @@ def fallback_reason(code):
     if reason.startswith("package:"):
         reason = reason[len("package:"):]
     explanations = {"history_incomplete": "歷史數據未齊", "no_package_features": "封存包缺少新底資料",
-                    "below_15_minutes": "球員預計上陣少於 15 分鐘", "history_lt5": "球員歷史少於五場",
+                    "below_15_minutes": f"{player}預計上陣少於 15 分鐘", "history_lt5": f"{player}歷史少於五場",
                     "game_missing_features": "有盤口球員缺少特徵或盤口超出模型範圍",
                     "not_m3": "呢條盤口未用 M3", "model_unavailable": "新底模型檔不可用",
                     "prior_unavailable": "往季資料檔不可用", "unsupported_season_type": "新底未支援呢類賽事",
@@ -137,10 +137,13 @@ def base_disclosure(official, legs):
         reasons.discard(None)
         if len(reasons) > 1:
             reasons.discard("game_missing_features")
+    excluded = sorted({fallback_reason(row.get("official_reason"), player=row["player"] + " ") + "，唔評"
+                       for row in legs if row.get("official_source") == "excluded" and row.get("player")})
     absence = absence_fallback(chosen) if source == "new_base" else ""
     return {"source": source, "reason": "、".join(sorted({fallback_reason(r) for r in reasons})),
             "all_legacy": source == "legacy" and bool(legs) and
                           all(row.get("official_source") == "legacy" for row in legs),
+            **({"excluded_players": excluded} if excluded else {}),
             **({"absence_reason": absence} if absence else {})}            # 開關關住永遠冇呢個 key
 
 

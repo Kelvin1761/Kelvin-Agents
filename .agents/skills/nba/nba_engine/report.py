@@ -58,7 +58,7 @@ def _featured_desc(pick: dict) -> str:
 def render(odds, package, legs, combo, quote, diagnostics, paused=None) -> str:
     meta = package.get("meta") or {}
     official = diagnostics.get("featured_official")
-    base = featured.base_disclosure(official, [leg.official_fields() for leg in legs]) if official else {}
+    base = featured.base_disclosure(official, [{"player": leg.player, **leg.official_fields()} for leg in legs]) if official else {}
     out = [f"# 🏀 {odds['away_team']} @ {odds['home_team']} — NBA Wong Choi", "",
            f"> SPORTSBET_LIVE | 賠率擷取 {odds.get('extraction_time')} | 開賽 {odds.get('event_start_time')}",
            f"> season_phase: {meta.get('season_phase')} | roster_season: {meta.get('roster_season')} | "
@@ -93,6 +93,8 @@ def render(odds, package, legs, combo, quote, diagnostics, paused=None) -> str:
             out += [f"> {badge['label']}｜{badge['tooltip']}" + (f"｜{when}" if when else ""), ""]
         elif base["source"] == "legacy":
             out += [f"> 退回舊底：{base['reason']}", ""]
+        if base.get("excluded_players"):
+            out += ["> " + "；".join(base["excluded_players"]), ""]
         if base.get("absence_reason"):                    # 覆核甲 4：冇精選嘅場都要印退回現行新底原因
             out += [f"> {base['absence_reason']}", ""]
     if pick:

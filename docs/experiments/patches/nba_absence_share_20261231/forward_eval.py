@@ -55,6 +55,8 @@ def _validate_pair(over, under):
         raise ValueError("invalid two-way quote")
     if any(over.get(k) != under.get(k) for k in ("team", "player_id", "tip_off", "absence_status")):
         raise ValueError("conflicting two-way identity")
+    if _ref._population_excluded(over, under):
+        return False
     source = over.get("official_source")
     if source not in SOURCES or source != under.get("official_source"):
         raise ValueError("conflicting official sources")
@@ -66,6 +68,7 @@ def _validate_pair(over, under):
             raise ValueError("invalid two-way probabilities")
     if source != "new_base_absence" and over["p_official"] != over["p_official_new_base"]:
         raise ValueError("conflicting fallback probability")
+    return True
 
 
 def _delta(over, result):
@@ -108,6 +111,8 @@ def _day(day, rows, analysis=None):
             pair = sides[pub, key[:-1]]
             previous = pair.setdefault(key[-1], row)
             same = ("price_at_model", "p_official", "p_official_new_base", "official_source", "absence_status", "player_id", "team")
+            if row.get("official_source") == "excluded":
+                same += ("official_reason", "p_final", "p_new_base", "p_new_base_absence", "absence_model_id")
             if any(previous.get(k) != row.get(k) for k in same):
                 contradictions.add((pub, key[:-1]))
     if not trial:
@@ -123,7 +128,8 @@ def _day(day, rows, analysis=None):
         seen.add(key)
         if (pub, key) in contradictions:
             raise ValueError(f"conflicting observations: {key}")
-        _validate_pair(over, under)
+        if not _validate_pair(over, under):
+            continue
         result, inverse = settled.get((*key, "over")), settled.get((*key, "under"))
         tip = _time(over["tip_off"])
         for row in (result, inverse):

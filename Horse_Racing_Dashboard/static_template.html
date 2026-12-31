@@ -4383,9 +4383,11 @@ function nbaOuReview(rows) {
 }
 function nbaFeaturedTrialBadge(day){
  const trial=nbaTrackingFeed().featured_trial;
- const fallbacks=Object.entries(nbaTrackingFeed().featured_bases?.[day]||{}).filter(([,base])=>base.source==='legacy').map(([tag,base])=>`<small>${esc(tag.replace('_','@'))} 退回舊底：${esc(base.reason||'封存未有原因')}</small>`).join('')
-  +Object.entries(nbaTrackingFeed().featured_bases?.[day]||{}).filter(([,base])=>base.source==='new_base'&&base.absence_reason).map(([tag,base])=>`<small>${esc(tag.replace('_','@'))} ${esc(base.absence_reason)}</small>`).join('');
- return fallbacks+(trial&&trial.day===day&&nbaFeaturedRows().some(r=>r.day===day&&nbaNewSource(r.official_source))?` <span class="kind-tag" title="${esc(trial.tooltip)}">${esc(trial.label)}</span>`:'');
+ const bases=Object.entries(nbaTrackingFeed().featured_bases?.[day]||{});
+ const fallbacks=bases.filter(([,base])=>base.source==='legacy').map(([tag,base])=>`<small>${esc(tag.replace('_','@'))} 退回舊底：${esc(base.reason||'封存未有原因')}</small>`).join('')
+  +bases.filter(([,base])=>base.source==='new_base'&&base.absence_reason).map(([tag,base])=>`<small>${esc(tag.replace('_','@'))} ${esc(base.absence_reason)}</small>`).join('');
+ const excluded=bases.flatMap(([tag,base])=>(base.excluded_players||[]).map(text=>`<small>${esc(tag.replace('_','@'))} ${esc(text)}</small>`)).join('');
+ return fallbacks+excluded+(trial&&trial.day===day&&nbaFeaturedRows().some(r=>r.day===day&&nbaNewSource(r.official_source))?` <span class="kind-tag" title="${esc(trial.tooltip)}">${esc(trial.label)}</span>`:'');
 }
 function nbaFeaturedCard(scope,period){
  const rows=nbaFeaturedPeriodRows(period),s=nbaFeaturedStats(rows),forward=nbaTrackingFeed().featured_forward_counts,goal=150,v3=nbaFeaturedRows().some(r=>r.rule==='nba-featured-ou-v3'||r.rule==='nba-featured-ou-backfill-v2'),progress=v3?forward?.featured_v3_points:forward?.featured_v2_rollback,pct=progress==null?0:Math.min(100,progress/goal*100),count=state=>rows.filter(r=>r.state===state).length;

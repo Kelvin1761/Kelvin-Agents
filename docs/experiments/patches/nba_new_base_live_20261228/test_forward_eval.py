@@ -305,6 +305,11 @@ def test_last_player_in_game_needs_final_box_or_a_settlement(tmp_path, monkeypat
     folder.mkdir(parents=True)
     brief = results_brief_for(folder, d)
     base = rows(d)
+    from functools import partial
+    import nba_game_void
+    # 半場／完場轉換用同一個賽日時間，避免真時鐘觸發 48 小時作廢。
+    monkeypatch.setattr(nba_game_void, "game_void_reason",
+                        partial(nba_game_void.game_void_reason, now=forward._time(base[2]["settled_at"])))
     second = [dict(r, game_tag="CCC_DDD", player="No Match") for r in base[:2]]
     (ledger / f"{d}.jsonl").write_text("\n".join(map(json.dumps, base + second)))
     game = {"sydney_date": d, "away": {"team": "CCC"}, "home": {"team": "DDD"}, "status": "Final",
@@ -441,3 +446,23 @@ def test_partial_marker_blocks_forward_result_before_parse(tmp_path):
     path.write_bytes(b'{')
     partial_index_marker(path).touch()
     assert forward._result_games(tmp_path, day) == []
+
+
+@pytest.mark.parametrize("name", ["NEW_BASE_60", "ABSENCE_BASE_60"])
+def test_first_excluded_pair_skips_only_its_line(monkeypatch, name):
+    module = forward if name == forward.TEST else tracker._load(next(t.script for t in tracker.FORWARD_TESTS if t.test == name))
+    monkeypatch.setattr(module, "_verified_settlement", lambda _: True)
+    day = "2027-01-01"
+    scored = _absence_rows(day)
+    pair = [{**r, "player": "Bench", "player_id": "2", "official_source": "excluded", "official_reason": "below_15_minutes",
+             "absence_status": "excluded", "absence_model_id": None, "p_official": None, "p_official_new_base": None,
+             "p_new_base_absence": None} for r in scored[:2]]
+    later = [dict(r, player="Bench", player_id="2", snapshot_id="second",
+                  snapshot_created_at=r["recorded_at"]) for r in scored[:2]]
+    expected = module._day(day, scored)
+    assert expected[1] == 1
+    assert module._day(day, scored + pair + pair + later) == expected
+    for changed in ({"official_reason": "missing_feature"}, {"official_reason": "history_lt5"}, {"p_official": .7},
+                    {"official_source": "legacy"}, {"team": "wrong"}, {"price_at_model": None}):
+        with pytest.raises(ValueError):
+            module._day(day, scored + [pair[0], {**pair[1], **changed}])

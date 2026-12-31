@@ -892,6 +892,14 @@ def test_i493_reuses_whole_game_fallback_even_for_a_nonselected_line(monkeypatch
         {l.player_id: {l.stat: pmf} for l in all_legs}, {}, None, "frozen"))
     assert B.i493_overlay(g, {"A": 1, "B": 2})
     assert all(r["i493"] == model.ms2_prob(r["stat"], r["price"], .7) for r in g["rows"])
+    complete = new_base.game_probabilities
+    probs = complete()[0]
+    outside = all_legs[-1].player_id
+    monkeypatch.setattr(new_base, "game_probabilities", lambda *a, **kw: (
+        {pid: v for pid, v in probs.items() if pid != outside}, {outside: "history_lt5"}, None, "frozen"))
+    assert not B.i493_overlay(g, {"A": 1, "B": 2})
+    assert all(r["i493"] == r["old"] for r in g["rows"])
+    monkeypatch.setattr(new_base, "game_probabilities", complete)
     all_legs[-1].line = 4
     assert not B.i493_overlay(g, {"A": 1, "B": 2})
     assert all(r["i493"] == r["old"] for r in g["rows"])

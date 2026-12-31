@@ -67,7 +67,7 @@ def score_game(path, manifest, tag, teams):
     game = {"season": {"type": 2}, **{s: {"abbreviation": t, "id": teams[t]}
                                      for s, t in (("away", odds["away_team"]), ("home", odds["home_team"]))}}
     package["new_base"] = features.game_context("2026-27", cutoff, day, game, package["players"], offline=True)
-    legs, _ = build_legs(odds, package)
+    legs, _ = build_legs(odds, package, whole_game_base=True)
     if len({leg.p_new_base is not None for leg in legs}) != 1:
         raise ValueError(f"{tag}: missing or mixed game features")
     return {(leg.team, leg.player, leg.stat, leg.line): leg for leg in legs}

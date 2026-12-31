@@ -5902,7 +5902,7 @@ test('NBA 精選 new_base_absence：用 L 原始機率、保留監察標籤、�
   const reason='用緊現行新底（傷停名單過時：CCC）';
   const render=(tab,rows)=>{
     const tracking={status:'valid',records:[],featured_records:rows,featured_trial:{day,label,tooltip},
-      featured_bases:{[day]:{AAA_BBB:{source:'new_base_absence'},CCC_DDD:{source:'new_base',absence_reason:reason}}}};
+      featured_bases:{[day]:{AAA_BBB:{source:'new_base_absence',excluded_players:['Jordan Poole 預計上陣少於 15 分鐘，唔評']},CCC_DDD:{source:'new_base',absence_reason:reason}}}};
     const ui=loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,sports_feed:{sports:{nba:{tracking}}}});
     ui.setNowForTest(Date.parse('2026-12-31T00:00:00Z'));
     ui.setSportsTabForTest(tab);
@@ -5914,6 +5914,7 @@ test('NBA 精選 new_base_absence：用 L 原始機率、保留監察標籤、�
     assert.match(only,/自己模型（唔睇賠率）<\/h5><p>大 9\.5 嘅機會係 <b>70%<\/b>/);
     assert.doesNotMatch(only,/嘅機會係 <b>34%|嘅機會係 <b>55%|參考・未用嚟揀腳/);
     assert.match(only,/用新模型＋傷停名單計/);
+    assert.match(only,/Jordan Poole 預計上陣少於 15 分鐘，唔評/);
     assert.match(only,/leg-why-final">61%/);
     const both=render(tab,[used,fallback]);
     assert.match(both,/CCC@DDD 用緊現行新底（傷停名單過時：CCC）/);

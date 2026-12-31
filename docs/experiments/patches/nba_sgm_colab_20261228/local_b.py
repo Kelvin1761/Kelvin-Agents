@@ -326,10 +326,7 @@ def i493_overlay(game, teams):
         context = F.game_context(
             "2026-27", pkg["meta"]["history_date_to"], day, sides, market_players, offline=True
         )
-    # build_legs may have populated these from the snapshot. Use only this reconstruction.
-    for leg in game["all_legs"]:
-        leg.p_new_base = None
-    _apply_official(game["all_legs"], {"new_base": context})
+    _apply_official(game["all_legs"], {"new_base": context}, whole_game_base=True)
     for row in game["rows"]:
         q = row["leg"].p_new_base
         row["i493"] = row["old"] if q is None else model.ms2_prob(row["stat"], row["price"], q)

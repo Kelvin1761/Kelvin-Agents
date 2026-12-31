@@ -97,6 +97,8 @@ class Leg:
 
     @property
     def p_official(self) -> float | None:
+        if self.official_source == "excluded":
+            return None
         return self._p_official if self._p_official is not None else self.p_final
 
     def official_fields(self, side="over", digits=None):
@@ -278,10 +280,13 @@ def _shadow_distribution(player, players, tip, fit, ratio):
     return pmf, reason or "ok"
 
 
-def _apply_official(legs, package, estimates=None):
-    """齊料先換成場嘅底。舊公式、舊欄同 SGM 一律照原本計。"""
-    # 冇盤或者已剔除嘅名單球員唔影響整場完整性；有計分盤口嘅球員全部都要齊料。
+def _apply_official(legs, package, estimates=None, *, whole_game_base=False):
+    """只准略過訓練母體以外嘅球員，其餘缺料照退底。"""
+    # 只核對有計分盤口嘅球員。
     required = {leg.player_id: leg.team for leg in legs}
+    if estimates is not None:
+        for pid in required:
+            estimates.pop(pid, None)
     if any(required[leg.player_id] != leg.team for leg in legs):
         distributions, reasons, reason, model_id = {}, {}, "conflicting_player_teams", None
     else:
@@ -290,7 +295,14 @@ def _apply_official(legs, package, estimates=None):
     for leg in legs:
         pmf = distributions.get(leg.player_id, {}).get(leg.stat)
         tails.append(new_base.tail(pmf, leg.line) if pmf is not None else None)
-    incomplete = any(p is None for p in tails)
+    # 有分佈先可以局部剔人；全場退底繼續用舊機率。
+    excluded = set()
+    if distributions and not whole_game_base:
+        excluded = {pid for pid, why in reasons.items() if why in new_base.POPULATION_REASONS}
+    incomplete = not distributions or any(
+        p is None or (excluded and leg.live_formula != "m3")
+        for leg, p in zip(legs, tails) if leg.player_id not in excluded
+    )
     # EXP-20261231-01：開關開、而且現行新底齊料先計第二模型；唔齊就成場留喺現行新底（唔係退舊底）
     absence = new_base.absence_enabled()
     a_tails, a_dists, a_reasons, a_reason, a_model_id = [None] * len(legs), {}, {}, "absence:base_unavailable", None
@@ -300,14 +312,20 @@ def _apply_official(legs, package, estimates=None):
         for leg in legs:
             pmf = a_dists.get(leg.player_id, {}).get(leg.stat)
             a_tails.append(new_base.tail(pmf, leg.line) if pmf is not None else None)
-    a_incomplete = any(p is None for p in a_tails)
+    a_incomplete = any(p is None and leg.player_id not in excluded for leg, p in zip(legs, a_tails))
     for leg, p, pa in zip(legs, tails, a_tails):
-        leg.official_source = "legacy"
-        if absence:
-            leg.absence_status = "absence:base_unavailable"
+        leg.official_source, leg.official_reason = "legacy", None
+        leg._p_official = leg.p_new_base = None
+        leg._p_official_new_base = leg.p_new_base_absence = leg.absence_model_id = None
+        leg.absence_status = "absence:base_unavailable" if absence else None
         if incomplete:
             leg.official_reason = reasons.get(leg.player_id) or (
                 "game_missing_features" if distributions else reason)
+            continue
+        if leg.player_id in excluded:
+            leg.official_source, leg.official_reason = "excluded", reasons[leg.player_id]
+            if absence:
+                leg.absence_status = "excluded"
             continue
         leg.p_new_base = p
         formula = leg.live_formula
@@ -336,8 +354,8 @@ def _apply_official(legs, package, estimates=None):
             }
 
 
-def build_legs(odds: dict, package: dict, *, estimates=None) -> tuple[list[Leg], dict]:
-    """All scoreable milestone legs of one game, plus counts of what was skipped and why."""
+def build_legs(odds: dict, package: dict, *, estimates=None, whole_game_base=False) -> tuple[list[Leg], dict]:
+    """All scoreable milestones and skip counts. Frozen 2026 replays use whole_game_base."""
     away, home = odds["away_team"], odds["home_team"]
     season = (package.get("meta") or {}).get("roster_season")
     players = package.get("players") or {}
@@ -469,5 +487,5 @@ def build_legs(odds: dict, package: dict, *, estimates=None) -> tuple[list[Leg],
                 # _shadow_distribution 同 three_point_shadow 保留俾研究／凍結評估用。
                 legs.append(leg)
     if legs and new_base.enabled():
-        _apply_official(legs, package, estimates)
+        _apply_official(legs, package, estimates, whole_game_base=whole_game_base)
     return legs, skipped

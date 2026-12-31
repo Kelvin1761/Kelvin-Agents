@@ -1571,7 +1571,7 @@ def test_estimates_only_enrich_the_same_sealed_sgm_and_featured_slips(tmp_path):
     assert current == old
 
 
-@pytest.mark.parametrize('bad', ['team', 'player_id', 'partial', 'duplicate', 'nonfinite'])
+@pytest.mark.parametrize('bad', ['team', 'player_id', 'partial', 'duplicate', 'nonfinite', 'excluded'])
 def test_estimates_reject_contradictory_or_incomplete_identity_and_values(bad):
     from services.nba_tracking import _why
     row = dict(player='First Player', team='BOS', player_id='1', official_source='new_base')
@@ -1585,6 +1585,8 @@ def test_estimates_reject_contradictory_or_incomplete_identity_and_values(bad):
     elif bad == 'duplicate':
         del row['player_id']
         block['2'] = record
+    elif bad == 'excluded':
+        row.update(official_source='excluded', official_reason='below_15_minutes')
     elif bad == 'partial':
         del record['reb']
     else:

@@ -19,6 +19,7 @@ for directory in (REPO, REPO / ".agents/skills/nba", REPO / "Horse_Racing_Dashbo
     if str(directory) not in sys.path:
         sys.path.insert(0, str(directory))
 
+from nba_engine.new_base import POPULATION_REASONS
 from frozen_specs import NBA
 from frozen_verdict import UNJUDGED, read, write
 from nba_market_ledger import (
@@ -61,6 +62,8 @@ def _current_base_view(row):
         return row
     if not any(key in row for key in ABSENCE_KEYS) and row.get("official_source") != ABSENCE_SOURCE:
         return row                                    # 開關前嘅行：原樣（逐位同之前一樣）
+    if row.get("official_source") == "excluded":
+        return row  # 保留 L 欄，一併核對剔除紀錄。
     view = {k: v for k, v in row.items() if k not in ABSENCE_KEYS}
     current = row.get("p_official_new_base")
     if row.get("official_source") == ABSENCE_SOURCE:
@@ -72,11 +75,33 @@ def _current_base_view(row):
     return view
 
 
+def _population_excluded(over, under):
+    if "excluded" not in (over.get("official_source"), under.get("official_source")):
+        return False
+    reason = over.get("official_reason")
+    if (reason not in POPULATION_REASONS or under.get("official_reason") != reason
+            or over.get("absence_status") != under.get("absence_status")):
+        raise ValueError("conflicting population exclusion")
+    for row in (over, under):
+        if (row.get("official_source") != "excluded" or "p_official" not in row
+                or any(row.get(k) is not None for k in ("p_new_base", "p_official", "p_new_base_absence",
+                                                         "p_official_new_base", "absence_model_id"))
+                or ("absence_status" in row and row["absence_status"] != "excluded")):
+            raise ValueError("invalid excluded observation")
+    a, b = over.get("p_final"), under.get("p_final")
+    if not (_number(a, 0, 1) and _number(b, 0, 1) and abs(a + b - 1) <= .00011):
+        raise ValueError("invalid two-way probabilities")
+    return True
+
+
 def _validate_pair(over, under):
+    """核對雙邊封存。合資格回 True，有效嘅球員剔除回 False。"""
     if not all(_number(r.get("price_at_model"), 1.01) for r in (over, under)):
         raise ValueError("invalid two-way quote")
     if any(over.get(k) != under.get(k) for k in ("team", "player_id", "tip_off")):
         raise ValueError("conflicting two-way identity")
+    if _population_excluded(over, under):
+        return False
     source = over.get("official_source")
     if source not in ("legacy", "new_base") or source != under.get("official_source"):
         raise ValueError("conflicting official sources")
@@ -86,6 +111,7 @@ def _validate_pair(over, under):
             raise ValueError("invalid two-way probabilities")
     if source == "legacy" and over["p_official"] != over["p_final"]:
         raise ValueError("conflicting fallback probability")
+    return True
 
 
 def _check_settlement(result, tip):
@@ -185,6 +211,8 @@ def _day(day, rows, analysis=None):
             side = key[-1]
             previous = pair.setdefault(side, row)
             same = ("price_at_model", "p_final", "p_official", "official_source", "player_id", "team")
+            if row.get("official_source") == "excluded":
+                same += ("official_reason", "p_new_base", *ABSENCE_KEYS)
             if any(previous.get(k) != row.get(k) for k in same):
                 if "p_official" in previous or "p_official" in row:
                     contradictions.add((pub, key[:-1]))
@@ -203,7 +231,8 @@ def _day(day, rows, analysis=None):
         seen.add(key)
         if (pub, key) in contradictions:
             raise ValueError(f"conflicting observations: {key}")
-        _validate_pair(over, under)
+        if not _validate_pair(over, under):
+            continue
         result = settled.get((*key, "over"))
         inverse = settled.get((*key, "under"))
         tip = _time(over["tip_off"])
