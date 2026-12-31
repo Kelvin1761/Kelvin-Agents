@@ -1711,3 +1711,25 @@ console.log(nbaFeaturedTrialBadge(nbaThreeLineDay()));
     empty, mixed = subprocess.check_output([node, '-e', script], text=True).splitlines()
     assert empty.startswith('2026-12-29') and 'MIN@DEN 退回舊底：缺資料' in empty and '試上線' not in empty
     assert 'MIN@DEN' in mixed and '試上線' in mixed
+
+
+@pytest.mark.parametrize('broken', [{'legs': ['invalid']}, {'captured_at': 'bad'}])
+def test_ladbrokes_processing_error_preserves_cached_record(tmp_path, broken):
+    from generate_static import _merge_sports_feed
+    day = '2026-12-05'
+    folder = tmp_path / f'{day} NBA Analysis'
+    folder.mkdir()
+    (folder / 'Ladbrokes_SGM_BAD.json').write_text(json.dumps({
+        'target_date': day, 'tag': 'BAD', 'decision': 'BET', 'odds': 2.5,
+        'captured_at': '2026-12-04T10:00:00+00:00',
+        'event_start_time': '2026-12-05T11:10:00+00:00', 'legs': [{'player': 'A'}],
+    } | broken))
+    identity = f'nba:{day}:BAD:ladbrokes_sgm'
+    old_row = {'id': identity, 'day': day, 'state': 'pending'}
+    fresh = build_tracking([tmp_path], tmp_path, lambda *args, **kwargs: True)
+    result = _merge_sports_feed({'sports': {'nba': {'tracking': {'ladbrokes_records': [old_row], 'ladbrokes_activity': []}}}},
+                                {'sports': {'nba': {'tracking': fresh}}})['sports']['nba']['tracking']
+    assert identity in fresh['ladbrokes_failed_ids']
+    assert identity not in fresh['ladbrokes_read_ids']
+    assert result['ladbrokes_records'] == [old_row]
+    assert f'ladbrokes_unavailable:{day}:Ladbrokes_SGM_BAD.json' in fresh['warnings']

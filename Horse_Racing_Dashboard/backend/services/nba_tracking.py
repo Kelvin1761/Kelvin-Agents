@@ -1030,12 +1030,10 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
                             continue
                         if decision != 'NO_BET' and not valid_bet:
                             continue
-                        try:   # 報價一定要喺開波前（EXP-20261203-41；Sol 2026-12-03）
-                            quoted_at = datetime.fromisoformat(str(data.get('captured_at')).replace('Z', '+00:00'))
-                            tip_at = datetime.fromisoformat(str(data.get('event_start_time')).replace('Z', '+00:00'))
-                            if quoted_at.tzinfo is None or tip_at.tzinfo is None or quoted_at >= tip_at:
-                                continue
-                        except (TypeError, ValueError):
+                        # 報價一定要喺開波前（EXP-20261203-41；Sol 2026-12-03）；時間格式壞咗＝讀取失敗，交外層處理。
+                        quoted_at = datetime.fromisoformat(str(data.get('captured_at')).replace('Z', '+00:00'))
+                        tip_at = datetime.fromisoformat(str(data.get('event_start_time')).replace('Z', '+00:00'))
+                        if quoted_at.tzinfo is None or tip_at.tzinfo is None or quoted_at >= tip_at:
                             continue
                         activity_row = {
                             'id': identity, 'day': day, 'game_tag': tag,
@@ -1090,9 +1088,9 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
                         ladbrokes_activity[identity] = activity_row
                     except (OSError, ValueError, TypeError, AttributeError):
                         warnings.append(f'ladbrokes_unavailable:{day}:{file.name}')
-                        if not read_ok:
-                            ladbrokes_failed_days.add(day)
-                            ladbrokes_failed_ids.add(file_id)
+                        read_ok = False
+                        ladbrokes_failed_days.add(day)
+                        ladbrokes_failed_ids.add(file_id)
                     finally:
                         if read_ok:
                             ladbrokes_read_ids.add(file_id)

@@ -51,7 +51,9 @@ import sys
 import tempfile
 import time
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
+from urllib.parse import unquote
 
 LOCK_NAME = ".wongchoi_code_update.lock"
 FETCH_TIMEOUT = 120
@@ -283,6 +285,52 @@ def self_update(root: Path) -> str:
         return _warn(f"用唔到更新鎖或者 repo（{root / LOCK_NAME}：{type(exc).__name__}）—— 今次用現有版本")
 
 
+def _rolled_back_target(root: Path, target: str) -> bool:
+    """只攔本工作區已退版嘅目標；較後成功啟用會解除。"""
+    skills = str(Path(__file__).resolve().parents[1] / "skills")
+    if skills not in sys.path:
+        sys.path.insert(0, skills)
+    state = Path(os.environ.get("WONGCHOI_CONTROL_STATE_ROOT", Path.home() / "WongChoiData" / "WongChoiControl"))
+    folder = state / "release-events"
+    try:
+        from shared_wong_choi.release_events import ReleaseEventStore
+
+        store = ReleaseEventStore(folder)
+        events = []
+        for directory in folder.iterdir():
+            if not directory.is_dir() or target[:12] not in unquote(directory.name):  # release_id 內含 commit 頭 12 位
+                continue
+            records = store.list(unquote(directory.name))
+            if len(records) != sum(item.suffix == ".json" for item in directory.iterdir()):
+                raise ValueError(f"部分啟用記錄校驗失敗：{directory.name}")
+            events.extend(records)
+        relevant = []
+        for event in events:
+            if event.get("commit") != target or event.get("event_type") not in ("activation_failed", "activation_succeeded"):
+                continue
+            stamp = datetime.fromisoformat(event["created_at"])
+            if stamp.utcoffset() is None:
+                raise ValueError("啟用記錄時間冇時區")
+            if event["event_type"] == "activation_succeeded":
+                if any(item.get("root") == str(root.resolve()) and item.get("after") == target
+                       for item in event.get("detail", {}).get("sync", [])):
+                    relevant.append((stamp, False))
+            elif any(item.get("root") == str(root.resolve()) and item.get("before") == target
+                     and item.get("after") != target and item.get("status") == "rolled_back"
+                     for item in event.get("detail", {}).get("rollback", [])):
+                relevant.append((stamp, True))
+        if not relevant:
+            return False
+        latest = max(stamp for stamp, _ in relevant)
+        states = {blocked for stamp, blocked in relevant if stamp == latest}
+        if len(states) != 1:
+            raise ValueError("同一時間嘅啟用記錄互相矛盾")
+        return states.pop()
+    except Exception as exc:  # 包括共用模組壞咗：寧願照常更新，否則追唔到修正版。
+        _warn(f"讀唔到退版記錄（{type(exc).__name__}: {exc}）—— 照常更新")
+        return False
+
+
 def _fast_forward(root: Path) -> str:
     counts = _git(root, "rev-list", "--left-right", "--count", "HEAD...origin/main")
     parts = (counts.stdout or "").split()
@@ -293,6 +341,7 @@ def _fast_forward(root: Path) -> str:
     except ValueError:
         return _warn("讀唔到同 origin/main 嘅差距 —— 今次用現有版本")
 
+    target = _rev_parse(root, "origin/main")  # 檢查同合併用同一個版本。
     warning = ""
     if behind == 0:
         _forget_deferral(root)  # 已經包含 origin/main。
@@ -301,9 +350,11 @@ def _fast_forward(root: Path) -> str:
             f"production branch 已分叉（ahead {ahead} / behind {behind}），"
             "唔會自動 fast-forward；要人手合併 origin/main"
         )
+    elif _rolled_back_target(root, target):
+        warning = _warn("目標版本曾經啟用失敗並退版 —— 今次維持現有版本")
     elif not should_defer(root):
         try:
-            merged = _git(root, "merge", "--ff-only", "--quiet", "origin/main",
+            merged = _git(root, "merge", "--ff-only", "--quiet", target,
                           timeout=MERGE_TIMEOUT)
         except subprocess.SubprocessError as exc:
             return _warn(f"fast-forward 出事（{type(exc).__name__}）—— 今次用現有版本")

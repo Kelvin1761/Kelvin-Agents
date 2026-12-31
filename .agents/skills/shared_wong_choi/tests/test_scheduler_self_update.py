@@ -665,3 +665,84 @@ def test_missing_git_does_not_crash_the_index_lock_report(tmp_path: Path, monkey
         raise FileNotFoundError(2, "No such file", "git")
     monkeypatch.setattr(M, "_rev_parse", no_git)
     assert M.index_lock_report(tmp_path) == ""
+
+
+def test_rolled_back_target_is_not_reinstalled(tmp_path, monkeypatch):
+    from shared_wong_choi.release_events import ReleaseEventStore
+
+    origin = _repo(tmp_path / "origin")
+    work = _clone(origin, tmp_path / "work")
+    _commit(origin, "failed\n")
+    subprocess.run(["git", "-C", str(work), "fetch", "--quiet", "origin"], check=True)
+    target = subprocess.check_output(["git", "-C", str(work), "rev-parse", "origin/main"], text=True).strip()
+    state = tmp_path / "control"
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(state))
+    monkeypatch.setattr(M, "should_defer", lambda root: False)
+    ReleaseEventStore(state / "release-events").append(
+        release_id=f"wc-release:{target[:12]}:1", commit=target, event_type="activation_failed", actor="test",
+        detail={"rollback": [{"root": str(work.resolve()), "before": target,
+                              "after": subprocess.check_output(["git", "-C", str(work), "rev-parse", "HEAD"], text=True).strip(),
+                              "status": "rolled_back"}]})
+    assert "退" in M._fast_forward(work)
+    assert (work / "f.txt").read_text() == "one\n"
+
+
+def test_rollback_records_and_retry_boundaries(tmp_path, monkeypatch, capsys):
+    from datetime import datetime, timedelta, timezone
+    from shared_wong_choi.release_events import ReleaseEventStore
+
+    root = _repo(tmp_path / "work")
+    state = tmp_path / "control"
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(state))
+    target = "a" * 40
+    rid = f"wc-release:{target[:12]}:1"
+    assert not M._rolled_back_target(root, target)
+    assert "讀唔到退版記錄" in capsys.readouterr().err
+    store = ReleaseEventStore(state / "release-events")
+    now = datetime(2027, 1, 1, tzinfo=timezone.utc)
+    detail = {"rollback": [{"root": str(root.resolve()), "before": target,
+                            "after": "b" * 40, "status": "rolled_back"}]}
+    store.append(release_id=rid, commit=target, event_type="activation_failed", actor="test", detail=detail, created_at=now)
+    assert M._rolled_back_target(root, target)
+    assert M._rolled_back_target(root, target)  # 重跑仍然攔截
+    assert not M._rolled_back_target(root, "c" * 40)
+    assert not M._rolled_back_target(tmp_path / "other", target)
+    store.append(release_id=rid, commit=target, event_type="activation_succeeded", actor="test", created_at=now + timedelta(microseconds=1),
+                 detail={"sync": [{"root": str(tmp_path / "other"), "after": target}]})
+    assert M._rolled_back_target(root, target)  # 其他工作區成功唔解除
+    store.append(release_id=rid, commit=target, event_type="activation_succeeded", actor="test", created_at=now + timedelta(microseconds=2),
+                 detail={"sync": [{"root": str(root.resolve()), "after": target}]})
+    assert not M._rolled_back_target(root, target)
+    store.append(release_id=rid + "b", commit=target, event_type="activation_failed", actor="test", detail=detail, created_at=now + timedelta(microseconds=2))
+    assert not M._rolled_back_target(root, target)
+    assert "矛盾" in capsys.readouterr().err
+    store.append(release_id=rid, commit=target, event_type="activation_failed", actor="test", detail=detail, created_at=now + timedelta(microseconds=3))
+    assert M._rolled_back_target(root, target)
+    locked = next(d for d in (state / "release-events").iterdir() if d.name.endswith("b"))
+    locked.chmod(0)
+    try:
+        assert not M._rolled_back_target(root, target)  # 夾讀唔到就放行兼警告
+        assert "讀唔到退版記錄" in capsys.readouterr().err
+    finally:
+        locked.chmod(0o755)
+    next(store_dir for store_dir in (state / "release-events").iterdir()).joinpath("broken.json").write_text("{")
+    assert not M._rolled_back_target(root, target)
+    assert "校驗失敗" in capsys.readouterr().err
+
+
+def test_new_commit_after_rollback_updates(tmp_path, monkeypatch):
+    from shared_wong_choi.release_events import ReleaseEventStore
+    origin = _repo(tmp_path / "origin")
+    work = _clone(origin, tmp_path / "work")
+    _commit(origin, "failed\n")
+    failed = subprocess.check_output(["git", "-C", str(origin), "rev-parse", "HEAD"], text=True).strip()
+    state = tmp_path / "control"
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(state))
+    monkeypatch.setattr(M, "should_defer", lambda root: False)
+    ReleaseEventStore(state / "release-events").append(
+        release_id=f"wc-release:{failed[:12]}:1", commit=failed, event_type="activation_failed", actor="test",
+        detail={"rollback": [{"root": str(work.resolve()), "before": failed, "after": "b" * 40, "status": "rolled_back"}]})
+    _commit(origin, "fixed\n")
+    subprocess.run(["git", "-C", str(work), "fetch", "--quiet", "origin"], check=True)
+    assert M._fast_forward(work) == ""
+    assert (work / "f.txt").read_text() == "fixed\n"
