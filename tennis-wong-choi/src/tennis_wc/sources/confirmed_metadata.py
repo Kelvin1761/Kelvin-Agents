@@ -292,6 +292,21 @@ CONFIRMED_TOURNAMENTS: tuple[ConfirmedTournamentMeta, ...] = (
         source_note="WTA 500 grass, Bad Homburg",
         aliases=("Bad Homburg Open", "Bad Homburg", "WTA Bad Homburg"),
     ),
+    # United Cup 2027：男女混合團體賽，ATP／WTA 各一條；level 跟 _NAME_LEVEL_RULES 嘅 TEAM_EVENT。
+    # 兩地（Perth RAC Arena／Sydney Ken Rosewall Arena）室內外說法不一，indoor_outdoor 留 None。
+    *(ConfirmedTournamentMeta(
+        tour=tour,
+        tournament_name="United Cup",
+        level="TEAM_EVENT",
+        surface="Hard",
+        indoor_outdoor=None,
+        source_url="https://www.unitedcup.com/en/about/overview",
+        source_note="United Cup 2027, 1–10 Jan, Perth + Sydney, hard; also "
+                    "https://atptour.com/en/news/united-cup-2027-history-draw-schedule",
+        aliases=("United Cup",),
+        valid_from="2027-01-01",
+        valid_until="2027-01-10",
+    ) for tour in ("ATP", "WTA")),
 )
 
 
@@ -385,6 +400,8 @@ def confirmed_competition_meta(competition: str | None, tour: str | None = None,
             if same_tour:
                 return same_tour[0]
             continue
+        if bucket[0].level == "TEAM_EVENT" and len({meta.tour for meta in bucket}) > 1:
+            return None  # 男女混合團體賽：冇 tour 就唔揀邊個，tour 要由場次自己定
         return bucket[0]
     return None
 
@@ -456,6 +473,7 @@ def backfill_confirmed_metadata_for_date(match_date: str) -> dict:
     now = utc_now()
     applied = []
     with get_connection() as conn:
+        infer_team_event_singles_tour(conn, match_date, now)
         tournament_rows = conn.execute(
             """
             SELECT DISTINCT t.id AS tournament_id, t.name AS tournament_name, m.tour AS match_tour
@@ -530,16 +548,17 @@ def backfill_confirmed_metadata_for_date(match_date: str) -> dict:
                     now,
                 ),
             )
-            conn.execute(
-                """
-                UPDATE matches
-                SET tour = ?, updated_at = ?
-                WHERE match_date = ?
-                  AND tournament_id = ?
-                  AND (tour IS NULL OR tour = '' OR tour = 'UNKNOWN')
-                """,
-                (resolved_tour, now, match_date, int(row["tournament_id"])),
-            )
+            if level != "TEAM_EVENT":      # 團體賽男女混合：tour 只可以逐場推斷
+                conn.execute(
+                    """
+                    UPDATE matches
+                    SET tour = ?, updated_at = ?
+                    WHERE match_date = ?
+                      AND tournament_id = ?
+                      AND (tour IS NULL OR tour = '' OR tour = 'UNKNOWN')
+                    """,
+                    (resolved_tour, now, match_date, int(row["tournament_id"])),
+                )
             applied.append(
                 {
                     "tournament": name,
@@ -575,6 +594,28 @@ def backfill_confirmed_metadata_for_date(match_date: str) -> dict:
         "rounds_from_qualifier_label": len(qualifier_rows) if "qualifier_rows" in locals() else 0,
         "purged_tennisdata_levels": purged,
     }
+
+
+def infer_team_event_singles_tour(conn, match_date: str, now: str) -> int:
+    """團體賽（United Cup 等）單打 tour=UNKNOWN：兩名球員官方排名 tour（`ranking_tour`）一致先用；
+    唔一致／未知／雙打照舊 UNKNOWN。其他賽事唔郁。"""
+    from tennis_wc.sources.identity import ranking_tour
+    rows = conn.execute("""
+        SELECT m.id, t.name, m.player_a_id, m.player_b_id, pa.name AS a_name, pb.name AS b_name
+        FROM matches m JOIN tournaments t ON t.id = m.tournament_id
+        JOIN players pa ON pa.id = m.player_a_id JOIN players pb ON pb.id = m.player_b_id
+        WHERE m.match_date = ? AND (m.tour IS NULL OR m.tour = '' OR m.tour = 'UNKNOWN')
+    """, (match_date,)).fetchall()
+    updated = 0
+    for r in rows:
+        nh = sportsbet_name_competition_meta(r["name"], None)  # 名有 Doubles 會回 None
+        if not nh or nh["level"] != "TEAM_EVENT" or "/" in f"{r['a_name'] or ''}{r['b_name'] or ''}":
+            continue
+        tours = {ranking_tour(conn, r["player_a_id"]), ranking_tour(conn, r["player_b_id"])}
+        if len(tours) == 1 and tours <= {"ATP", "WTA"}:
+            conn.execute("UPDATE matches SET tour = ?, updated_at = ? WHERE id = ?", (tours.pop(), now, r["id"]))
+            updated += 1
+    return updated
 
 
 def purge_mismatched_tennisdata_levels(conn) -> int:

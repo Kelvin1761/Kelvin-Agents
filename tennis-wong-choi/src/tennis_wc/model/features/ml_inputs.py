@@ -157,6 +157,8 @@ def table_row(conn, a, b, day, surface, level, rnd, fmt, tour, *, snapshot=None,
     z_rating_model（舊公式 logit）A 唔用，唔放入去，免得有人當輸入。"""
     surface = (surface or "").strip().lower() or None
     level = (level or "UNKNOWN").upper()
+    # 訓練表團體賽（United Cup 等）經 ingest_sackmann._normalise_level 一律係 UNKNOWN，manifest tiers 冇 TEAM_EVENT。
+    level = "UNKNOWN" if level == "TEAM_EVENT" else level
     v2 = v2_probabilities(conn, a, b, day, surface)
     if v2 is None:
         return None

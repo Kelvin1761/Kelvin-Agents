@@ -7,7 +7,7 @@ from typing import Any
 
 from tennis_wc.store.markets import current_market_clause, book_listing_clause
 from tennis_wc.sources.fixture_versions import active_fixture_clause
-from tennis_wc.sources.confirmed_metadata import curated_row_applies, historical_fixture_surface
+from tennis_wc.sources.confirmed_metadata import curated_row_applies, historical_fixture_surface, is_doubles_competition
 from tennis_wc.store.db import get_connection
 from tennis_wc.model.history import active_clause
 from tennis_wc.store.ranking_reads import PUBLISHED_RANKING_SOURCES, RankingReader
@@ -549,6 +549,9 @@ def _ml_alone_inputs(match: dict, context: dict, as_of_date, *, as_of: str | Non
         def value(key):
             item = context.get(key)
             return item.get("value") if isinstance(item, dict) else item
+        names = [str((snapshot or {}).get(k, {}).get("name") or "") for k in ("player_a", "player_b")]
+        if is_doubles_competition(value("tournament")) or any("/" in n for n in names):
+            return {"missing": "雙打唔用新模型"}
         surface = value("surface")
         tour = match.get("tour") or value("tour")
         source = "match_context"
