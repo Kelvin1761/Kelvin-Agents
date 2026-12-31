@@ -44,16 +44,64 @@ def sydney_day(odds: dict, package: dict) -> str:
 
 NEW_BASE_LABEL = "試上線・forward 監察中"
 NEW_BASE_TOOLTIP = "比舊底準：−0.00063 [−0.00124,+0.00001]，未證明贏到莊家"
+# EXP-20261231-01（WC_NBA_ABSENCE_BASE=1）：唯一一份標籤定義；report／run／Telegram 卡／dashboard 一律 import 呢度
+ABSENCE_SOURCE = "new_base_absence"                   # 同 new_base.ABSENCE_SOURCE（測試核對）
+ABSENCE_LABEL = "新模型＋傷停名單（試上線・監察中）"
+ABSENCE_TOOLTIP = ("按賽前傷停名單估隊友空出嘅上場時間、出手、籃板；歷史五季準過之前新底"
+                   "（−0.00111 [−0.00130,−0.00093]，模擬名單）；未證明贏莊家")
+ABSENCE_FALLBACK = "用緊現行新底"
+
+
+def absence_list_time(package) -> str | None:
+    """覆核甲 3：L 用嘅係計分嗰刻嘅賽前名單（19:00／21:00／朝早更新都得），唔一定係 21:00。
+    有名單時間就回「傷停名單 MM-DD HH:MM 悉尼」（兩隊取最遲）；冇／讀唔到 = None。只顯示。"""
+    try:
+        from nba_availability import aware_time
+        meta = ((package.get("meta") or {}).get("availability") or {})
+        times = [aware_time(v) for v in (meta.get("team_captured_at") or {}).values()]
+        if meta.get("status") != "verified" or not times or any(t is None for t in times):
+            return None
+        return "傷停名單 " + max(times).astimezone(ZoneInfo("Australia/Sydney")).strftime("%m-%d %H:%M") + " 悉尼"
+    except (AttributeError, TypeError, ValueError, ImportError):
+        return None
+
+
+def trial_badge(rows):
+    """{label, tooltip} 或 None。rows 有用傷停名單新模型 → 嗰個標籤；有現行新底 → 現行標籤；全部舊底 → None。"""
+    sources = {row.get("official_source") for row in rows if isinstance(row, dict)}
+    if ABSENCE_SOURCE in sources:
+        return {"label": ABSENCE_LABEL, "tooltip": ABSENCE_TOOLTIP}
+    if "new_base" in sources:
+        return {"label": NEW_BASE_LABEL, "tooltip": NEW_BASE_TOOLTIP}
+    return None
 
 
 def probability_label(trial):
-    if trial:
+    """trial：True／"new_base" = 現行新底；"new_base_absence" = 傷停名單新模型；其他 = 原有。"""
+    if trial == ABSENCE_SOURCE:
+        return "大細盤精選：市場＋新模型＋傷停名單（缺名單時用現行新底，再缺資料時用原有機率）"
+    if trial is True or trial == "new_base":
         return "大細盤精選：市場＋新模型（缺資料時用原有機率）"
     return "大細盤精選：原有里程碑模型（按分鐘資料用 MS4／MS3／MS2，缺資料時用 MS 或 C）"
 
 
+_ABSENCE_EXPLAIN = {"list_superseded": "傷停名單更新咗、未重計", "list_missing": "冇傷停名單",
+                    "list_unreadable": "傷停名單讀唔到", "list_stale": "傷停名單過時", "list_after_capture": "傷停名單時間不符",
+                    "list_after_tip": "傷停名單喺開波後", "computed_after_tip": "開波後先計", "name_missing": "名單對唔到球員",
+                    "contract_mismatch": "傷停資料版本唔啱", "base_changed": "新底資料有變、未重計",
+                    "base_refresh_failed": "傷停資料補算失敗", "base_unavailable": "現行新底未齊",
+                    "missing_feature": "球員缺傷停欄", "invalid_features": "傷停資料格式壞",
+                    "invalid_distributions": "新模型輸出無效", "score_error": "新模型計算失敗", "not_in_package": "球員唔喺封存包",
+                    "model_unavailable": "傷停新模型檔不可用", "no_package_features": "封存包冇傷停資料",
+                    "error": "傷停資料抽取失敗", "game_missing_features": "有盤口球員缺傷停欄"}
+
+
 def fallback_reason(code):
     reason = str(code or "")
+    if reason.startswith("absence:"):                 # 第二模型退回現行新底
+        category, sep, detail = reason[len("absence:"):].partition(":")
+        text = _ABSENCE_EXPLAIN.get(category) or fallback_reason(reason[len("absence:"):])
+        return f"{ABSENCE_FALLBACK}（{text}{'：' + detail if sep and category in _ABSENCE_EXPLAIN else ''}）"
     if reason.startswith("package:"):
         reason = reason[len("package:"):]
     explanations = {"history_incomplete": "歷史數據未齊", "no_package_features": "封存包缺少新底資料",
@@ -67,12 +115,21 @@ def fallback_reason(code):
     return f"{text}（{detail}）" if sep else text
 
 
+def absence_fallback(rows):
+    """開關開咗而用緊現行新底嘅行 → 中文原因（去重）；開關關住（冇 absence_status）或者全部用 L → ""。"""
+    reasons = sorted({fallback_reason(row["absence_status"]) for row in rows
+                      if isinstance(row, dict) and row.get("official_source") == "new_base"
+                      and isinstance(row.get("absence_status"), str) and row["absence_status"] != "used"})
+    return "、".join(reasons)
+
+
 def base_disclosure(official, legs):
     """Use the selected leg for the card, and every scoreable leg for a whole-game outage."""
     picks = official.get("featured") or official.get("featured_backfill") or []
     chosen = picks[:1] or legs
     sources = {row.get("official_source") for row in chosen}
-    source = "new_base" if "new_base" in sources else "legacy" if sources == {"legacy"} else "unknown"
+    source = (ABSENCE_SOURCE if ABSENCE_SOURCE in sources else "new_base" if "new_base" in sources
+              else "legacy" if sources == {"legacy"} else "unknown")
     reasons = {row.get("official_reason") for row in chosen if row.get("official_source") == "legacy"}
     if "game_missing_features" in reasons:
         # Other players' legs often carry the underlying player-level cause.
@@ -80,9 +137,11 @@ def base_disclosure(official, legs):
         reasons.discard(None)
         if len(reasons) > 1:
             reasons.discard("game_missing_features")
+    absence = absence_fallback(chosen) if source == "new_base" else ""
     return {"source": source, "reason": "、".join(sorted({fallback_reason(r) for r in reasons})),
             "all_legacy": source == "legacy" and bool(legs) and
-                          all(row.get("official_source") == "legacy" for row in legs)}
+                          all(row.get("official_source") == "legacy" for row in legs),
+            **({"absence_reason": absence} if absence else {})}            # 開關關住永遠冇呢個 key
 
 
 def official_card_fields(payload):
@@ -123,6 +182,9 @@ def candidates(odds: dict, legs: list, prob: str = "p_final") -> list[dict]:
                         "edge": round(p_model - fair, 4), "milestone_line": leg.line,
                         **({"official_source": leg.official_source, "official_reason": leg.official_reason,
                             "ev": round(p_model * price - 1, 4)} if prob == "p_official" else {}),
+                        # EXP-20261231-01：開關開咗先有（顯示退回原因用）；關住時呢行一個 key 都唔加
+                        **({"absence_status": leg.absence_status}
+                           if prob == "p_official" and getattr(leg, "absence_status", None) is not None else {}),
                     })
     return out
 

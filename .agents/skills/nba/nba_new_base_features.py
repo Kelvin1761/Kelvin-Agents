@@ -259,6 +259,212 @@ class History:
         return (None, f'missing_feature:{bad}') if bad else (f, None)
 
 
+# ── EXP-20261231-01 L 臂：21:00 傷停名單 → 預計空出份額（25 欄）─────────────────────────
+# 核心計法只有呢一份。研究表 docs/experiments/patches/nba_absence_share_20261231/build.py（封存證據，唔改）
+# 嘅 Builder.regulars／listed 同 export_list_2100.py 嘅 nk／status／對名，由 tests/test_new_base_absence.py
+# 用同一輸入逐格對。常數改任何一個 = 新實驗。
+ABSENCE_EXP = "EXP-20261231-01"
+ABSENCE_CONTRACT = 1
+L_WINDOW, L_REG_MIN, L_REG_APPS = 10, 12.0, 3
+L_BOX = ('MIN', 'PTS', 'REB', 'OREB', 'DREB', 'AST', 'FG3M', 'FG3A', 'FGA', 'FTA', 'TOV', 'LOAD')
+L_KEY = dict(pts='PTS', reb='REB', oreb='OREB', dreb='DREB', ast='AST', fg3a='FG3A', fg3m='FG3M', load='LOAD')
+L_SHARE = ('pts', 'reb', 'oreb', 'dreb', 'ast', 'fg3a', 'load')
+L_DELTA = ('pts', 'reb', 'ast', 'load')
+LIST_TABLE = {(True, 'Out'): (308, 44), (True, 'DTD'): (36, 62), (True, 'none'): (99, 151),
+              (False, 'Out'): (44, 1), (False, 'DTD'): (56, 82), (False, 'none'): (199, 3626)}
+LIST_STATUSES = ('Out', 'DTD', 'none')
+P_OUT = {k: o / (o + p) for k, (o, p) in LIST_TABLE.items()}        # P(今場缺陣｜上一場缺陣?, 21:00 名單)
+L_GROUP = {'G': 'sml', 'F': 'big', 'C': 'big'}
+L1_COLS = ['z_minutes_lvacn', 'z_minutes_lvac', 'z_minutes_lvacbig', 'z_minutes_lvacsml', 'z_minutes_lvacgrp']
+L_COLS = (L1_COLS + [f'z_usage_lvac_{s}' for s in L_SHARE] + [f'z_usage_lvacgrp_{s}' for s in L_SHARE]
+          + ['z_minutes_ldelta', 'z_minutes_ldeltagrp'] + [f'z_usage_ldelta_{s}' for s in L_DELTA])
+
+
+def list_key(s):
+    """export_list_2100.nk：名正規化（去重音、去 Jr/Sr/II…、只留 a-z）。"""
+    import re
+    import unicodedata
+    return re.sub(r'[^a-z]', '', re.sub(r'\b(jr|sr|ii|iii|iv)\b\.?', '',
+                                        unicodedata.normalize('NFKD', s).encode('ascii', 'ignore').decode().lower()))
+
+
+def list_status(v):
+    """export_list_2100.status：out|susp|doubt → Out；day|quest|prob → DTD；其餘 → none。"""
+    import re
+    v = str(v)
+    return 'Out' if re.search('out|susp|doubt', v, re.I) else ('DTD' if re.search('day|quest|prob', v, re.I) else 'none')
+
+
+def list_statuses(injuries: dict, past: dict) -> dict:
+    """export_list_2100 對名：injuries = package["injuries"]（兩隊合埋，後面蓋前面）；past = {athlete_id: 名}
+    （該隊 game_day 前上過陣嘅人，名 = 最後一次）。冇列 = none；同隊同名兩個人都當 none。"""
+    inj = {list_key(k): list_status(v) for tm in injuries.values() if isinstance(tm, dict) for k, v in tm.items()}
+    names = defaultdict(int)
+    for n in past.values():
+        names[list_key(n)] += 1
+    out = {}
+    for aid, name in past.items():
+        k = list_key(name)
+        out[aid] = 'none' if names[k] > 1 else inj.get(k, 'none')
+    return out
+
+
+def past_names(records, team_id: int, day: str) -> dict:
+    """{athlete_id: 名}：team_id 喺 day 之前有上場（分鐘 > 0）嘅人，名取日子最後嗰次。只讀 box 身份，唔讀數據。"""
+    out = {}
+    for r in sorted((r for r in records if not _missing(r.get("MIN")) and float(r["MIN"]) > 0
+                     and str(r.get("date"))[:10] < day and int(r["team_id"]) == int(team_id)),
+                    key=lambda r: (str(r["date"])[:10], int(r["game_id"]))):
+        out[int(r["athlete_id"])] = str(r.get("name") or "")
+    return out
+
+
+class AbsenceHistory:
+    """build.py Builder（真名單模式）嘅 L 部分：add_day 逐日餵（日子遞增），features 只睇已收嘅日子。"""
+
+    def __init__(self):
+        self.team_games = defaultdict(list)    # (team_id, season) -> [dict(gid, date, box={pid: {stat: v}})]
+        self.logs = defaultdict(list)          # pid -> [dict(team, pos)]
+        self.last_day = ''
+
+    @staticmethod
+    def box(r):
+        out = {k: float(r[k]) for k in L_BOX if k != 'LOAD'}
+        out['LOAD'] = out['FGA'] + .44 * out['FTA'] + out['TOV']
+        return {k: out[k] for k in L_BOX}
+
+    def add_day(self, rows):
+        if not rows:
+            return
+        day = rows[0]['date']
+        if any(r['date'] != day for r in rows) or day <= self.last_day:
+            raise ValueError('add_day 要一日一次、日子遞增')
+        games = defaultdict(dict)
+        for r in rows:
+            games[r['team_id'], r['season'], r['game_id']][r['athlete_id']] = self.box(r)
+        for (team, season, gid), box in sorted(games.items(), key=lambda kv: (str(kv[0][2]), str(kv[0][0]))):
+            self.team_games[team, season].append(dict(gid=gid, date=day, box=box))
+        for r in sorted(rows, key=lambda r: (str(r['game_id']), str(r['athlete_id']))):
+            self.logs[r['athlete_id']].append(dict(team=r['team_id'], pos=r['pos']))
+        self.last_day = day
+
+    def regulars(self, team, season, pid):
+        """主力 = 本季幫呢隊最近 10 次上陣（最少 3 次）平均 ≥12 分鐘，而且之後冇幫第二隊打過（build.py 原句）。"""
+        games = self.team_games.get((team, season), [])
+        apps = defaultdict(list)
+        for g in games:
+            for a, st in g['box'].items():
+                apps[a].append(st)
+        reg = {}
+        for a, xs in apps.items():
+            xs = xs[-L_WINDOW:]
+            if len(xs) < L_REG_APPS or sum(x['MIN'] for x in xs) / len(xs) < L_REG_MIN:
+                continue
+            if self.logs[a][-1]['team'] != team:
+                continue
+            reg[a] = {k: sum(x[k] for x in xs) / len(xs) for k in L_BOX}
+        recent = games[-L_WINDOW:]
+        tot = {k: sum(sum(st[k] for st in g['box'].values()) for g in recent) / len(recent) for k in L_BOX} if recent else {}
+        return {a: v for a, v in reg.items() if a != pid}, tot
+
+    def pos(self, a):
+        return self.logs[a][-1]['pos']
+
+    def listed(self, reg, tot, last, status, mypos):
+        """Σ P(今場缺陣｜上一場, 名單) × 平時數據；變化項 = Σ (P − 上一場缺陣) × 平時數據（build.py 原句）。"""
+        p = {a: P_OUT[a not in last, status[a]] for a in reg}
+        d = {a: p[a] - float(a not in last) for a in reg}
+        grp = L_GROUP[mypos]
+
+        def tot_of(w, k, sub=None):
+            return sum(w[a] * v[k] for a, v in reg.items() if sub is None or L_GROUP[self.pos(a)] == sub)
+
+        def share(w, s, sub=None):
+            k = L_KEY[s]
+            return tot_of(w, k, sub) / tot[k] if tot.get(k, 0) > 0 else 0.0
+        f = dict(z_minutes_lvacn=sum(p.values()), z_minutes_lvac=tot_of(p, 'MIN'), z_minutes_lvacbig=tot_of(p, 'MIN', 'big'),
+                 z_minutes_lvacsml=tot_of(p, 'MIN', 'sml'), z_minutes_lvacgrp=tot_of(p, 'MIN', grp),
+                 z_minutes_ldelta=tot_of(d, 'MIN'), z_minutes_ldeltagrp=tot_of(d, 'MIN', grp))
+        for s in L_SHARE:
+            f[f'z_usage_lvac_{s}'], f[f'z_usage_lvacgrp_{s}'] = share(p, s), share(p, s, grp)
+        for s in L_DELTA:
+            f[f'z_usage_ldelta_{s}'] = share(d, s)
+        return f
+
+    def features(self, team, season, pid, pos, listed_status):
+        """一個球員嘅 L 25 欄。listed_status = {athlete_id: Out/DTD/none}（冇列 = none；呢個 dict 要嚟自真名單）。"""
+        games_all = self.team_games.get((team, season), [])
+        if not games_all:
+            return {c: 0.0 for c in L_COLS}
+        reg, tot = self.regulars(team, season, pid)
+        last = games_all[-1]['box']
+        return self.listed(reg, tot, last, {a: listed_status.get(a, 'none') for a in reg}, pos)
+
+
+def _instant(value):
+    try:
+        t = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return t if t.tzinfo is not None and t.utcoffset() is not None else None
+
+
+def absence_context(absence: dict, raw, current, year: int, day: str, teams, positions, features) -> dict:
+    """package["new_base"]["absence"]。absence = {"injuries": package["injuries"]、"captured": {隊: ISO}、
+    "now": datetime、"tip": ISO 或 None}；teams = [(隊, team_id)]；positions = {(隊, pid): 位置}；
+    features = 已有 102 欄嘅 {隊: {pid: …}}（只同呢批人計）。任何一隊冇名單／過期／讀唔到 → status 寫原因，唔當冇人傷。"""
+    from nba_availability import MAX_AGE_SECONDS
+    now = absence.get("now") or datetime.now(timezone.utc)
+    # bound = 計呢塊用嘅每隊名單時間（package 原 key）；計分同快取用嚟核對係咪而家嗰份名單（覆核甲 1）
+    bound = {str(k): str(v) for k, v in (absence.get("captured") or {}).items()}
+    head = {"contract": ABSENCE_CONTRACT, "exp": ABSENCE_EXP, "computed_at": now.isoformat(), "bound": bound}
+    injuries = absence.get("injuries")
+    if not isinstance(injuries, dict):
+        return {**head, "status": "list_missing:all"}
+    by_team = {canonical_team_abbr(k): v for k, v in injuries.items()}
+    captured = {canonical_team_abbr(k): v for k, v in (absence.get("captured") or {}).items()}
+    tip = _instant(absence.get("tip"))
+    lists = {}
+    for team, _ in teams:
+        values = by_team.get(team)
+        if not isinstance(values, dict):
+            return {**head, "status": f"list_missing:{team}"}
+        if not all(isinstance(k, str) and isinstance(v, str) for k, v in values.items()):
+            return {**head, "status": f"list_unreadable:{team}"}
+        at = _instant(captured.get(team))
+        if at is None:
+            return {**head, "status": f"list_unreadable:{team}"}
+        if at > now:
+            return {**head, "status": f"list_after_capture:{team}"}
+        if (now - at).total_seconds() > MAX_AGE_SECONDS:
+            return {**head, "status": f"list_stale:{team}"}
+        if tip is not None and at >= tip:
+            return {**head, "status": f"list_after_tip:{team}"}
+        lists[team] = {"captured_at": at.isoformat(),
+                       "sha256": hashlib.sha256(json.dumps(values, sort_keys=True, ensure_ascii=False).encode()).hexdigest()}
+    h = AbsenceHistory()
+    rows = sorted(current, key=_order)
+    for d, g in itertools.groupby(rows, key=lambda r: r["date"]):
+        h.add_day(list(g))
+    out, missing = {team: {} for team, _ in teams}, {team: {} for team, _ in teams}
+    for team, tid in teams:
+        names = past_names(raw, tid, day)
+        status = list_statuses({team: by_team[team]}, names)      # 只睇自己隊名單：對手同名球員唔准套落嚟
+        reg, _ = h.regulars(tid, year, None)
+        if any(not list_key(names.get(a, "")) for a in reg):
+            return {**head, "status": f"name_missing:{team}"}
+        lists[team]["regulars"] = {str(a): status.get(a, 'none') for a in reg}
+        for pid in (features.get(team) or {}):
+            f = h.features(tid, year, int(pid), positions[team, pid], status)
+            f = {c: float(f[c]) for c in L_COLS}
+            bad = next((c for c, v in f.items() if not math.isfinite(v)), None)
+            if bad:
+                missing[team][pid] = f"missing_feature:{bad}"
+            else:
+                out[team][pid] = f
+    return {**head, "status": "available", "lists": lists, "features": out, "missing": missing}
+
+
 def walk(records, year: int, career: dict, days, candidates_of):
     """逐個 game_day（升序）：先收齊之前嘅日子，再計當日候選人。yield (day, {key: (features, 原因)})。"""
     h = History(year, career)
@@ -369,8 +575,9 @@ def _meta(event_id, day: date, *, offline: bool):
     return meta
 
 
-def espn_records(season: str, date_to: str, *, get=None, offline: bool = False):
-    """(未篩嘅內部行, 來源統計)。season '2026-27'；date_to 'MM/DD/YYYY'（= history_date_to，game_day 前一日）。"""
+def espn_records(season: str, date_to: str, *, get=None, offline: bool = False, names: bool = False):
+    """(未篩嘅內部行, 來源統計)。season '2026-27'；date_to 'MM/DD/YYYY'（= history_date_to，game_day 前一日）。
+    names=True（只有 L 臂用）先多帶 box 嘅球員名，用嚟將傷停名單對返 athlete_id。"""
     import nba_espn_league
     missing_games = []
     games = nba_espn_league.season_games(season, date_to, get=get, missing_games=missing_games,
@@ -391,15 +598,18 @@ def espn_records(season: str, date_to: str, *, get=None, offline: bool = False):
             records.append(dict(game_id=int(g["event_id"]), season_type=int(g["season_type"]), date=g["date"],
                                 athlete_id=int(p["espn_id"]), team_id=mine["id"], team_abbreviation=p["team"],
                                 opponent_team_id=other["id"], starter=info.get("starter"), home=mine["home"],
-                                pos=info.get("pos"), **{k: p.get(k) for k in NUM}))
+                                pos=info.get("pos"), **{k: p.get(k) for k in NUM},
+                                **({"name": p.get("name")} if names else {})))
     return records, {"games": len(games), "games_without_meta": no_meta, "games_missing_box": len(missing_games)}
 
 
 def game_context(season: str, date_to: str, game_day: date, game_info: dict, players: dict, *,
-                 get=None, prior_path=None, offline: bool = False) -> dict:
+                 get=None, prior_path=None, offline: bool = False, absence: dict | None = None) -> dict:
     """package["new_base"]：兩隊名單球員嘅 102 欄（未捨入；捨入喺計分時同訓練一樣做）。
 
     冇特徵嘅球員寫低原因。有計分盤口嘅球員缺欄，或者往季檔／某場 summary 缺漏，成場退舊。
+    absence（只喺 WC_NBA_ABSENCE_BASE=1 先傳）：同一次抽數嘅傷停名單，另寫 ["absence"]（EXP-20261231-01 L 25 欄）；
+    冇傳 = 輸出同未加 L 臂之前逐位一樣。
     """
     day = game_day.isoformat()
     year = int(str(season)[:4]) + 1
@@ -420,10 +630,12 @@ def game_context(season: str, date_to: str, game_day: date, game_info: dict, pla
         return {**head, "status": f"prior_unavailable:{exc}"}
     if int(meta["season"]) != year - 1:
         return {**head, "status": "prior_season_mismatch"}
-    raw, source = espn_records(season, date_to, get=get, offline=offline)
+    raw, source = (espn_records(season, date_to, get=get, offline=offline, names=True) if absence is not None
+                   else espn_records(season, date_to, get=get, offline=offline))
     if source["games_without_meta"] or source.get("games_missing_box", 0):
         return {**head, "status": "history_incomplete", "source": source}
     current = [r for r in normalize(raw, year, team_ids=teams.values()) if r["date"] < day]
+    positions = {}
 
     def candidates(_, h):
         out = {}
@@ -436,6 +648,7 @@ def game_context(season: str, date_to: str, game_day: date, game_info: dict, pla
                 pos = POS.get(str(p.get("position") or "").upper()) or h.last_pos(pid) or 'F'
                 out[team, str(pid)] = dict(athlete_id=pid, team_id=tid, team_abbreviation=team, opponent_team_id=opp,
                                            home=home, season_type=kind, pos=pos)
+                positions[team, str(pid)] = pos
         return out
     (_, result), = walk(prior + current, year, career, [day], candidates)
     features, missing = {a: {}, b: {}}, {a: {}, b: {}}
@@ -444,5 +657,11 @@ def game_context(season: str, date_to: str, game_day: date, game_info: dict, pla
             missing[team][pid] = why
         else:
             features[team][pid] = f
-    return {**head, "source": {**source, "current_rows": len(current), "prior_rows": len(prior)},
-            "features": features, "missing": missing}
+    block = {**head, "source": {**source, "current_rows": len(current), "prior_rows": len(prior)},
+             "features": features, "missing": missing}
+    if absence is not None:
+        try:
+            block["absence"] = absence_context(absence, raw, current, year, day, [(a, ta), (b, tb)], positions, features)
+        except Exception as exc:                  # L 臂出錯只會令佢退現行新底，唔准影響 102 欄
+            block["absence"] = {"contract": ABSENCE_CONTRACT, "exp": ABSENCE_EXP, "status": f"error:{type(exc).__name__}"}
+    return block

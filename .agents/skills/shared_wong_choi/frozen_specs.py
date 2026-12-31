@@ -166,6 +166,10 @@ NBA = {
     "NEW_BASE_60": _nba("EXP-20261224-47", "NEW_BASE_60",
                         _LEGS + (("delta_new_minus_old", "num"), ("used_days", "list"), ("verdict", "str")),
                         _new_base_rollback, minimum=(("days", 60), ("n_legs", 60))),
+    # EXP-20261231-01 第二新底（傷停份額）撤回監察：同 NEW_BASE_60 一樣嘅判決式（下界 > 0 = 建議撤回；其餘維持）
+    "ABSENCE_BASE_60": _nba("EXP-20261231-01", "ABSENCE_BASE_60",
+                            _LEGS + (("delta_new_minus_old", "num"), ("used_days", "list"), ("verdict", "str")),
+                            _new_base_rollback, minimum=(("days", 60), ("n_legs", 60))),
     "V2_250": _nba("EXP-20261120-60", "V2_250", _BETS + (("roi", "num"), ("stop", "bool"), ("pass", "bool")), _f250, "stop", (("n_bets", 250),)),
     "FEATURED_V3_POINTS": _nba("EXP-20261223-14", "FEATURED_V3_POINTS", _BETS + (("primary_delta", "num"), ("verdict", "str")),
                                 lambda r: "recommend_rollback" if r["primary_delta"] < 0 else "continue", minimum=(("n_bets", 150), ("days", 2))),

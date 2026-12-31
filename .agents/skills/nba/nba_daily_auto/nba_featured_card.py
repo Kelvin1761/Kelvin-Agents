@@ -10,8 +10,8 @@ import json
 from pathlib import Path
 from typing import Any, Iterable
 
-from nba_engine.featured import (BACKFILL_RULES, NEW_BASE_LABEL, NEW_BASE_TOOLTIP, daily_top, describe,
-                                 fallback_reason, official_card_fields)
+from nba_engine.featured import (BACKFILL_RULES, absence_fallback, daily_top, describe,
+                                 fallback_reason, official_card_fields, trial_badge)
 
 HEADER_NOTE = "前向測試 EXP-20261110-01：未證實賺錢，唔好落真錢。每場一注、每日最多 10 注。"
 HOW_TO_FIND = ("Sportsbet 搵法：Basketball → NBA → 揀返場波 → All → 展開 Player Points／Rebounds／Assists／"
@@ -77,7 +77,8 @@ def published_picks(root, day, manifest, *, errors, bases, records=None):
         if records is not None:
             records.append(record)
         leg, = record["legs"]
-        fields = ("game_tag", "rule", "p_model", "p_fair", "edge", "ev", "official_source", "official_reason")
+        fields = ("game_tag", "rule", "p_model", "p_fair", "edge", "ev", "official_source", "official_reason",
+                  "absence_status")                 # 最後一個只喺 WC_NBA_ABSENCE_BASE=1 嘅紀錄先有
         picks.append({**leg, **{key: record[key] for key in fields if key in record}, "price": record["odds"]})
     return daily_top(picks)
 
@@ -90,13 +91,21 @@ def _line(i: int, pick: dict) -> str:
 
 def card(target_date: str, picks: list[dict], *, trial=False, bases=None) -> str:
     lines = [f"⭐ NBA 大細盤精選（紙上盤）｜{target_date}", HEADER_NOTE]
-    if any(p.get("official_source") == "new_base" for p in picks):
-        lines.append(f"{NEW_BASE_LABEL}｜{NEW_BASE_TOOLTIP}")
+    badge = trial_badge(picks)
+    if badge:
+        lines.append(f"{badge['label']}｜{badge['tooltip']}")
     fallbacks = {tag: base.get("reason") or fallback_reason(None) for tag, base in (bases or {}).items() if base["source"] == "legacy"}
     for p in picks:
         if p.get("official_source") == "legacy":
             fallbacks.setdefault(p["game_tag"], fallback_reason(p.get("official_reason")))
     lines.extend(f"{tag.replace('_', '@')} 退回舊底：{reason}" for tag, reason in sorted(fallbacks.items()))
+    # EXP-20261231-01：開關開咗、呢場退返現行新底 → 寫明用緊現行新底同原因（開關關住永遠冇呢行）
+    current = {tag: base["absence_reason"] for tag, base in (bases or {}).items()
+               if base.get("source") == "new_base" and base.get("absence_reason")}
+    for p in picks:
+        if (why := absence_fallback([p])):
+            current.setdefault(p["game_tag"], why)
+    lines.extend(f"{tag.replace('_', '@')} {reason}" for tag, reason in sorted(current.items()))
     lines.append("")
     if not picks:
         lines.append("今晚冇大細盤精選符合條件（亦可能係 Sportsbet 未開盤）。")

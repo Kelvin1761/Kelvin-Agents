@@ -28,6 +28,7 @@ import glob
 import hashlib
 import json
 import subprocess
+import tempfile
 import time
 import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -343,17 +344,23 @@ def _started(tip):
 NEW_BASE_TIMEOUT = 45
 
 
-def _retry_new_base(path, tag, date_str, tip, *, now=None):
-    """At most one short supplemental attempt per pregame slot, including catch-up."""
+def _pregame_slot(date_str, now):
     from shared_wong_choi.schedule_policy import Domain, jobs_for
     from nba_schedule import SYDNEY
-    now = now or datetime.datetime.now(SYDNEY)
-    if tip is None or tip <= now:
-        return
     day = datetime.date.fromisoformat(date_str)
     slots = [datetime.datetime.combine(day - datetime.timedelta(days=job.target_day_offset), at, SYDNEY)
              for job in jobs_for(Domain.NBA) if job.mode == "pregame" for at in job.times]
     slot = max((at for at in slots if at <= now), default=min(slots)).strftime("%H%M")
+    return slot
+
+
+def _retry_new_base(path, tag, date_str, tip, *, now=None):
+    """At most one short supplemental attempt per pregame slot, including catch-up."""
+    from nba_schedule import SYDNEY
+    now = now or datetime.datetime.now(SYDNEY)
+    if tip is None or tip <= now:
+        return
+    slot = _pregame_slot(date_str, now)
     try:
         Path(f"{path}.new-base-{slot}.attempt").touch(exist_ok=False)
     except FileExistsError:
@@ -366,6 +373,62 @@ def _retry_new_base(path, tag, date_str, tip, *, now=None):
                     timeout=NEW_BASE_TIMEOUT, label=f"{tag} New Base Refresh")
     print(f"NBA_NEW_BASE_REFRESH {tag} {time.monotonic() - start:.2f}s / {NEW_BASE_TIMEOUT}s 程序完成={ok}")
     return ok
+
+
+ABSENCE_TIMEOUT = 20          # 只補傷停名單版：離線實測每場 ≤1 秒，其餘係 ESPN 賽程請求
+ABSENCE_RESERVE = 180         # 開波／傷停時效前至少留返咁多秒畀出報告同驗證
+
+
+def _refresh_absence(path, tag, date_str, *, now=None):
+    """EXP-20261231-01：傷停名單更新後重計 L 塊。獨立可選步驟，只可以加分：
+    喺私人副本度計；程序成功、L 可用、綁定而家份名單、其他資料一樣、正式檔冇人郁過，五樣齊先持鎖合併 L 塊。
+    任何一樣唔啱（包括唔夠時間、逾時、出錯）= 正式檔一個位元組都唔郁，引擎自動退現行新底。"""
+    try:
+        from nba_engine import new_base
+        from shared_racing.scripts.ledger_io import atomic_write_text, locked
+        if not new_base.absence_enabled():
+            return
+        now = now or datetime.datetime.now(datetime.timezone.utc)
+        raw = Path(path).read_bytes()
+        package = json.loads(raw)
+        block = package.get("new_base")
+        if (not isinstance(block, dict) or block.get("status") != "available" or not _new_base_cache_current(package)
+                or new_base.absence_bound(package, block.get("absence")) or not _local_new_base_ready("available")
+                or new_base.available_absence_model()[1]):          # L 模型用唔到：補咗都冇用，唔好令合格報告失效
+            return
+        ahead = now + datetime.timedelta(seconds=ABSENCE_TIMEOUT + ABSENCE_RESERVE)
+        tip = aware_time(package["meta"].get("date"))
+        if tip is None or tip <= ahead or not availability_current(package, now=ahead):
+            return
+        slot = _pregame_slot(date_str, now)
+        Path(f"{path}.new-base-absence-{slot}.attempt").touch(exist_ok=False)
+        with tempfile.TemporaryDirectory(prefix="nba-absence-") as private:   # 唔放賽事夾：免被其他掃描當成一場
+            work = Path(private) / "package.json"
+            work.write_bytes(raw)
+            if not run_script(NBA_EXTRACTOR, ["--refresh-new-base", str(work), "--absence", "--date", date_str.replace("-", ""), "--game", tag],
+                              timeout=ABSENCE_TIMEOUT, label=f"{tag} Absence Refresh"):
+                return
+            fresh = json.loads(work.read_bytes())
+        absence = fresh["new_base"].get("absence")
+        if (not isinstance(absence, dict) or absence.get("status") != "available"
+                or not new_base.absence_bound(package, absence) or _without_absence(fresh) != _without_absence(package)):
+            print(f"⚠️ [{tag}] 傷停名單版補算唔可用，沿用現行新底：{(absence or {}).get('status')}")
+            return
+        with locked(Path(path)):
+            if Path(path).read_bytes() != raw:
+                print(f"⚠️ [{tag}] 補算期間正式資料已更新，放棄今次傷停名單版。")
+                return
+            atomic_write_text(Path(path), json.dumps(fresh, ensure_ascii=False, indent=2, allow_nan=False))
+    except FileExistsError:
+        return
+    except Exception as exc:                                         # 可選步驟：任何錯都唔准阻停成場
+        print(f"⚠️ [{tag}] 傷停名單版補算未做到，沿用現行新底：{type(exc).__name__}: {exc}")
+
+
+def _without_absence(package):
+    if not isinstance(package, dict) or not isinstance(package.get("new_base"), dict):
+        return package
+    return {**package, "new_base": {k: v for k, v in package["new_base"].items() if k != "absence"}}
 
 
 def _file_digest(path: str) -> str:
@@ -412,13 +475,14 @@ def report_inputs(sportsbet_json: str, extractor_json: str) -> dict:
     """What a report depends on: both input files and every engine source file."""
     engine = {name: _file_digest(os.path.join(ENGINE_DIR, name))
               for name in sorted(os.listdir(ENGINE_DIR)) if name.endswith((".py", ".json"))
-              and name not in ("new_base.py", "new_base_model.json")}
+              and name not in ("new_base.py", "new_base_model.json", "new_base_absence_model.json")}
     from nba_engine import new_base
     trial = new_base.enabled()
     if trial:
         raw = Path(extractor_json).read_bytes()
         extractor_digest = hashlib.sha256(raw).hexdigest()
-        block = json.loads(raw).get("new_base")
+        package = json.loads(raw)
+        block = package.get("new_base")
     else:
         extractor_digest = _legacy_extractor_digest(extractor_json)
     inputs = {"schema_version": 3, "sportsbet": _file_digest(sportsbet_json),
@@ -434,6 +498,17 @@ def report_inputs(sportsbet_json: str, extractor_json: str) -> dict:
         if isinstance(block, dict) and block.get("status") == "available":
             model, failure = new_base.available_model()
             inputs["new_base_model"] = failure or model.model_id
+        absence = block.get("absence") if isinstance(block, dict) else None
+        if new_base.absence_enabled():                # EXP-20261231-01：開關關住時呢度一個 key 都唔加
+            inputs["new_base_absence_enabled"] = True
+            # 只有 L 塊真係綁住而家份名單（引擎先會用）先記模型身份；舊名單 L 唔計分，模型檔狀態唔關報告事
+            if isinstance(absence, dict) and absence.get("status") == "available" and new_base.absence_bound(package, absence):
+                try:                                  # 缺檔／讀唔到只會令 L 退現行新底，唔准阻停成場報告
+                    engine["new_base_absence_model.json"] = _file_digest(str(new_base.ABSENCE_MANIFEST))
+                except OSError as exc:
+                    engine["new_base_absence_model.json"] = f"unreadable:{type(exc).__name__}"
+                model, failure = new_base.available_absence_model()
+                inputs["new_base_absence_model"] = failure or model.model_id
     revision = subprocess.run(
         ["git", "-C", WORKSPACE_ROOT, "rev-parse", "HEAD"],
         capture_output=True, text=True, check=False,
@@ -612,6 +687,9 @@ def process_single_game(game_tag: str, sportsbet_json: str, target_dir: str,
 
     if failed_cached_fallback:
         return False
+
+    # 行到呢度即係一定要重出報告，先至試傷停名單版；合格報告喺上面已經重用，永遠唔受影響
+    _refresh_absence(extractor_json, game_tag, date_str)
 
     # ── Phase 1B: nba_engine (Full Analysis + sidecar) ──
     analysis_md = os.path.join(target_dir, f"Game_{game_tag}_Full_Analysis.md")

@@ -736,20 +736,44 @@ def extract_single_game(game_info, adv_stats, defender_data, team_dvp, team_stat
 # ==========================================
 # 主程式
 # ==========================================
-def _set_new_base(package, game, *, defer=False):
+def _set_new_base(package, game, *, defer=False, absence=False):
     try:
         import nba_new_base_features
         # Unsupported types can record their reason immediately without historical I/O.
         if defer and int((game.get("season") or {}).get("type") or 0) in nba_new_base_features.PLAYABLE:
             return
+        from nba_engine import new_base
+        extra = {}
+        if absence and new_base.absence_enabled():     # 只喺獨立 --absence 步驟計：102 欄補算同提取唔會俾佢拖慢
+            try:
+                extra = {"absence": _absence_input(package, game)}
+            except Exception as exc:  # 名單時間格式壞只影響傷停名單版，102 欄照計
+                print(f"⚠️ 傷停名單版輸入讀唔到，只計現行新底：{type(exc).__name__}: {exc}")
         package["new_base"] = nba_new_base_features.game_context(
             package["meta"]["roster_season"], history_date_to(game["date"]),
-            history_cutoff_day(game["date"]), game, package["players"])
+            history_cutoff_day(game["date"]), game, package["players"], **extra)
     except Exception as exc:
         package["new_base"] = {"status": "error", "error": f"{type(exc).__name__}: {exc}"}
 
 
-def _refresh_new_base(path, game):
+def _absence_input(package, game):
+    """EXP-20261231-01（WC_NBA_ABSENCE_BASE=1 先用）：同一個 package 嘅傷停名單同每隊讀取時間。
+    全新抽數：injuries 係 InjuryMap（自帶 captured_at）；補算：用封存 meta.availability.team_captured_at。
+    讀唔到時間嘅隊就唔寫，下游會成場退現行新底並寫原因。"""
+    from datetime import timezone
+    injuries = package.get("injuries")
+    stored = ((package.get("meta") or {}).get("availability") or {})
+    team_times = stored.get("team_captured_at") if stored.get("status") == "verified" else None
+    captured = {}
+    for team, values in (injuries or {}).items() if isinstance(injuries, dict) else ():
+        at = getattr(values, "captured_at", None) or (team_times or {}).get(team)
+        if at:
+            captured[team] = at
+    return {"injuries": injuries, "captured": captured, "now": datetime.now(timezone.utc),
+            "tip": (package.get("meta") or {}).get("date") or game.get("date")}
+
+
+def _refresh_new_base(path, game, *, absence=False):
     from datetime import timezone
     raw = Path(path).read_bytes()
     package = json.loads(raw)
@@ -761,8 +785,62 @@ def _refresh_new_base(path, game):
             or meta.get("history_date_to") != history_date_to(game["date"])
             or any(meta[side]["abbr"] != game[side]["abbreviation"] for side in ("home", "away"))):
         raise ValueError("cached game does not match pre-tip ESPN game")
-    _set_new_base(package, game)
+    previous = package.get("new_base")
+    _set_new_base(package, game, absence=absence)
+    if absence:
+        package["new_base"] = _keep_verified_base(package, previous, package.get("new_base"), game)
     _write_verified_package(path, package, expected=raw)
+
+
+def _verified_base(package, block):
+    """原有 102 欄塊已驗證：available、合約／實驗一樣、同一截數日、features／missing 兩個 team map 齊。"""
+    import nba_new_base_features
+    from nba_engine import new_base
+    return (isinstance(block, dict) and block.get("status") == "available"
+            and block.get("contract") == nba_new_base_features.CONTRACT and block.get("exp") == nba_new_base_features.EXP
+            and block.get("history_date_to") == (package.get("meta") or {}).get("history_date_to")
+            and new_base.valid_team_maps(block.get("features")) and new_base.valid_team_maps(block.get("missing", {})))
+
+
+def _same_values(a, b):
+    """同一份 102 欄：結構同非浮點值逐個一樣；浮點容許 1e-9 相對誤差（Python 3.9／3.12 嘅 sum 尾位會唔同，輸入冇變）。"""
+    import math
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_same_values(a[k], b[k]) for k in a)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(map(_same_values, a, b))
+    if isinstance(a, float) or isinstance(b, float):
+        return (all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (a, b))
+                and math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-12))
+    return type(a) is type(b) and a == b
+
+
+def _keep_verified_base(package, previous, fresh, game):
+    """覆核甲 3：WC_NBA_ABSENCE_BASE=1 而原有 102 欄已驗證 → 補算只准加／換 ["absence"]；102 欄、missing、source 原封不動
+    （現行新底機率因此唔會變）。新計嘅 102 欄唔同或者補算失敗（例如 ESPN 歷史暫缺一場 = history_incomplete）→
+    absence 寫原因，L 退現行新底。開關關住或者原本冇有效 102 欄 → 照舊用新計結果（同改動前一樣）。"""
+    from nba_engine import new_base
+    import nba_new_base_features as F
+    if not new_base.absence_enabled() or not _verified_base(package, previous):
+        return fresh
+    kept = {k: v for k, v in previous.items() if k != "absence"}
+
+    def plain(block):
+        return json.loads(json.dumps({k: v for k, v in block.items() if k not in ("absence", "source")}, allow_nan=False))
+    status = fresh.get("status") if isinstance(fresh, dict) else "error"
+    try:
+        same = status == "available" and _same_values(plain(fresh), plain(kept))
+    except (TypeError, ValueError):
+        same = False
+    extra = fresh.get("absence") if same else None
+    if isinstance(extra, dict):
+        return {**kept, "absence": extra}
+    try:
+        bound = {str(k): str(v) for k, v in _absence_input(package, game)["captured"].items()}
+    except Exception:  # 讀唔到名單時間 = 唔綁定，下個時段再試
+        bound = {}
+    why = ("base_changed" if status == "available" else f"base_refresh_failed:{status}") if not same else "no_package_features"
+    return {**kept, "absence": {"contract": F.ABSENCE_CONTRACT, "exp": F.ABSENCE_EXP, "status": why, "bound": bound}}
 
 
 def _write_verified_package(path, package, *, expected=None):
@@ -791,6 +869,7 @@ def main():
     parser.add_argument("--refresh-availability", help="Refresh only verified injuries/roster in a cached game JSON")
     parser.add_argument("--defer-new-base", action="store_true", help="Write mandatory inputs before bounded feature collection")
     parser.add_argument("--refresh-new-base", help="Rebuild only the optional features for a cached game")
+    parser.add_argument("--absence", action="store_true", help="With --refresh-new-base: only add the injury-list block")
     args = parser.parse_args()
     if not args.refresh_availability and not args.game:
         parser.error("--game is required (one game per run, as the orchestrator calls it)")
@@ -855,7 +934,7 @@ def main():
     if args.refresh_new_base:
         if analysis_game is None:
             raise ValueError(f"official_game_not_found: {args.game}")
-        _refresh_new_base(args.refresh_new_base, analysis_game)
+        _refresh_new_base(args.refresh_new_base, analysis_game, **({"absence": True} if args.absence else {}))
         return
     # The standalone extractor also supports a partial team-name filter.
     if analysis_game is None and games:

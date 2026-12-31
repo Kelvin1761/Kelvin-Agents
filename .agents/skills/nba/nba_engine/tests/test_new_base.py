@@ -14,6 +14,13 @@ import nba_new_base_features as F  # noqa: E402
 from nba_engine import model, new_base, report  # noqa: E402
 from nba_engine.legs import build_legs  # noqa: E402
 
+
+@pytest.fixture(autouse=True)
+def _absence_base_off(monkeypatch):
+    """呢份檔測現行新底；傷停名單版（預設開）另喺 nba_engine/tests/test_new_base_absence.py 測。"""
+    monkeypatch.setenv("WC_NBA_ABSENCE_BASE", "0")
+
+
 ROOT = Path(__file__).resolve().parents[5]
 BUILD27 = ROOT / "docs/experiments/patches/nba_model_profit_20261224/build27.py"
 
