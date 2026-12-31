@@ -557,6 +557,9 @@ def record_snapshot(
                 # EXP-20261224-47 新底：舊快照冇呢組欄就唔寫（唔改舊列樣）
                 **{name: _float(leg.get(name)) for name in ("p_new_base", "p_official") if capture_official and name in leg},
                 **{name: leg.get(name) for name in ("official_source", "official_reason") if capture_official and name in leg},
+                # EXP-20261231-01 第二模型：只有開關開咗嘅快照先有呢組欄（p_official_new_base = 現行新底對照）
+                **{name: _float(leg.get(name)) for name in ("p_new_base_absence", "p_official_new_base") if capture_official and name in leg},
+                **{name: leg.get(name) for name in ("absence_status", "absence_model_id") if capture_official and name in leg},
                 "pool_persist": _float(leg.get("pool_persist")),
                 "minutes_ratio": _float(leg.get("minutes_ratio")),
                 "minutes_ratio_m2": _float(leg.get("minutes_ratio_m2")),

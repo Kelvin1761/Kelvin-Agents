@@ -10,6 +10,13 @@ from types import SimpleNamespace
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import nba_orchestrator as o
 
+
+@pytest.fixture(autouse=True)
+def _absence_base_off(monkeypatch):
+    """呢份檔測現行新底；傷停名單版（預設開）另喺 nba_engine/tests/test_new_base_absence.py 測。"""
+    monkeypatch.setenv("WC_NBA_ABSENCE_BASE", "0")
+
+
 def write_report(report, text):
     """A NO BET report with its bound sidecar (the firewall's only requirement then)."""
     import hashlib
@@ -21,7 +28,7 @@ def write_report(report, text):
 @pytest.fixture
 def inputs(tmp_path, monkeypatch):
     # Cache hashing tests isolate the independently tested availability gate.
-    monkeypatch.setattr(o, "availability_current", lambda payload: True)
+    monkeypatch.setattr(o, "availability_current", lambda payload, now=None: True)
     engine = tmp_path / "engine"
     engine.mkdir()
     (engine / "model.py").write_text("# fixture engine")
@@ -642,3 +649,120 @@ def test_recoverable_package_requires_a_verified_tip(inputs, local_model, monkey
     monkeypatch.setattr(o, 'run_script', run)
     assert not retry_game(inputs)
     run.assert_not_called()
+
+
+AT19, AT21 = '2026-12-28T08:00:00+00:00', '2026-12-28T10:00:00+00:00'
+
+
+@pytest.fixture
+def stale_list(inputs, local_model, monkeypatch):
+    """102 欄齊、L 塊用 19:00 名單計、package 已換 21:00 名單、盤口亦已更新、預熱報告有退回原因。"""
+    odds, extractor, report, _ = inputs
+    monkeypatch.setenv('WC_NBA_ABSENCE_BASE', '1')
+    from nba_engine import new_base
+    monkeypatch.setattr(new_base, 'available_absence_model', lambda: (SimpleNamespace(model_id='L'), None))
+    cache_fallback(inputs, {'status': 'available', 'features': {}, 'missing': {'CHI': {'1': 'below_15_minutes'}},
+                            'absence': {'status': 'available', 'bound': {'MEM': AT19, 'CHI': AT19}}})
+    assert o._fallback_reasons(str(report))
+    data = json.loads(extractor.read_text())
+    data['meta']['availability'] = {'status': 'verified', 'team_captured_at': {'MEM': AT21, 'CHI': AT21}}
+    extractor.write_text(json.dumps(data))
+    odds.write_text(odds.read_text() + ' ')
+    return extractor
+
+
+def _write(path, change):
+    data = json.loads(path.read_text())
+    if change in ('absence', 'features', 'other'):
+        data['new_base']['absence'] = {'status': 'available', 'bound': {'MEM': AT21, 'CHI': AT21}}
+    if change == 'old_list':
+        data['new_base']['absence'] = {'status': 'available', 'bound': {'MEM': AT19, 'CHI': AT21}}
+    if change == 'reason':
+        data['new_base']['absence'] = {'status': 'base_refresh_failed:history_incomplete', 'bound': {'MEM': AT21, 'CHI': AT21}}
+    if change == 'features':
+        data['new_base']['features'] = {'CHI': {}}
+    if change == 'other':
+        data['meta']['note'] = 'changed'
+    path.write_text('{' if change == 'partial' else json.dumps(data))
+
+
+@pytest.mark.parametrize('ok', [True, False])
+@pytest.mark.parametrize('change', ['none', 'absence', 'reason', 'old_list', 'features', 'other', 'partial', 'oserror', 'concurrent'])
+def test_absence_refresh_can_only_add_and_never_blocks_the_game(stale_list, inputs, change, ok):
+    """只有「程序成功＋L 可用」會改正式檔，而且只改 L 塊；其他結果正式檔一個位元組都唔郁，報告照出。"""
+    raw = stale_list.read_bytes()
+    newer = raw + b' '                                                   # 另一程序補算期間寫入嘅新資料
+    def run(script, args, **kw):
+        if script != o.NBA_EXTRACTOR:
+            return True
+        work = Path(args[1])
+        assert '--absence' in args and kw['timeout'] == o.ABSENCE_TIMEOUT and work != stale_list and stale_list.read_bytes() == raw
+        if change == 'oserror':
+            raise OSError('spawn')
+        if change == 'concurrent':
+            stale_list.write_bytes(newer)
+        if change != 'none':
+            _write(work, 'absence' if change == 'concurrent' else change)
+        return ok
+    with mock.patch.object(o, 'run_script', side_effect=run) as calls:
+        assert retry_game(inputs) and retry_game(inputs)
+    scripts = [c.args[0] for c in calls.call_args_list]
+    assert o.GENERATE_REPORTS in scripts and scripts.count(o.NBA_EXTRACTOR) == 1      # 同時段最多一次
+    if change == 'absence' and ok:
+        before, after = json.loads(raw), json.loads(stale_list.read_bytes())
+        assert after['new_base'].pop('absence')['bound']['CHI'] == AT21 and before['new_base'].pop('absence')
+        assert after == before
+    else:
+        assert stale_list.read_bytes() == (newer if change == 'concurrent' else raw)
+    assert not [p for p in stale_list.parent.glob('nba_game_data_*.json') if p != stale_list]
+
+
+def test_reusable_report_is_never_disturbed_by_absence_refresh(stale_list, inputs):
+    """合格報告仲用得：唔試 L、唔重出，就算報告程序壞咗都照重用。"""
+    odds, extractor, report, cache = inputs
+    raw = extractor.read_bytes()
+    with mock.patch.object(o, 'report_cache_current', return_value=True), \
+            mock.patch.object(o, 'run_script', side_effect=lambda script, *a, **kw: script == o.VALIDATE_OUTPUT) as run:
+        assert retry_game(inputs)
+    assert [c.args[0] for c in run.call_args_list] == [o.VALIDATE_OUTPUT] and extractor.read_bytes() == raw
+
+
+@pytest.mark.parametrize('blocked', ['off', 'near_tip', 'list_nearly_expired', 'receipt_error', 'model_missing'])
+def test_absence_refresh_skips_without_touching_the_flow(stale_list, monkeypatch, blocked):
+    now = datetime.now(timezone.utc)
+    data = json.loads(stale_list.read_text())
+    if blocked == 'off':
+        monkeypatch.setenv('WC_NBA_ABSENCE_BASE', '0')
+    if blocked == 'model_missing':
+        from nba_engine import new_base
+        monkeypatch.setattr(new_base, 'available_absence_model', lambda: (None, 'model_unreadable'))
+    if blocked == 'near_tip':
+        data['meta']['date'] = (now + timedelta(seconds=o.ABSENCE_RESERVE)).isoformat()
+    if blocked == 'list_nearly_expired':
+        monkeypatch.setattr(o, 'availability_current', lambda _, now=None: now is None or now < datetime.now(timezone.utc) + timedelta(seconds=o.ABSENCE_TIMEOUT))
+    if blocked == 'receipt_error':
+        monkeypatch.setattr(Path, 'touch', mock.Mock(side_effect=OSError('disk')))
+    stale_list.write_text(json.dumps(data))
+    raw = stale_list.read_bytes()
+    with mock.patch.object(o, 'run_script') as run:
+        o._refresh_absence(str(stale_list), 'MEM_CHI', '2026-12-29')
+    assert not run.called and stale_list.read_bytes() == raw
+
+
+def test_absence_refresh_runs_when_there_is_time(stale_list):
+    with mock.patch.object(o, 'run_script', return_value=True) as run:
+        for _ in range(2):
+            o._refresh_absence(str(stale_list), 'MEM_CHI', '2026-12-29')
+    assert run.call_count == 1
+
+
+def test_superseded_absence_block_does_not_tie_the_report_to_the_absence_model(stale_list, inputs, monkeypatch):
+    """名單已換、舊 L 唔會計分：L 模型檔狀態唔可以影響報告重用；名單一致先要記模型身份。"""
+    from nba_engine import new_base
+    odds, extractor, _, _ = inputs
+    before = o.report_inputs(str(odds), str(extractor))
+    assert 'new_base_absence_model' not in before and 'new_base_absence_model.json' not in before['engine']
+    monkeypatch.setattr(new_base, 'available_absence_model', lambda: (None, 'model_unavailable'))
+    assert o.report_inputs(str(odds), str(extractor)) == before
+    _write(extractor, 'absence')
+    assert o.report_inputs(str(odds), str(extractor))['new_base_absence_model'] == 'model_unavailable'

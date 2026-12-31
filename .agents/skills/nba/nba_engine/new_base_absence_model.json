@@ -1,0 +1,12 @@
+{
+ "_note": "EXP-20261231-01 第二個新底（102 欄＋21:00 傷停名單 L 25 欄）。樹檔放資料根（WC_NBA_ABSENCE_BASE_DIR，預設 <WongChoiControl>/models/nba-new-base-absence-20261231），唔入 git；呢度只記 sha256，同現行 new_base_model.json 分開。sha 由 docs/experiments/patches/nba_absence_share_20261231/export_absence_base.py 寫入，未寫 = 讀唔到 = 退返現行新底。開關 WC_NBA_ABSENCE_BASE 未設 = 開（試上線），0 = 關。",
+ "exp": "EXP-20261231-01",
+ "trees": {
+  "file": "new_base_absence_trees.npz",
+  "sha256": "77010685fd395412a1d6747827aa27a28b7e911b18051f89bbdf1d9354f35a9f",
+  "rows_checked": 3123,
+  "source_final_pkl_sha256": "5ea8b5b5db052060f9b53ba3d1b57ba8ef497b409a882b02e831893a09fb43d6",
+  "source_summary_sha256": "82c53547ea7c9276d6167a5bf5af86262672504a6afbb7702428ddc548942c43",
+  "colab_done_record_sha256": "4bf9770d02b830e6c8ee149b7993bc10b86b167c452433d08c9799ee5902f931"
+ }
+}

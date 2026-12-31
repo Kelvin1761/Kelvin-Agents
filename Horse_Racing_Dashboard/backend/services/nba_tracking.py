@@ -200,6 +200,8 @@ def _featured_records(day, day_picks, actuals, sources=(), *, settlements=None, 
                     'edge': pick['edge'], 'p_model': pick.get('p_model'), 'p_fair': pick.get('p_fair'),
                     **({k: pick.get(k) for k in ('official_source', 'official_reason', 'ev')}
                        if 'official_source' in pick else {}),
+                    # EXP-20261231-01：只有開關開咗嘅封存先有（退回現行新底嘅原因）
+                    **({'absence_status': pick['absence_status']} if 'absence_status' in pick else {}),
                     'state': state, 'profit': profit,
                     **({'availability_unverified': True} if guard_unavailable and unavailable and not gone and state != 'void' else {}),
                     **({'void_reason': 'market_withdrawn', 'withdrawn_at': gone.get('withdrawn_at')} if gone else
@@ -271,6 +273,9 @@ def _milestone_why(sidecar, pick):
     why = _why(row, sidecar, pick)
     if why is not None and pick.get('official_source') == 'new_base':
         why.update(p_official=row.get('p_official'), p_new_base=row.get('p_new_base'))
+    elif why is not None and pick.get('official_source') == 'new_base_absence':    # EXP-20261231-01
+        why.update(p_official=row.get('p_official'), p_new_base=row.get('p_new_base'),
+                   p_new_base_absence=row.get('p_new_base_absence'), p_official_new_base=row.get('p_official_new_base'))
     return why
 
 
@@ -1153,9 +1158,10 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
         day_picks = [row for row in day_picks if row[1] in allowed_featured_tags]
         backfill_picks = [row for row in backfill_picks if row[1] in allowed_featured_tags]
 
-        if official_featured and any(row[0].get('official_source') == 'new_base' for row in day_picks + backfill_picks):
-            engine = _featured_engine()
-            featured_trial = {'day': day, 'label': engine.NEW_BASE_LABEL, 'tooltip': engine.NEW_BASE_TOOLTIP}
+        if official_featured and any(row[0].get('official_source') in ('new_base', 'new_base_absence')
+                                     for row in day_picks + backfill_picks):
+            # 唯一標籤定義喺 nba_engine.featured（EXP-20261231-01 開咗就係「新模型＋傷停名單」）
+            featured_trial = {'day': day, **_featured_engine().trial_badge([row[0] for row in day_picks + backfill_picks])}
 
         # 生效日前保持原有排序（published 字串，唔改寫歷史）；生效日起 production 先（Sol 2026-12-02）。
         sgm_order = publication_order if day >= NO_MORNING_CHANGE_FROM else (lambda r: (r[3], str(r[1])))
@@ -1268,13 +1274,15 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
         featured_clv = nba_featured_clv.summary(featured_records)
     except Exception:
         pass
-    from nba_engine.featured import probability_label
+    from nba_engine.featured import ABSENCE_LABEL, ABSENCE_SOURCE, probability_label
+    trial_source = (ABSENCE_SOURCE if featured_trial and featured_trial.get('label') == ABSENCE_LABEL
+                    else bool(featured_trial))
     result = {'schema_version':2, 'inception_date':TRACKING_START_DATE, 'basis':'first_verified_formal_or_steady_research', 'stake_dollars':1,
             'status':'valid' if folders else 'unavailable', 'generated_at':datetime.now(timezone.utc).isoformat(),
             'covered_dates':sorted(folders), 'records':records, 'no_prediction': no_prediction,
             # EXP-20261110-01 大細盤精選 paper bets: kept apart so the ROI board, the steady
             # stop-loss and the SGM views (which all read `records`) never see them.
-            'model_label':probability_label(bool(featured_trial)),
+            'model_label':probability_label(trial_source),
             'model_tooltip':featured_trial['tooltip'] if featured_trial else '取自已發佈嘅里程碑模型機率',
             **({'featured_bases': featured_bases} if featured_bases else {}),
             **({'featured_trial': featured_trial} if featured_trial else {}),

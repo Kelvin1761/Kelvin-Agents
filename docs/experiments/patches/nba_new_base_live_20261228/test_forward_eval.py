@@ -51,6 +51,60 @@ def test_requires_two_prices_seal_before_tip_and_verified_consistent_outcome(mon
     assert forward._day(day, [a, b, {**settled, "outcome": "void"}]) == (0, 0, 0, False)
 
 
+ABSENCE_USED = {"official_source": "new_base_absence", "absence_status": "used", "absence_model_id": "EXP-20261231-01:abc"}
+
+
+def _absence_rows(day, *, l_over=.9, current=.4, status="used"):
+    """WC_NBA_ABSENCE_BASE=1 嘅 ledger 行：p_official = L 機率；p_official_new_base = 同一行封存嘅現行新底。"""
+    a, b, settled = rows(day, new=current)
+    extra = dict(ABSENCE_USED) if status == "used" else {"official_source": "new_base", "absence_status": status,
+                                                          "absence_model_id": None}
+    over = {**a, **extra, "p_official_new_base": current, "p_new_base_absence": l_over if status == "used" else None,
+            "p_official": l_over if status == "used" else current}
+    under = {**b, **extra, "p_official_new_base": 1 - current,
+             "p_new_base_absence": 1 - l_over if status == "used" else None,
+             "p_official": 1 - l_over if status == "used" else 1 - current}
+    return [over, under, settled]
+
+
+def test_absence_switch_rows_pair_sealed_current_base_with_old_and_ignore_l(monkeypatch):
+    """EXP-20261231-01 開咗：NEW_BASE_60 照計「現行新底 對 舊底」，L 機率唔入樣本、唔報 conflicting。"""
+    monkeypatch.setattr(forward, "_verified_settlement", lambda row: True)
+    day = forward.START
+    want = forward._day(day, rows(day))
+    assert want[1] == 1 and want[0] > 0
+    for l_over in (.9, .1, .4):                                           # L 點變都唔影響
+        assert forward._day(day, _absence_rows(day, l_over=l_over)) == want
+    assert forward._day(day, _absence_rows(day, status="absence:list_superseded")) == want
+    mixed = _absence_rows(day) + [dict(r, game_tag="CCC_DDD") for r in _absence_rows(day, status="absence:list_stale:AAA")]
+    assert forward._day(day, mixed) == (2 * want[0], 2, 0, False)
+    over, under, settled = _absence_rows(day)
+    for broken in ({k: v for k, v in over.items() if k != "p_official_new_base"}, {**over, "p_official_new_base": None},
+                   {**over, "absence_status": "absence:list_stale:AAA"}):
+        with pytest.raises(ValueError, match="current-base"):
+            forward._day(day, [broken, under, settled])
+    fb_over, fb_under, _ = _absence_rows(day, status="absence:list_stale:AAA")
+    with pytest.raises(ValueError, match="current-base"):                # 退回行兩個機率唔一致 = 壞資料
+        forward._day(day, [{**fb_over, "p_official_new_base": .45}, fb_under, settled])
+
+
+def test_absence_switch_days_do_not_block_old_or_new_monitor(tmp_path, monkeypatch):
+    monkeypatch.setattr(forward, "_verified_settlement", lambda row: True)
+    new_spec = importlib.util.spec_from_file_location(
+        "absence_forward_eval", REPO / "docs/experiments/patches/nba_absence_share_20261231/forward_eval.py")
+    absence = importlib.util.module_from_spec(new_spec)
+    new_spec.loader.exec_module(absence)
+    monkeypatch.setattr(absence, "_verified_settlement", lambda row: True)
+    first = date.fromisoformat(max(forward.START, absence.START))
+    for i in range(3):
+        day = (first + timedelta(days=i)).isoformat()
+        (tmp_path / f"{day}.jsonl").write_text("\n".join(map(json.dumps, _absence_rows(day))))
+    old = forward.status(tmp_path)[forward.TEST]
+    new = absence.status(tmp_path)[absence.TEST]
+    assert "blocked_reason" not in old and "blocked_reason" not in new
+    assert old["days"] >= 3 and new["days"] == 3
+
+
 @pytest.mark.parametrize("new,expected", [(.4, "recommend_rollback"), (.6, "keep"), (.8, "keep")])
 def test_tracker_freezes_first_60_days_and_uses_board_and_stable_notification(tmp_path, monkeypatch, new, expected):
     monkeypatch.setattr(forward, "_verified_settlement", lambda r: True)

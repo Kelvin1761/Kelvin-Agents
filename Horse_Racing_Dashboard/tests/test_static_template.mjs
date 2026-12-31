@@ -5890,6 +5890,38 @@ test('NBA featured new base displays the trial, the official model and EV', () =
 });
 
 
+test('NBA 精選 new_base_absence：用 L 原始機率、保留監察標籤、退回現行新底顯示原因', () => {
+  const day='2026-12-31';
+  const label='新模型＋傷停名單（試上線・監察中）', tooltip='按賽前傷停名單估隊友空出嘅上場時間';
+  const used={id:'l',day,game_tag:'AAA_BBB',event_name:'AAA @ BBB',state:'pending',stake:1,
+    odds:2,edge:.11,p_model:.61,p_fair:.5,ev:.22,official_source:'new_base_absence',
+    legs:[{player:'P',market:'pts',stat:'PTS',side:'over',ou_line:9.5,
+      why:{p_new_base_absence:.7,p_new_base:.55,p_s4:.34,p_official:.61,new_base_estimates:{pts:12,reb:3,ast:2,fg3m:1}}}]};
+  const fallback={...used,id:'f',game_tag:'CCC_DDD',event_name:'CCC @ DDD',official_source:'new_base',
+    legs:[{...used.legs[0],why:{p_new_base:.55,p_s4:.34,p_official:.58}}]};
+  const reason='用緊現行新底（傷停名單過時：CCC）';
+  const render=(tab,rows)=>{
+    const tracking={status:'valid',records:[],featured_records:rows,featured_trial:{day,label,tooltip},
+      featured_bases:{[day]:{AAA_BBB:{source:'new_base_absence'},CCC_DDD:{source:'new_base',absence_reason:reason}}}};
+    const ui=loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,sports_feed:{sports:{nba:{tracking}}}});
+    ui.setNowForTest(Date.parse('2026-12-31T00:00:00Z'));
+    ui.setSportsTabForTest(tab);
+    return ui.renderSportsWorkspace('nba');
+  };
+  for(const tab of ['history','featured']){
+    const only=render(tab,[used]);                      // 全日精選都用 L：監察標籤照出
+    assert.match(only,new RegExp(`title="${tooltip}">${label.replace(/[()（）]/g,'.')}`));
+    assert.match(only,/自己模型（唔睇賠率）<\/h5><p>大 9\.5 嘅機會係 <b>70%<\/b>/);
+    assert.doesNotMatch(only,/嘅機會係 <b>34%|嘅機會係 <b>55%|參考・未用嚟揀腳/);
+    assert.match(only,/用新模型＋傷停名單計/);
+    assert.match(only,/leg-why-final">61%/);
+    const both=render(tab,[used,fallback]);
+    assert.match(both,/CCC@DDD 用緊現行新底（傷停名單過時：CCC）/);
+    assert.match(both,/用新模型計；用緊現行新底（傷停名單過時：CCC）/);
+  }
+});
+
+
 test('NBA 四項預計共用當晚數字，區分正式細盤同 SGM 參考', () => {
   const player='<Rookie> & Co.', estimates={pts:21.5,reb:7,ast:4,fg3m:0};
   const why={new_base_estimates:estimates,p_new_base:.62,p_official:.7,p_s4:.9,p_final:.81};

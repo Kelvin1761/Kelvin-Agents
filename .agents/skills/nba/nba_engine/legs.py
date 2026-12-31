@@ -73,6 +73,11 @@ class Leg:
     _p_official: float | None = None
     official_source: str | None = None
     official_reason: str | None = None
+    # EXP-20261231-01（WC_NBA_ABSENCE_BASE=1 先有值；關住時全部 None、唔輸出）
+    p_new_base_absence: float | None = None
+    _p_official_new_base: float | None = None
+    absence_status: str | None = None
+    absence_model_id: str | None = None
 
     @property
     def live_formula(self) -> str:
@@ -98,7 +103,11 @@ class Leg:
         if self.official_source is None:
             return {}
         result = {"official_source": self.official_source, "official_reason": self.official_reason}
-        for key in ("p_new_base", "p_official"):
+        keys = ("p_new_base", "p_official")
+        if self.absence_status is not None:          # 第二模型開咗：新模型機率＋現行新底對照（撤回監察配對用）
+            keys += ("p_new_base_absence", "p_official_new_base")
+            result.update(absence_status=self.absence_status, absence_model_id=self.absence_model_id)
+        for key in keys:
             value = getattr(self, key)
             if value is not None:
                 value = value if side == "over" else 1 - value
@@ -106,6 +115,11 @@ class Leg:
                     value = round(value, digits)
             result[key] = value
         return result
+
+    @property
+    def p_official_new_base(self) -> float | None:
+        """現行新底（冇 L 臂）會出嘅正式機率：用咗第二模型就係封存對照，否則同 p_official 一樣。"""
+        return self._p_official_new_base if self._p_official_new_base is not None else self.p_official
 
     @property
     def p_legacy(self) -> float | None:
@@ -130,7 +144,8 @@ class Leg:
 
     def to_dict(self) -> dict:
         row = asdict(self)
-        for key in ("p_new_base", "_p_official", "official_source", "official_reason"):
+        for key in ("p_new_base", "_p_official", "official_source", "official_reason",
+                    "p_new_base_absence", "_p_official_new_base", "absence_status", "absence_model_id"):
             del row[key]
         return {**row, "p_final": self.p_final, "p_legacy": self.p_legacy, "label": self.label, "desc": self.desc,
                 **self.official_fields()}
@@ -276,8 +291,20 @@ def _apply_official(legs, package, estimates=None):
         pmf = distributions.get(leg.player_id, {}).get(leg.stat)
         tails.append(new_base.tail(pmf, leg.line) if pmf is not None else None)
     incomplete = any(p is None for p in tails)
-    for leg, p in zip(legs, tails):
+    # EXP-20261231-01：開關開、而且現行新底齊料先計第二模型；唔齊就成場留喺現行新底（唔係退舊底）
+    absence = new_base.absence_enabled()
+    a_tails, a_dists, a_reasons, a_reason, a_model_id = [None] * len(legs), {}, {}, "absence:base_unavailable", None
+    if absence and not incomplete:
+        a_dists, a_reasons, a_reason, a_model_id = new_base.absence_probabilities(package, required=required)
+        a_tails = []
+        for leg in legs:
+            pmf = a_dists.get(leg.player_id, {}).get(leg.stat)
+            a_tails.append(new_base.tail(pmf, leg.line) if pmf is not None else None)
+    a_incomplete = any(p is None for p in a_tails)
+    for leg, p, pa in zip(legs, tails, a_tails):
         leg.official_source = "legacy"
+        if absence:
+            leg.absence_status = "absence:base_unavailable"
         if incomplete:
             leg.official_reason = reasons.get(leg.player_id) or (
                 "game_missing_features" if distributions else reason)
@@ -289,11 +316,23 @@ def _apply_official(legs, package, estimates=None):
             continue
         leg._p_official = model.ms2_prob(leg.stat, leg.price, p)
         leg.official_source = "new_base"
+        scored, scored_id = distributions, model_id
+        if absence:
+            if a_incomplete:
+                leg.absence_status = a_reasons.get(leg.player_id) or (
+                    "absence:game_missing_features" if a_dists else a_reason)
+            else:
+                leg._p_official_new_base = leg._p_official
+                leg.p_new_base_absence = pa
+                leg._p_official = model.ms2_prob(leg.stat, leg.price, pa)
+                leg.official_source = new_base.ABSENCE_SOURCE
+                leg.absence_status, leg.absence_model_id = "used", a_model_id
+                scored, scored_id = a_dists, a_model_id
         if estimates is not None and leg.player_id not in estimates:
             estimates[leg.player_id] = {
-                "player": leg.roster_name, "team": leg.team, "model_id": model_id,
+                "player": leg.roster_name, "team": leg.team, "model_id": scored_id,
                 **{MARKET[stat]: math.fsum(i * mass for i, mass in enumerate(pmf))
-                   for stat, pmf in distributions[leg.player_id].items()},
+                   for stat, pmf in scored[leg.player_id].items()},
             }
 
 

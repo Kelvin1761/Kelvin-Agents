@@ -8,6 +8,10 @@
 xgboost 內部嘅 float32 逐棵加、expf、softmax 都照做（匯出腳本同原模型逐行對 ≤1e-9）。
 樹檔放資料根（唔入 git），repo 只有 new_base_model.json 記 sha256；sha 唔啱就當讀唔到，唔准用。
 開關 WC_NBA_NEW_BASE（2026-12-28 起預設 1：Kelvin K252 試上線；設 0 = 即刻退回舊底）只喺 legs 決定正式用唔用；呢度永遠只計、唔拋錯。
+
+第二個模型（EXP-20261231-01 L 臂：102 欄＋賽前傷停名單 25 欄；正式用計分嗰刻 package 嗰份名單，唔限 21:00）：開關 WC_NBA_ABSENCE_BASE，未設 = 1 = 開（試上線）；
+設 0 即刻退回現行新底。樹檔喺 <control>/models/nba-new-base-absence-20261231/（WC_NBA_ABSENCE_BASE_DIR 可改），sha 記喺
+new_base_absence_model.json（同現行 manifest 分開）。任何一樣唔齊（名單、25 欄、sha）都只係退返現行新底。
 """
 from __future__ import annotations
 
@@ -25,6 +29,12 @@ MANIFEST = Path(__file__).with_name("new_base_model.json")
 STATS = ("PTS", "REB", "AST", "FG3M")
 EXACT_PREFIX = ("z_rate_s_", "z_rate_k_")
 CHUNK = 1024
+ABSENCE_ENV = "WC_NBA_ABSENCE_BASE"
+ABSENCE_DIR_ENV = "WC_NBA_ABSENCE_BASE_DIR"
+ABSENCE_MANIFEST = Path(__file__).with_name("new_base_absence_model.json")
+ABSENCE_EXP = "EXP-20261231-01"
+ABSENCE_CONTRACT = 1
+ABSENCE_SOURCE = "new_base_absence"
 
 
 class ModelUnavailable(RuntimeError):
@@ -34,6 +44,11 @@ class ModelUnavailable(RuntimeError):
 def enabled() -> bool:
     """冇設 = 開（試上線）；設咗就只有 1 先開，其他任何值 = 關。"""
     return os.environ.get(ENV, "1").strip() == "1"
+
+
+def absence_enabled() -> bool:
+    """EXP-20261231-01：冇設 = 開（試上線，K249）；設 0 = 即刻退回現行新底；現行新底都要開。"""
+    return os.environ.get(ABSENCE_ENV, "1").strip() == "1" and enabled()
 
 
 def manifest() -> dict:
@@ -49,6 +64,21 @@ def data_dir() -> Path:
         sys.path.insert(0, str(root))
     from wongchoi_paths import control_state_root
     return control_state_root() / "models" / "nba-new-base-20261224"
+
+
+def absence_manifest() -> dict:
+    return json.loads(ABSENCE_MANIFEST.read_text(encoding="utf-8"))
+
+
+def absence_data_dir() -> Path:
+    override = os.environ.get(ABSENCE_DIR_ENV)
+    if override and override.strip():
+        return Path(override.strip()).expanduser()
+    root = Path(__file__).resolve().parents[4]
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
+    from wongchoi_paths import control_state_root
+    return control_state_root() / "models" / "nba-new-base-absence-20261231"
 
 
 def model_value(column: str, value) -> float:
@@ -211,6 +241,39 @@ def available_model():
         return None, f"model_unavailable:{type(exc).__name__}"
 
 
+def absence_columns() -> list[str]:
+    from nba_new_base_features import L_COLS
+    return list(L_COLS)
+
+
+def load_absence_model() -> Model:
+    """第二個模型：獨立 manifest、獨立資料夾；sha、EXP、25 欄任何一樣唔啱 = 讀唔到。"""
+    try:
+        entry = absence_manifest().get("trees") or {}
+    except (OSError, ValueError, AttributeError):
+        raise ModelUnavailable("manifest_unreadable") from None
+    if not entry.get("sha256") or not entry.get("file"):
+        raise ModelUnavailable("manifest_unset")
+    path = absence_data_dir() / entry["file"]
+    try:
+        st = path.stat()
+    except OSError:
+        raise ModelUnavailable("file_missing") from None
+    model = _verified(str(path), (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns), entry["sha256"])
+    if not model.model_id.startswith(ABSENCE_EXP + ":") or not set(absence_columns()) <= set(model.columns):
+        raise ModelUnavailable("columns")
+    return model
+
+
+def available_absence_model():
+    try:
+        return load_absence_model(), None
+    except ModelUnavailable as exc:
+        return None, f"model_unavailable:{exc}"
+    except Exception as exc:
+        return None, f"model_unavailable:{type(exc).__name__}"
+
+
 def tail(pmf, line) -> float | None:
     """P(X ≥ line)；line 要係 1..ymax 嘅整數（milestone）。"""
     try:
@@ -228,6 +291,83 @@ def valid_team_maps(mapping):
 
 def game_probabilities(package, *, required=None) -> tuple[dict, dict, str | None, str | None]:
     """一場計一次：({player_id: {stat: pmf}}, {player_id: 原因}, 其他人嘅原因, model_id)。永唔拋錯。"""
+    return _probabilities(package, required, available_model, None)
+
+
+def absence_bound(package, extra) -> bool:
+    """覆核甲 1：L 塊一定要係用而家 package 嗰份傷停名單計。每隊記低嘅名單時間（extra["bound"]）要同
+    meta.availability.team_captured_at 逐隊一樣；任何時段更新名單（refresh_availability 一定換時間）之後舊 L 塊即失效，
+    就算名單內容冇變都要重計。名單未驗證／讀唔到 = 唔綁定。"""
+    try:
+        from nba_availability import aware_time
+        meta = ((package.get("meta") or {}).get("availability") or {})
+        current = meta.get("team_captured_at") if meta.get("status") == "verified" else None
+        bound = extra.get("bound") if isinstance(extra, dict) else None
+        if not isinstance(current, dict) or not current or not isinstance(bound, dict) or set(bound) != set(current):
+            return False
+        return all(aware_time(bound[t]) is not None and aware_time(bound[t]) == aware_time(current[t]) for t in current)
+    except (AttributeError, TypeError):
+        return False
+
+
+def _absence_block_reason(package, block, extra):
+    """L 臂封存塊自己嘅檢查（未讀模型）：狀態、合約、名單係咪而家嗰份、兩隊名單、時點。回 None = 可以計。"""
+    if not isinstance(extra, dict):
+        return "no_package_features"
+    if extra.get("status") != "available":
+        return str(extra.get("status"))
+    if extra.get("contract") != ABSENCE_CONTRACT or extra.get("exp") != ABSENCE_EXP:
+        return "contract_mismatch"
+    if not absence_bound(package, extra):
+        return "list_superseded"
+    lists, feats = extra.get("lists"), extra.get("features")
+    if (not isinstance(lists, dict) or not valid_team_maps(feats) or not valid_team_maps(extra.get("missing", {}))
+            or not isinstance(block.get("features"), dict)):
+        return "invalid_features"
+    from nba_availability import MAX_AGE_SECONDS, aware_time
+    computed = aware_time(extra.get("computed_at"))
+    tip = aware_time((package.get("meta") or {}).get("date"))
+    if computed is None:
+        return "list_unreadable:computed_at"
+    if tip is not None and computed >= tip:
+        return "computed_after_tip"
+    for team in block["features"]:
+        entry = lists.get(team)
+        if not isinstance(entry, dict) or team not in feats:
+            return f"list_missing:{team}"
+        at = aware_time(entry.get("captured_at"))
+        if at is None:
+            return f"list_unreadable:{team}"
+        if at > computed:                                   # 只准用計特徵嗰刻之前嘅名單
+            return f"list_after_capture:{team}"
+        if (computed - at).total_seconds() > MAX_AGE_SECONDS:
+            return f"list_stale:{team}"
+        if tip is not None and at >= tip:
+            return f"list_after_tip:{team}"
+    return None
+
+
+def absence_probabilities(package, *, required=None) -> tuple[dict, dict, str | None, str | None]:
+    """EXP-20261231-01 第二模型：同 game_probabilities 一樣嘅輸出；所有原因前綴 "absence:"。永唔拋錯。"""
+    try:
+        block = package.get("new_base") if isinstance(package, dict) else None
+        if not isinstance(block, dict) or block.get("status") != "available":
+            return {}, {}, "absence:base_unavailable", None
+        extra = block.get("absence")
+        why = _absence_block_reason(package, block, extra)
+        if why:
+            return {}, {}, f"absence:{why}", None
+        reasons = {str(pid): f"absence:{r}" for team in (extra.get("missing") or {}).values()
+                   for pid, r in team.items() if required is None or str(pid) in required}
+        if reasons:
+            return {}, reasons, "absence:game_missing_features", None
+        dists, reasons, reason, model_id = _probabilities(package, required, available_absence_model, extra["features"])
+        return dists, {pid: f"absence:{r}" for pid, r in reasons.items()}, None if reason is None else f"absence:{reason}", model_id
+    except Exception as exc:
+        return {}, {}, f"absence:error:{type(exc).__name__}", None
+
+
+def _probabilities(package, required, loader, extra):
     block = package.get("new_base") if isinstance(package, dict) else None
     if not isinstance(block, dict):
         return {}, {}, "no_package_features", None               # 舊 package（試上線前封存）
@@ -241,7 +381,7 @@ def game_probabilities(package, *, required=None) -> tuple[dict, dict, str | Non
         return {}, {}, "invalid_features", None
     if reasons:
         return {}, reasons, "game_missing_features", None
-    model, failure = available_model()
+    model, failure = loader()
     if failure:
         return {}, reasons, failure, None
     rows, ids = [], []
@@ -256,6 +396,12 @@ def game_probabilities(package, *, required=None) -> tuple[dict, dict, str | Non
             if pid in seen or (required is not None and required[pid] != team):
                 return {}, {}, "conflicting_player_features", None
             seen.add(pid)
+            if extra is not None:                         # 第二模型：同一個人嘅 102 欄＋L 25 欄
+                more = (extra.get(team) or {}).get(pid)
+                if not isinstance(more, dict) or not isinstance(f, dict):
+                    reasons[pid] = "missing_feature:absence_player"
+                    continue
+                f = {**f, **more}
             try:
                 for c in model.columns:
                     model_value(c, f[c])

@@ -1696,9 +1696,9 @@ def test_dashboard_fallback_day_with_no_picks_and_stale_trial_label():
         pytest.skip('node required for the dashboard template')
     html = (Path(__file__).resolve().parents[1] / 'static_template.html').read_text()
     functions = [html.split(f'function {name}(', 1)[1].split('\n}', 1)[0]
-                 for name in ('nbaThreeLineDay', 'nbaFeaturedTrialBadge')]
+                 for name in ('nbaThreeLineDay', 'nbaNewSource', 'nbaFeaturedTrialBadge')]
     script = '\n'.join(f'function {name}({body}\n}}' for name, body in
-                       zip(('nbaThreeLineDay', 'nbaFeaturedTrialBadge'), functions))
+                       zip(('nbaThreeLineDay', 'nbaNewSource', 'nbaFeaturedTrialBadge'), functions))
     script += """
 const sydneyToday=()=>'2026-12-28', nbaSlateEnd=()=>'2026-12-29', nbaRecords=()=>[], esc=String;
 const day='2026-12-29', rows=[], feed={featured_trial:{day,label:'試上線',tooltip:'T'},

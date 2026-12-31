@@ -46,6 +46,7 @@ _FEATURED_BET_TESTS = frozenset(("F250", "F1000", "FU_AVG", "FU_EDGE", "V2_250",
 
 
 _NEW_BASE_TEST = "NEW_BASE_60"
+_ABSENCE_TEST = "ABSENCE_BASE_60"
 FORWARD_TESTS: tuple[ForwardTest, ...] = (
     ForwardTest("ast_residual", "助攻大細盤校準殘差", "EXP-20261201-02", "docs/experiments/patches/nba_market_residual/evaluate.py", "AST", "紙上訊號，由 Kelvin 決定下一步"),
     ForwardTest("fg3_residual", "三分大細盤校準殘差", "EXP-20261201-03", "docs/experiments/patches/nba_market_residual/evaluate.py", "FG3", "紙上訊號，由 Kelvin 決定下一步"),
@@ -159,6 +160,10 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
     ForwardTest("new_base_rollback", "大細盤新底撤回監察", "EXP-20261224-47",
                 "docs/experiments/patches/nba_new_base_live_20261228/forward_eval.py", _NEW_BASE_TEST,
                 "首 60 個賽日，log-loss 差 95% 下界 > 0 建議撤回（Kelvin 決定）"),
+    # EXP-20261231-01：只計 WC_NBA_ABSENCE_BASE=1 之後嘅日子；開關關住時唔顯示、唔評估。
+    ForwardTest("absence_base_rollback", "大細盤新底（傷停份額）撤回監察", "EXP-20261231-01",
+                "docs/experiments/patches/nba_absence_share_20261231/forward_eval.py", _ABSENCE_TEST,
+                "開關打開後首 60 個賽日，對現行新底 log-loss 差 95% 下界 > 0 先建議撤回（Kelvin 決定）；跨零 = 維持；唔會自動改模型"),
 )
 
 REGISTERED_TIMEOUT_SECONDS = 600
@@ -512,6 +517,9 @@ def _verdict(result: dict) -> str:
         return result["rollback_decision"]["note"]
     if result.get("test") == _NEW_BASE_TEST:
         return "⚠️ 建議撤回新底（Kelvin 決定）" if result.get("verdict") == "recommend_rollback" else "撤回門檻未達（Kelvin 決定）"
+    if result.get("test") == _ABSENCE_TEST:
+        return ("⚠️ 建議撤回傷停份額新底（WC_NBA_ABSENCE_BASE=0，Kelvin 決定）" if result.get("verdict") == "recommend_rollback"
+                else "維持（撤回門檻未達，Kelvin 決定）")
     if result.get("test") == "OU_SGM_OVER" and result.get("frozen"):   # EXP-20261222-22 預先登記三段
         low, high = result.get("ci95") or [None, None]
         if low is not None and low > 0:
@@ -569,6 +577,10 @@ def _numbers(test: ForwardTest, result: dict) -> str:
         from nba_engine.featured import NEW_BASE_TOOLTIP
         return (f"{result['days']} 日、{result['n_legs']} 線，log-loss 差 {result['delta_new_minus_old']:+.5f} "
                 f"[{ci[0]:+.5f}, {ci[1]:+.5f}]\n11 月開發段：{NEW_BASE_TOOLTIP}")
+    if test.test == _ABSENCE_TEST:
+        from nba_engine.featured import ABSENCE_LABEL, ABSENCE_TOOLTIP
+        return (f"{result['days']} 日、{result['n_legs']} 線，對現行新底 log-loss 差 {result['delta_new_minus_old']:+.5f} "
+                f"[{ci[0]:+.5f}, {ci[1]:+.5f}]\n{ABSENCE_LABEL}：{ABSENCE_TOOLTIP}")
     fmt = lambda v: "N/A" if v is None else f"{v * 100:+.1f}pp"  # noqa: E731
     if test.test in _OU_SGM_TESTS:   # EXP-20261221-08/09：對照只係參考，唔凍結
         head = (f"{result.get('progress', {}).get('bets')} 張；ROI {fmt(result.get('roi'))} "
@@ -1007,13 +1019,16 @@ def _validate_stopped_result(test, result):
 
 
 def _enabled_tests(tests):
-    if any(t.test == _NEW_BASE_TEST for t in tests):
+    if any(t.test in (_NEW_BASE_TEST, _ABSENCE_TEST) for t in tests):
         nba = str(Path(__file__).resolve().parents[1])
         if nba not in sys.path:
             sys.path.insert(0, nba)
-        from nba_engine.new_base import enabled
-        if not enabled():
-            return tuple(t for t in tests if t.test != _NEW_BASE_TEST)
+        from nba_engine.new_base import absence_enabled, enabled
+        off = set() if enabled() else {_NEW_BASE_TEST}
+        if not absence_enabled():
+            off.add(_ABSENCE_TEST)
+        if off:
+            return tuple(t for t in tests if t.test not in off)
     return tests
 
 
@@ -1294,7 +1309,7 @@ def summary_line(report: dict) -> str:
             parts.append(f"{test.experiment} 已停（{test.stop_note}）")
         elif item.get("error") or not item.get("checkpoint"):
             parts.append(f"{test.experiment} ⚠️")
-        elif test.test == _NEW_BASE_TEST:
+        elif test.test in (_NEW_BASE_TEST, _ABSENCE_TEST):
             parts.append(f"{test.label} {item.get('days')}/{item['checkpoint']['days']} 日" + (" ✅" if item.get("ready") else ""))
         elif test.test in ("BUF500", "BUF2500", "BAL500", "BAL2500"):
             parts.append(f"{test.label} {item.get('bets')}/{item['checkpoint']['bets']} 注"

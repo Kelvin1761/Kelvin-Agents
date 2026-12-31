@@ -49,6 +49,29 @@ def _publication(row):
     return None
 
 
+# EXP-20261231-01（WC_NBA_ABSENCE_BASE=1）之後：正式來源可以係第二模型。呢個監察仍然只比較
+# 「現行新底 對 舊底」：讀入時用同一行封存嘅 p_official_new_base 頂返 p_official，L 機率同欄位一律唔入樣本。
+# 門檻、日數、判決、已封存結果檔全部唔郁。
+ABSENCE_SOURCE = "new_base_absence"
+ABSENCE_KEYS = ("p_new_base_absence", "p_official_new_base", "absence_status", "absence_model_id")
+
+
+def _current_base_view(row):
+    if not isinstance(row, dict) or row.get("row_type") not in ("model_obs", "ou_model_obs"):
+        return row
+    if not any(key in row for key in ABSENCE_KEYS) and row.get("official_source") != ABSENCE_SOURCE:
+        return row                                    # 開關前嘅行：原樣（逐位同之前一樣）
+    view = {k: v for k, v in row.items() if k not in ABSENCE_KEYS}
+    current = row.get("p_official_new_base")
+    if row.get("official_source") == ABSENCE_SOURCE:
+        if row.get("absence_status") != "used" or not _number(current, 0, 1):
+            raise ValueError("absence row without current-base probability")
+        view.update(official_source="new_base", p_official=current)
+    elif "p_official_new_base" in row and current != row.get("p_official"):
+        raise ValueError("conflicting current-base probability")
+    return view
+
+
 def _validate_pair(over, under):
     if not all(_number(r.get("price_at_model"), 1.01) for r in (over, under)):
         raise ValueError("invalid two-way quote")
@@ -141,6 +164,7 @@ def _day(day, rows, analysis=None):
     for row in rows:
         if row.get("target_date") != day:
             continue
+        row = _current_base_view(row)
         tag = row.get("game_tag")
         if not tag or _excluded(row, excluded):
             continue
