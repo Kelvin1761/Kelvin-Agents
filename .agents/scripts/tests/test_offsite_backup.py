@@ -189,6 +189,50 @@ class OffsiteBackupTests(unittest.TestCase):
         finally:
             ob.KEEP_GENERATIONS = old
 
+    def test_unreadable_folder_never_rotates_out_the_complete_copy(self) -> None:
+        """I320：連續幾晚有資料夾讀唔到，殘缺清單唔可以輪走最後一份完整副本，亦唔算成功。"""
+        import os
+        from unittest import mock
+        locked = self.src / "locked"
+        locked.mkdir()
+        (locked / "keep.txt").write_text("重要")
+        real = os.walk
+
+        def walk(root, onerror=None, **kw):
+            for d, dirs, files in real(root, **kw):
+                if Path(d).name == "locked":
+                    onerror(PermissionError(13, "denied", d))
+                    continue
+                yield d, dirs, files
+        with mock.patch.object(ob, "KEEP_GENERATIONS", 2):
+            self.run_backup()
+            first = ob.read_state()
+            orphan = "objects/data/locked/old.000"               # 上次中斷前已上傳、只喺 journal 有記錄
+            (self.remote / orphan).parent.mkdir(parents=True, exist_ok=True)
+            (self.remote / orphan).write_bytes(b"x")
+            st = ob.read_state()
+            top = next(g["name"] for g in st["last_manifest_groups"] if "top.txt" in g["name"])
+            replaced = f"objects/{top}/old.000"                  # 同名組今次會重傳，journal 舊記錄會被覆蓋
+            (self.remote / replaced).write_bytes(b"x")
+            for box in (st, *st["profiles"].values()):
+                box["pending"] = {"data/locked": {"fingerprint": "f", "objects": [{"key": orphan}]},
+                                  top: {"fingerprint": "f", "objects": [{"key": replaced}]}}
+            ob.write_state(st)
+            with mock.patch.object(ob.os, "walk", walk):
+                for i in range(4):
+                    (self.src / "top.txt").write_text(f"v{i}")
+                    self.run_backup()
+            st = ob.read_state()
+            self.assertTrue(st["last_summary"]["unreadable_directories"])
+            self.assertEqual(st["last_success"], first["last_success"])
+            self.assertIn(first["generations"][0], st["generations"])
+            self.assertTrue(set(first["all_objects"]) <= set(st["all_objects"]))
+            self.assertTrue((self.remote / orphan).exists())
+            self.assertIn("data/locked", st["pending"])
+            self.run_backup()                                     # 讀得返：照舊收返落兩代，孤兒亦收走
+            self.assertFalse((self.remote / orphan).exists() or (self.remote / replaced).exists())
+            self.assertEqual(len(ob.read_state()["generations"]), 2)
+
     def test_big_dir_split_by_prefix(self) -> None:
         old = ob.GROUP_SPLIT_BYTES
         ob.GROUP_SPLIT_BYTES = 10

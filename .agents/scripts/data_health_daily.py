@@ -757,6 +757,7 @@ def build_sources(now: float | None = None, runs: Path | None = None) -> list[So
         Source("nba", "Sportsbet NBA 盤口", 30, _g(str(nba / "*/Sportsbet_Odds_*.json"))),
         Source("nba", "ESPN 比賽數據包", 30, _g(str(nba / "*/nba_game_data_*.json"))),
         Source("nba", "ESPN 快照", 30, _g(str(DATA / "NBA_ESPN_Snapshots" / "*"))),
+        Source("nba", "ESPN 傷停新聞（正式班後封存）", 30, _g(str(DATA / "NBA_ESPN_Injury_News" / "*/*.json.gz")), model_input=False),
         Source("nba", "引擎 sidecar（market_legs）", 30, _g(str(nba / "*/*.market_legs.json")), model_input=False),
         # ── AU：按 AU run 確認嘅今日場次逐個產物查（資料夾都冇 = 缺）
         Source("au", "Racecard（每個今日場次都要有）", 36, au_reader(["*Racecard.md"]), active=au_active()),

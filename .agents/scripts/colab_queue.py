@@ -964,17 +964,20 @@ class Queue:
                         cap = MACHINE_CAP
                         if job['args'].get('job_category') not in PRERACE_CATEGORIES:
                             cap -= touches_reserved(now, job['args']['timeout'])
-                        why = ('讀唔到 Colab 用量' if not usage else f"餘額 {usage['balance']:.0f} 點，少過 {MIN_BALANCE}" if usage['balance'] < MIN_BALANCE
+                        floor = 0 if job['args'].get('job_category') in PRERACE_CATEGORIES else MIN_BALANCE   # 留低嗰啲點數就係畀正式評分用
+                        low = bool(usage) and (usage['balance'] <= 0 or usage['balance'] < floor)
+                        why = ('讀唔到 Colab 用量' if not usage else f"餘額 {usage['balance']:.0f} 點，少過 {floor}" if low
                                else f'冇機位（用緊 {occupied}，上限 {cap}）' if occupied >= cap else None)
                         if why:
                             print(f"⏳ {job['id']} 未開：{why}", flush=True)
-                            low = usage and usage['balance'] < MIN_BALANCE
                             if futures and not low:
                                 if usage and occupied < MACHINE_CAP:       # 只係呢張掂到保留時段先得一部：後面短啲嘅單仲開得
                                     waiting_gpu.add(job['id'])
                                     continue
                                 attempted.discard(job['id'])   # 只係暫時：等手上嗰部完再試，唔好成批留到下一轉
                                 break
+                            if low and floor and any(j['args'].get('job_category') in PRERACE_CATEGORIES for _, j in pending[1:]):
+                                continue                       # 研究單唔夠點數，唔好擋住後面嘅正式單
                             if low or not usage:
                                 break                          # 逐張試都一樣，下一轉再嚟；點數唔會自己返嚟，唔好每分鐘重掃
                             continue
@@ -1310,7 +1313,7 @@ def tick(q, send=notify):
             if usage is None:
                 return finish('failed', 1, ('usage', '有工排隊，但讀唔到 Colab 額度，可能要重新登入。'))
             if usage['balance'] < MIN_BALANCE:
-                return finish('dormant', 0, ('balance', f"有工排隊，但 Colab 只剩 {usage['balance']:.0f} 點（少過 {MIN_BALANCE} 唔開工）。"))
+                return finish('dormant', 0, ('balance', f"有工排隊，但 Colab 只剩 {usage['balance']:.0f} 點（少過 {MIN_BALANCE} 只開正式評分單）。"))
         return finish('ok' if not rc else 'failed', rc)
     except BlockingIOError:                        # 有人手 run 揸住鎖
         return finish('dormant', 0)

@@ -793,6 +793,7 @@ def _run_locked_impl(dry_run, cfg, be, sources, walk_errors):
         uploaded = reused = resumed = up_bytes = 0
         failed: list[dict] = []
         pend = dict(state.get("pending") or {})
+        journaled = {o["key"] for ent in pend.values() for o in ent["objects"]}   # 下面會覆蓋同名組，先記低舊 object
         for g, files in group_files:
             _validate_with_relisting(g, files)
             fp = g.get("content_hash") or fingerprint(files)
@@ -868,29 +869,31 @@ def _run_locked_impl(dry_run, cfg, be, sources, walk_errors):
         be.put(_latest_key(cfg["key_file"]), latest)
         be.put("manifests/LATEST", latest)
         gens = (state.get("generations") or []) + [gen]
-        # 保留最近幾代；其餘 manifest 同冇被保留代引用嘅 object 刪走
-        keep, drop = gens[-KEEP_GENERATIONS:], gens[:-KEEP_GENERATIONS]
+        # 保留最近幾代；其餘 manifest 同冇被保留代引用嘅 object 刪走。
+        # 今次有資料夾讀唔到或者有組失敗 = 清單可能殘缺：一代都唔刪，否則連續幾晚會輪走最後一份完整副本。
+        incomplete = bool(walk_errors or failed)
+        keep, drop = (gens, []) if incomplete else (gens[-KEEP_GENERATIONS:], gens[:-KEEP_GENERATIONS])
         gen_objects = dict(state.get("gen_objects") or {})
         gen_objects[gen] = sorted({o["key"] for g in manifest["groups"] for o in g["objects"]})
         gen_objects = {k: v for k, v in gen_objects.items() if k in keep}
         live = {key for keys in gen_objects.values() for key in keys}
         for old_gen in drop:
             be.delete(f"manifests/{old_gen}.enc")
-        for key in sorted(set(state.get("all_objects") or []) - live):   # 冇保留代引用 = 刪
-            be.delete(key)
-        # journal 入面今次冇用到嘅（內容已經變咗／組已消失）= 孤兒 object，刪走；失敗組嘅唔會喺度（冇寫 journal）
-        for ent in pend.values():
-            for o in ent["objects"]:
-                if o["key"] not in live:
-                    be.delete(o["key"])
+        # 冇保留代引用嘅 object，連埋 journal 今次冇用到嘅（內容變咗／組已消失）= 孤兒，刪走。
+        # 清單殘缺嗰次一件都唔刪，記返入 all_objects，等下次齊全先收。
+        orphans = (set(state.get("all_objects") or []) | journaled) - live
+        if not incomplete:
+            for key in sorted(orphans):
+                be.delete(key)
+            orphans, pend = set(), {}
         summary["unreadable_directories"] = sorted(walk_errors)
         state.update({
             "backend": cfg["backend"], "generations": keep,
-            # 有組失敗 = 唔更新 last_success，健康檢查 30 鐘後照嗌（manifest 仍然一致、可還原）
-            "last_success": state.get("last_success") if failed else manifest["created_at"],
-            "last_summary": summary, "pending": {},
+            # 有組失敗或者資料夾讀唔到 = 唔更新 last_success，健康檢查 30 鐘後照嗌（manifest 仍然一致、可還原）
+            "last_success": state.get("last_success") if incomplete else manifest["created_at"],
+            "last_summary": summary, "pending": pend,
             "last_manifest_groups": [{k: v for k, v in g.items() if k != "files"} for g in manifest["groups"]],
-            "gen_objects": gen_objects, "all_objects": sorted(live),
+            "gen_objects": gen_objects, "all_objects": sorted(live | orphans),
         })
         profiles[identity] = dict(state)
         write_state({**state, "profile_id": identity, "profiles": profiles})

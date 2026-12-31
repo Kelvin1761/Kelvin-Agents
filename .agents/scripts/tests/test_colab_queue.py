@@ -336,6 +336,25 @@ def test_prerace_exempt_from_reserved_slot(env, monkeypatch, category):
     assert q.run_once() == 0 and q.items('done')
 
 
+@pytest.mark.parametrize('balance,done', [(19, ['prerace']), (0, []), (20, ['prerace', 'research'])])
+def test_reserved_credits_stay_usable_for_prerace(env, monkeypatch, balance, done):
+    """I322：留低嘅點數係畀正式評分用；排前面嘅研究單唔夠點數亦唔可以擋住佢。"""
+    q, fake, _, add = env
+    add('research')
+    add('prerace')
+    for path, item in q.items('pending'):
+        item['priority'] = 9 if item['id'] == 'research' else 0
+        if item['id'] == 'prerace':
+            item['args']['job_category'] = cq.colab_job.TABICL_CATEGORY
+        cq.atomic(path, item)
+    monkeypatch.setattr(cq, 'validate_job', lambda args, title, priority, est, attempts, clock=None, **kwargs: (args, est))
+    q.clock = lambda: datetime(2026, 6, 1, 14, 0, tzinfo=ZoneInfo('Australia/Sydney'))
+    fake.balance = balance
+    q.job_runner = lambda args: 0
+    q.run_once()
+    assert sorted(j['id'] for _, j in q.items('done')) == done
+
+
 def test_running_session_counted_once(env):
     q, fake, _, add = env
     add('one')
