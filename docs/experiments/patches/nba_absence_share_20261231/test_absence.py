@@ -405,21 +405,7 @@ def test_judge_stops_on_incomplete_or_bad_rows(tmp_path):
             J.read(str(q), True)
 
 
-def write_lines(path, n, skip=()):
-    with open(path, 'w', encoding='utf-8', newline='') as fh:
-        w = csv.DictWriter(fh, ['date', 'game', 'player', 'stat', 'line', 'over', 'under', 'y', 'm'])
-        w.writeheader()
-        for i in range(n):
-            if i not in skip:
-                w.writerow(dict(date=f'2026-11-{5 + i % 20:02d}', game=f'g{i}', player=i, stat='PTS', line=10.5, over=1.9, under=1.9, y=i % 2, m=.5))
-
-
-def test_profit_stops_when_line_sets_differ(tmp_path, capsys):
-    write_lines(tmp_path / 'lines_base.csv', 60)
-    write_lines(tmp_path / 'lines_L.csv', 60, skip={59})                # 模擬寫漏最後一行
-    with pytest.raises(SystemExit):
-        J.profit_mode([str(tmp_path)])
-    assert '線集合唔一樣' in capsys.readouterr().out
+# 盈利尺（profit 模式）嘅測試搬咗去 test_profit.py（入口改做 <夾> <manifest sha>；單臂漏線即停見 test_one_arm_missing_line_stops）。
 
 
 def test_power_requires_every_test_row():
