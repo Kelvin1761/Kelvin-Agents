@@ -113,3 +113,13 @@ def test_cross_provider_same_event_opposite_winner_fails_visibly(tmp_path,monkey
     _insert_history_pair('ATP',match(),1,2,1,'2026-07-20','2026-07-22T00:00:00Z',provider='jeff_sackmann')
     with pytest.raises(ValueError,match='cross-provider winner conflict'):
         _history_pair_exists('jeff_sackmann',1,2,'2026-07-27',tour='ATP',event=match())
+
+
+def test_reimport_same_old_year_does_not_duplicate_history(tmp_path, monkeypatch):
+    configure_test_db(tmp_path, monkeypatch)
+    init_db()
+    for raw in (1, 2):
+        _insert_history_pair('ATP', match(), raw, 1, 2, '2026-12-31',
+                             '2027-01-02T00:00:00Z', provider='tennismylife_history')
+    with get_connection() as conn:
+        assert conn.execute('SELECT COUNT(*) FROM player_match_history').fetchone()[0] == 2
