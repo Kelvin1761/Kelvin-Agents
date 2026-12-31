@@ -12,4 +12,4 @@ import pytest
 @pytest.fixture(autouse=True)
 def _isolated_nba_state(monkeypatch, tmp_path_factory):
     root = tmp_path_factory.mktemp("nba_state")
-    monkeypatch.setenv("WC_NBA_HTTP_CACHE_DIR", str(root / "nba_http"))
+    monkeypatch.setenv("WC_NBA_ESPN_HTTP_DIR", str(root / "nba_http"))

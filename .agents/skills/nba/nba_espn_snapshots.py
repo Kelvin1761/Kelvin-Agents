@@ -12,6 +12,7 @@ Requests go through nba_espn_http (spacing + circuit): 32 calls a day.
 """
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
 import os
@@ -86,3 +87,43 @@ def take_daily(*, now: datetime | None = None, get=None) -> dict:
             for leftover in temp.iterdir():
                 leftover.unlink()
             temp.rmdir()
+
+
+def _single_get(url, timeout=None):
+    """One short attempt outside the shared failure count: research must never open the ESPN circuit."""
+    import requests
+    nba_espn_http._wait_turn()
+    return requests.get(url, timeout=10, headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"})
+
+
+def take_injury_news(*, get=_single_get, clock=lambda: datetime.now(timezone.utc)) -> dict:
+    """One gzip copy of the league injury list with its news text, taken right after a betting run.
+
+    The daily snapshot is a morning one, so the text known around 21:00 was lost. Kept outside
+    snapshot_root(): the freshness check there must not pass because of these files. Never raises.
+    """
+    try:
+        if nba_espn_http.blocked_until():
+            return {"status": "failed", "error": "ESPN circuit open"}
+        payload = nba_espn_http.get_json(f"{SITE}/injuries", get=get)
+        at = clock()   # after the answer arrived: the text is never stamped earlier than it was known
+        teams = payload["injuries"]
+        lists = [team.get("injuries", []) for team in teams] if isinstance(teams, list) else None
+        if not lists or not all(isinstance(x, list) for x in lists):
+            raise ValueError("unexpected injuries layout")
+        rows = [i for x in lists for i in x]
+        words = [i.get(k) for i in rows for k in ("longComment", "shortComment")]
+        if not rows or not all(w is None or isinstance(w, str) for w in words):
+            raise ValueError("unexpected injuries rows")
+        text = sum(bool(i.get("longComment") or i.get("shortComment")) for i in rows)
+        data = gzip.compress(json.dumps({"contract": "nba-espn-injury-news/v1", "captured_at": at.isoformat(),
+                                         "payload": payload}, ensure_ascii=False, sort_keys=True).encode("utf-8"))
+        local = at.astimezone(SYDNEY)
+        final = snapshot_root().with_name("NBA_ESPN_Injury_News") / local.date().isoformat() / f"{local:%H%M%S}.json.gz"
+        final.parent.mkdir(parents=True, exist_ok=True)
+        temp = final.with_name(f".{final.name}.tmp{os.getpid()}")
+        temp.write_bytes(data)
+        os.replace(temp, final)
+        return {"status": "complete", "file": final.name, "players": len(rows), "with_text": text}
+    except Exception as exc:
+        return {"status": "failed", "error": f"{type(exc).__name__}: {exc}"[:200]}

@@ -3376,6 +3376,7 @@ def main() -> int:
                     at=now,
                     schedule_events=load_espn_events(target_date),
                 )
+                _betting_run_done[:] = [role is not FreshnessRole.WARMUP and status == "complete"]
             elif args.mode == "postgame":
                 if args.incremental_results and (now.hour, now.minute // 15) not in {(18, 2), (21, 2)}:
                     status = run_results_refresh(target_date, log)
@@ -3449,5 +3450,18 @@ def main() -> int:
             return 1
 
 
+_betting_run_done: list[bool] = []   # main() 今次真係行完一個正式／刷新班先係 [True]；撞鎖、重試、停賽日都唔係
+
+
+def run_and_keep_injury_news() -> int:
+    """main() 完咗、放咗鎖之後先留低傷停新聞文字（研究用，I553）；結果唔影響個班嘅退出碼。"""
+    _betting_run_done.clear()
+    code = main()
+    if _betting_run_done == [True]:
+        import nba_espn_snapshots
+        print("espn_injury_news", nba_espn_snapshots.take_injury_news(), file=sys.stderr)
+    return code
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(run_and_keep_injury_news())
