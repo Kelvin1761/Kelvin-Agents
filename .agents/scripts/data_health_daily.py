@@ -247,15 +247,45 @@ def tennis_event_pages_expected(now: float, db: Path | None = None) -> tuple[boo
     src = str(REPO / "tennis-wong-choi" / "src")
     if src not in sys.path:
         sys.path.append(src)
-    from tennis_wc.sources.ingest_odds import tier_policy
+    from tennis_wc.sources.ingest_odds import tier_policy, latest_sportsbet_event_rows
     con = _ro(db)
     try:
         con.row_factory = sqlite3.Row
-        _, ids = _tennis_today(con, now)
-        wanted = sum(tier_policy(con, i) != "skip" for i in ids)
+        today, ids = _tennis_today(con, now)
+        eligible = {i for i in ids if tier_policy(con, i) != "skip"}
+        try:
+            raw, rows = latest_sportsbet_event_rows(con, today)
+            raw = con.execute("SELECT fetched_at, status_code, response_json FROM raw_api_responses WHERE id=?", (raw["id"],)).fetchone() if raw else None
+            ts = _iso_ts(raw["fetched_at"]) if raw else None
+            fresh = raw is not None and raw["status_code"] is not None and raw["status_code"] < 400 and ts is not None and now - 6 * H <= ts <= now
+            if fresh:
+                reports = con.execute("SELECT fetched_at, response_json FROM raw_api_responses WHERE provider_name='tennis_wc_pipeline' AND endpoint='/run-daily/source-errors' AND entity_external_id=?", (today,)).fetchall()
+                for report in reports:
+                    report_ts = _iso_ts(report["fetched_at"])
+                    if report_ts is not None and ts < report_ts <= now:
+                        data = json.loads(report["response_json"])
+                        if not isinstance(data, dict) or not isinstance(data.get("errors"), list):
+                            fresh = False
+                            break
+                        if any(isinstance(e, dict) and e.get("source") == "odds" for e in data["errors"]):
+                            fresh = False
+                            break
+            if fresh:
+                payload = json.loads(raw["response_json"])
+                event_ids = {str(item["event_id"]) for item in payload if isinstance(item, dict) and item.get("event_id")}
+                fresh = (isinstance(payload, list) and len(event_ids) == len(payload)
+                         and event_ids == {str(row["event_id"]) for row in rows}
+                         and all(row["match_id"] is not None for row in rows))
+        except (sqlite3.Error, ValueError, TypeError):
+            fresh = False
+        if fresh:
+            listed = {row["match_id"] for row in rows if row["match_id"] is not None}
+            wanted = len(eligible & listed)
+            unopened = len(eligible - listed)
+            return bool(wanted), f"今日 {wanted} 場要抓逐場頁，{unopened} 場未開盤"
+        return bool(eligible), f"今日 {len(eligible)} 場要抓逐場頁；Sportsbet 列表未能確認"
     finally:
         con.close()
-    return bool(wanted), f"今日 {len(ids)} 場，{wanted} 場要抓逐場頁"
 
 
 def tennis_group_activity(now: float, group: str, db: Path | None = None) -> tuple[bool, str]:
@@ -274,11 +304,17 @@ def tennis_group_activity(now: float, group: str, db: Path | None = None) -> tup
     return bool(row), f"{group} 最近 21 日" + ("有其他來源賽果" if row else "冇其他來源賽果")
 
 
+class _SourceInfo(str):
+    """Informational source message; freshness still determines status."""
+
+
 def tennis_import_warning(now: float, runs: Path | None = None, group: str | None = None) -> str | None:
     rows, bad = scan_manifests("tennis", now, runs, ACTIVITY_MODES["tennis"])
     def result(obj):
         """None = 冇記錄；False = 正常；字串 = 警告。匯入成功但有場次因身份撞名扣起，唔可以叫「匯入失敗」。"""
-        found, held = [], []
+        found, held, unpublished = [], [], []
+        from zoneinfo import ZoneInfo
+        today = datetime.fromtimestamp(now, ZoneInfo("Australia/Sydney")).date()
         def visit(value):
             if isinstance(value, dict):
                 name = value.get("stage") or value.get("step") or value.get("source")
@@ -286,7 +322,10 @@ def tennis_import_warning(now: float, runs: Path | None = None, group: str | Non
                     kind = str(value.get("kind") or "").upper()
                     applies = not kind or group is None or (kind == "CHALLENGER") == (group == "CHALLENGER")
                     if applies:
-                        if value.get("warning") in ("identity_conflicts_summary", "identity_conflict_held") and not value.get("error"):
+                        if (today.month == 1 and today.day <= 14 and value.get("year") == today.year
+                                and (value.get("warning") or value.get("error")) == "csv_not_found"):
+                            unpublished.append(today.year)
+                        elif value.get("warning") in ("identity_conflicts_summary", "identity_conflict_held") and not value.get("error"):
                             held.append(int(value.get("held_identity_conflicts") or 0))
                         elif value.get("status") in ("failed", "error") or value.get("error") or value.get("warning"):
                             found.append(True)
@@ -302,6 +341,8 @@ def tennis_import_warning(now: float, runs: Path | None = None, group: str | Non
             return "最新 history_lowtier 匯入失敗"
         if held:
             return "最新 history_lowtier 有匯入，但有場次因球員身份撞名扣起" + (f"（全部組別合共 {max(held)} 場）" if max(held) else "")
+        if unpublished:
+            return _SourceInfo(f"{today.year} 年檔未公布")
         return False if found else None
 
     events = []
@@ -849,7 +890,7 @@ def check_sources(sources: list[Source], now: float | None = None, activity: dic
             warning = f"{type(exc).__name__}: {exc}"
         if clock_error:
             status, err, fresh = "error", clock_error, False
-        elif warning:
+        elif warning and not isinstance(warning, _SourceInfo):
             status, err = "warn", warning
         elif err:
             status = "error"
@@ -866,6 +907,8 @@ def check_sources(sources: list[Source], now: float | None = None, activity: dic
         else:
             status = "error"
             err = why or "未能確認 domain 今日應否活躍"
+        if isinstance(warning, _SourceInfo):
+            why = f"{why}；{warning}"
         rows.append({"domain": s.domain, "source": s.name, "model_input": s.model_input, "max_age_h": s.max_age_h,
                      "age_h": None if age is None else round(age, 1), "fresh": fresh, "active": act, "active_reason": why,
                      "error": err, "status": status, "note": s.note, "read_failure": failed})
@@ -1197,6 +1240,11 @@ def daily_observations(day, now):
 
 
 
+def _dormant_domains(sources: list[dict]) -> list[str]:
+    domains = {s["domain"] for s in sources if s["status"] == "dormant"}
+    return sorted(d for d in domains if all(s["status"] == "dormant" for s in sources if s["domain"] == d))
+
+
 def build(day: str | None = None, now: float | None = None) -> dict:
     day = day or Date.today().isoformat()
     now = now or time.time()
@@ -1239,7 +1287,7 @@ def build(day: str | None = None, now: float | None = None) -> dict:
     runtime_bad = [r for r in rep["runtime_checks"] if r.get("status") in ("error", "warn", "dead", "failed")]
     nfa = sum(len(v) for v in fa.values() if isinstance(v, list))
     rep["summary"] = {"dead_sources": len(dead), "error_sources": len(errors), "check_errors": check_errors,
-                      "dormant_domains": sorted({s["domain"] for s in src if s["status"] == "dormant"}),
+                      "dormant_domains": _dormant_domains(src),
                       "field_alerts": nfa, "stale_jobs": len(rep["stale_jobs"]), "runtime_issues": len(runtime_bad),
                       "missing_schedules": missing_jobs,
                       "ok": not dead and not errors and not check_errors and not runtime_bad and nfa == 0

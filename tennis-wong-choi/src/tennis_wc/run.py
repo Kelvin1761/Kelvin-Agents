@@ -45,6 +45,8 @@ class Stages:
             if not source:
                 raise
             report = getattr(exc, "report", None)
+            if label == "history_lowtier" and isinstance(report, dict):
+                self.warnings.extend(_degradations(label, report))
             if label in ("rankings_atp", "rankings_wta") and isinstance(report, dict):
                 self.imports[label] = {"imported_rows": report.get("imported_rows"), "held_rows": len(report.get("held") or [])}
                 from tennis_wc.sources.ingest_rankings import RankingIdentityHoldError
@@ -117,6 +119,11 @@ def _ingest_odds_reporting(ingest_odds, match_date: str) -> dict:
     return {"rows": rows, "errors": rejected}
 
 
+def _history_year_window(match_date: str) -> tuple[int, int]:
+    year = int(match_date[:4])
+    return (year - 1 if match_date[5:7] == "01" else year, year)
+
+
 def refresh_sources(match_date: str, stages: Stages) -> list[dict] | None:
     from tennis_wc.sources.confirmed_metadata import backfill_confirmed_metadata_for_date
     from tennis_wc.sources.ingest_matches import ingest_default_history, ingest_upcoming_matches
@@ -126,7 +133,7 @@ def refresh_sources(match_date: str, stages: Stages) -> list[dict] | None:
     from tennis_wc.sources.ingest_tournaments import ingest_tournaments
     from tennis_wc.model.elo_builder import build_sackmann_elo
 
-    year = int(match_date[:4])
+    start_year, year = _history_year_window(match_date)
     event_receipts = None
     event_result: dict = {}
     for label, step in (
@@ -134,7 +141,7 @@ def refresh_sources(match_date: str, stages: Stages) -> list[dict] | None:
         ("rankings_atp", lambda: ingest_rankings("ATP", match_date)),
         ("rankings_wta", lambda: ingest_rankings("WTA", match_date)),
         ("history", lambda: ingest_default_history(match_date)),
-        ("history_lowtier", lambda: ingest_tml_low_tier_history(year, year)),
+        ("history_lowtier", lambda: ingest_tml_low_tier_history(start_year, year)),
         ("elo_rebuild", build_sackmann_elo),
         ("upcoming_matches", lambda: ingest_upcoming_matches(match_date)),
         ("odds", lambda: _ingest_odds_reporting(ingest_odds, match_date)),

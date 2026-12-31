@@ -49,10 +49,20 @@ def tier_policy(conn, match_id) -> str:
 
 def ingest_odds(date: str, rejected: list[dict] | None = None) -> int:
     provider = get_odds_provider()
-    if hasattr(provider, "fetch_upcoming_odds_for_date"):
-        rows = provider.fetch_upcoming_odds_for_date(date)
-    else:
-        rows = provider.fetch_upcoming_odds("tennis", ["us"], ["match_winner"])
+    try:
+        if hasattr(provider, "fetch_upcoming_odds_for_date"):
+            rows = provider.fetch_upcoming_odds_for_date(date)
+        else:
+            rows = provider.fetch_upcoming_odds("tennis", ["us"], ["match_winner"])
+    except Exception:
+        # Record immediately: the daily pipeline may stop before its final report.
+        if provider.provider_name == "sportsbet":
+            try:
+                store_raw_response("sportsbet", "/mock/odds", {"date": date},
+                                   {"error": "fetch_failed"}, 500, "odds", date)
+            except Exception:
+                logging.getLogger(__name__).exception("Could not record Sportsbet list failure")
+        raise
     raw_id = store_raw_response(
         provider.provider_name,
         "/mock/odds",
@@ -865,39 +875,34 @@ def refresh_pre_start_markets(
     }
 
 
+def latest_sportsbet_event_rows(conn, match_date: str):
+    """Use the same latest raw list and event binding for enrichment and health."""
+    latest_raw = conn.execute(
+        """SELECT id FROM raw_api_responses
+           WHERE provider_name = 'sportsbet' AND entity_type = 'odds'
+             AND entity_external_id = ? ORDER BY id DESC LIMIT 1""", (match_date,)
+    ).fetchone()
+    if latest_raw is None:
+        return None, []
+    rows = conn.execute(
+        """SELECT o.event_id, MAX(o.match_id) AS match_id, json_extract(value, '$.event_url') AS event_url
+           FROM odds_snapshots o JOIN raw_api_responses r ON r.id = o.raw_response_id
+           JOIN json_each(r.response_json)
+           WHERE r.id = ? AND json_extract(value, '$.event_id') = o.event_id
+             AND o.source_provider = 'sportsbet' GROUP BY o.event_id, event_url""",
+        (int(latest_raw["id"]),),
+    ).fetchall()
+    return latest_raw, rows
+
+
 def enrich_sportsbet_event_markets(match_date: str) -> dict:
     provider = get_odds_provider()
     if not hasattr(provider, "fetch_event_odds"):
         return {"date": match_date, "events": 0, "enriched": 0, "errors": ["provider_missing_fetch_event_odds"]}
     with get_connection() as conn:
-        latest_raw = conn.execute(
-            """
-            SELECT id
-            FROM raw_api_responses
-            WHERE provider_name = 'sportsbet'
-              AND entity_type = 'odds'
-              AND entity_external_id = ?
-            ORDER BY id DESC
-            LIMIT 1
-            """,
-            (match_date,),
-        ).fetchone()
+        latest_raw, rows = latest_sportsbet_event_rows(conn, match_date)
         if latest_raw is None:
             return {"date": match_date, "events": 0, "enriched": 0, "errors": ["missing_latest_sportsbet_odds_raw_snapshot"]}
-
-        rows = conn.execute(
-            """
-            SELECT o.event_id, MAX(o.match_id) AS match_id, json_extract(value, '$.event_url') AS event_url
-            FROM odds_snapshots o
-            JOIN raw_api_responses r ON r.id = o.raw_response_id
-            JOIN json_each(r.response_json)
-            WHERE r.id = ?
-              AND json_extract(value, '$.event_id') = o.event_id
-              AND o.source_provider = 'sportsbet'
-            GROUP BY o.event_id, event_url
-            """,
-            (int(latest_raw["id"]),),
-        ).fetchall()
         from tennis_wc.select.featured import K253_SINCE
         policy = {id(row): tier_policy(conn, row["match_id"]) if match_date >= K253_SINCE else "fetch" for row in rows}
     listed = len(rows)

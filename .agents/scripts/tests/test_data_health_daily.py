@@ -1297,3 +1297,115 @@ def test_tennis_odds_sources_split_listing_and_event_pages(tmp_path, monkeypatch
     con.execute("UPDATE raw_api_responses SET fetched_at='2026-12-30T20:00:00Z'")
     con.commit()
     assert status()[0] == "dead"             # 逐場頁新鮮都唔可以掩蓋列表斷線
+
+@pytest.mark.parametrize('day,year,error,informational', [
+    (1, 2027, 'csv_not_found', True), (14, 2027, 'csv_not_found', True),
+    (15, 2027, 'csv_not_found', False), (1, 2026, 'csv_not_found', False),
+    (1, 2027, 'timeout', False),
+])
+def test_tml_new_year_missing_file(tmp_path, monkeypatch, day, year, error, informational):
+    db, con = _db(tmp_path)
+    con.close()
+    monkeypatch.setattr(D, '_tennis_db', lambda: db)
+    now = datetime(2027, 1, day, 12, tzinfo=ZoneInfo('Australia/Sydney'))
+    payload = {'source_errors': [], 'source_warnings': [{'source': 'history_lowtier', 'kind': 'ATP_MAIN', 'year': year, 'warning': error}]}
+    _manifest(tmp_path, 'tennis', now.date().isoformat(), 'a', 'succeeded', now, 'daily', payload)
+    msg = D.tennis_import_warning(now.timestamp(), tmp_path, 'ATP')
+    source = D.Source('tennis', 'TML', 504, lambda: now.timestamp(), active=lambda: (True, '有賽'), warning=lambda: msg)
+    row = D.check_sources([source], now.timestamp(), {})[0]
+    assert row['status'] == ('ok' if informational else 'warn')
+    assert ('2027 年檔未公布' in str(row)) if informational else ('匯入失敗' in row['error'])
+
+
+def test_event_pages_only_latest_fresh_sportsbet_list(tmp_path):
+    db, con = _db(tmp_path)
+    con.execute('ALTER TABLE raw_api_responses ADD COLUMN entity_type TEXT')
+    con.execute('CREATE TABLE odds_snapshots (event_id TEXT, match_id INTEGER, raw_response_id INTEGER, source_provider TEXT)')
+    con.executemany("INSERT INTO matches (id,source_provider,match_date) VALUES (?, 'composite', '2027-01-01')", [(1,), (2,)])
+    now = datetime(2027, 1, 1, 12, tzinfo=ZoneInfo('Australia/Sydney')).timestamp()
+    # No list means conservative fallback.
+    con.commit()
+    assert D.tennis_event_pages_expected(now, db)[0]
+    con.execute("INSERT INTO raw_api_responses VALUES (1,'sportsbet','/mock/odds',200,'2027-01-01T00:30:00Z','[{\"event_id\":\"a\"}]','2027-01-01','odds')")
+    con.execute("INSERT INTO odds_snapshots VALUES ('a',1,1,'sportsbet')")
+    con.commit()
+    active, reason = D.tennis_event_pages_expected(now, db)
+    assert active and '1 場要抓' in reason and '1 場未開盤' in reason
+    con.execute("INSERT INTO raw_api_responses VALUES (2,'sportsbet','/mock/odds',200,'2027-01-01T00:45:00Z','[]','2027-01-01','odds')")
+    con.commit()
+    active, reason = D.tennis_event_pages_expected(now, db)
+    assert not active and '2 場未開盤' in reason
+    assert D.tennis_event_pages_expected(now + 7 * H, db)[0]
+
+
+def test_tml_new_and_old_year_failures_are_not_hidden(tmp_path, monkeypatch):
+    db, con = _db(tmp_path)
+    con.close()
+    monkeypatch.setattr(D, '_tennis_db', lambda: db)
+    now = datetime(2027, 1, 1, 12, tzinfo=ZoneInfo('Australia/Sydney'))
+    warnings = [{'source': 'history_lowtier', 'kind': 'ATP_MAIN', 'year': y, 'warning': 'csv_not_found'} for y in (2026, 2027)]
+    _manifest(tmp_path, 'tennis', '2027-01-01', 'a', 'succeeded', now, 'daily', {'source_warnings': warnings})
+    assert '匯入失敗' in D.tennis_import_warning(now.timestamp(), tmp_path, 'ATP')
+
+
+def test_sportsbet_unbound_or_unreadable_list_falls_back(tmp_path):
+    db, con = _db(tmp_path)
+    con.execute('ALTER TABLE raw_api_responses ADD COLUMN entity_type TEXT')
+    con.execute('CREATE TABLE odds_snapshots (event_id TEXT, match_id INTEGER, raw_response_id INTEGER, source_provider TEXT)')
+    con.execute("INSERT INTO matches (id,source_provider,match_date) VALUES (1,'composite','2027-01-01')")
+    now = datetime(2027, 1, 1, 12, tzinfo=ZoneInfo('Australia/Sydney')).timestamp()
+    for payload in ('[{"event_id":"unbound"}]', 'not json'):
+        con.execute("INSERT INTO raw_api_responses (provider_name,endpoint,status_code,fetched_at,response_json,entity_external_id,entity_type) VALUES ('sportsbet','/mock/odds',200,'2027-01-01T00:30:00Z',?,'2027-01-01','odds')", (payload,))
+        con.commit()
+        active, reason = D.tennis_event_pages_expected(now, db)
+        assert active and '未能確認' in reason
+
+
+def test_event_pages_newer_odds_failure_invalidates_list(tmp_path):
+    db, con = _db(tmp_path)
+    con.execute('ALTER TABLE raw_api_responses ADD COLUMN entity_type TEXT')
+    con.execute('CREATE TABLE odds_snapshots (event_id TEXT, match_id INTEGER, raw_response_id INTEGER, source_provider TEXT)')
+    con.execute("INSERT INTO matches (id,source_provider,match_date) VALUES (1,'composite','2027-01-01')")
+    con.execute("INSERT INTO raw_api_responses VALUES (1,'sportsbet','/mock/odds',200,'2027-01-01T00:30:00Z','[]','2027-01-01','odds')")
+    con.execute("INSERT INTO raw_api_responses VALUES (2,'tennis_wc_pipeline','/run-daily/source-errors',200,'2027-01-01T00:45:00Z',?, '2027-01-01','run')", (json.dumps({'errors': [{'source': 'odds', 'error': 'timeout'}]}),))
+    con.commit()
+    now = datetime(2027, 1, 1, 12, tzinfo=ZoneInfo('Australia/Sydney')).timestamp()
+    assert D.tennis_event_pages_expected(now, db)[0]
+
+
+def test_domain_dormancy_requires_all_sources_dormant():
+    assert D._dormant_domains([{'domain': 'tennis', 'status': 'dormant'}, {'domain': 'tennis', 'status': 'ok'}]) == []
+    assert D._dormant_domains([{'domain': 'tennis', 'status': 'dormant'}]) == ['tennis']
+
+
+def test_event_pages_success_and_retry_after_failure(tmp_path):
+    db, con = _db(tmp_path)
+    con.execute('ALTER TABLE raw_api_responses ADD COLUMN entity_type TEXT')
+    con.execute('CREATE TABLE odds_snapshots (event_id TEXT, match_id INTEGER, raw_response_id INTEGER, source_provider TEXT)')
+    con.execute("INSERT INTO matches (id,source_provider,match_date) VALUES (1,'composite','2027-01-01')")
+    con.execute("INSERT INTO raw_api_responses VALUES (1,'sportsbet','/mock/odds',200,'2027-01-01T00:30:00Z','[]','2027-01-01','odds')")
+    con.execute("INSERT INTO raw_api_responses VALUES (2,'tennis_wc_pipeline','/run-daily/source-errors',200,'2027-01-01T00:45:00Z',?, '2027-01-01','run')", (json.dumps({'errors': []}),))
+    con.commit()
+    now = datetime(2027, 1, 1, 12, tzinfo=ZoneInfo('Australia/Sydney')).timestamp()
+    assert not D.tennis_event_pages_expected(now, db)[0]
+    con.execute("UPDATE raw_api_responses SET response_json=? WHERE id=2", (json.dumps({'errors': [{'source': 'odds', 'error': 'timeout'}]}),))
+    con.commit()
+    assert D.tennis_event_pages_expected(now, db)[0]
+    con.execute("INSERT INTO raw_api_responses VALUES (3,'sportsbet','/mock/odds',200,'2027-01-01T00:50:00Z','[]','2027-01-01','odds')")
+    con.commit()
+    assert not D.tennis_event_pages_expected(now, db)[0]
+
+
+def test_event_pages_immediate_list_failure_and_retry(tmp_path):
+    db, con = _db(tmp_path)
+    con.execute('ALTER TABLE raw_api_responses ADD COLUMN entity_type TEXT')
+    con.execute('CREATE TABLE odds_snapshots (event_id TEXT, match_id INTEGER, raw_response_id INTEGER, source_provider TEXT)')
+    con.execute("INSERT INTO matches (id,source_provider,match_date) VALUES (1,'composite','2027-01-01')")
+    con.execute("INSERT INTO raw_api_responses VALUES (1,'sportsbet','/mock/odds',200,'2027-01-01T00:30:00Z','[]','2027-01-01','odds')")
+    con.execute("INSERT INTO raw_api_responses VALUES (2,'sportsbet','/mock/odds',500,'2027-01-01T00:45:00Z',?, '2027-01-01','odds')", (json.dumps({'error': 'fetch_failed'}),))
+    con.commit()
+    now = datetime(2027, 1, 1, 12, tzinfo=ZoneInfo('Australia/Sydney')).timestamp()
+    assert D.tennis_event_pages_expected(now, db)[0]
+    con.execute("INSERT INTO raw_api_responses VALUES (3,'sportsbet','/mock/odds',200,'2027-01-01T00:50:00Z','[]','2027-01-01','odds')")
+    con.commit()
+    assert not D.tennis_event_pages_expected(now, db)[0]

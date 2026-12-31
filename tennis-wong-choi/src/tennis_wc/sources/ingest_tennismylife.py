@@ -58,7 +58,8 @@ def _download_csv(url: str) -> list[dict]:
 
 
 def _candidate_files(files: list[dict], wanted_dates: set[str]) -> list[dict]:
-    years = {item[:4] for item in wanted_dates}
+    years = {str((date.fromisoformat(item) + timedelta(days=offset)).year)
+             for item in wanted_dates for offset in (-TOURNAMENT_WINDOW_DAYS, 0, 1)}
     candidates = []
     for file_info in files:
         name = str(file_info.get("name") or "")

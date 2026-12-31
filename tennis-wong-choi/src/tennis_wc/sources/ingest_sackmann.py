@@ -8,9 +8,10 @@ from tennis_wc.model.history import clean_history_row
 
 import csv
 import re
+from http.client import HTTPException
 from datetime import datetime
 from io import StringIO
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from tennis_wc.store.db import get_connection
@@ -89,12 +90,16 @@ def ingest_tml_low_tier_history(start_year: int, end_year: int, include_quali: b
             url = TML_LOW_TIER_URLS[kind].format(year=year)
             try:
                 rows = _download_csv(url)
-            except HTTPError as exc:
-                if exc.code == 404:
+            except (URLError, OSError, HTTPException, UnicodeError, csv.Error) as exc:
+                if isinstance(exc, HTTPError) and exc.code == 404:
                     imported["errors"].append({"kind": kind, "year": year, "error": "csv_not_found", "url": url})
                     _record_not_found(TML_PROVIDER_NAME, url, {"kind": kind, "year": year}, f"{kind}-{year}")
                     continue
-                raise
+                if year == end_year:
+                    exc.report = imported
+                    raise
+                imported["errors"].append({"kind": kind, "year": year, "error": f"{type(exc).__name__}: {exc}", "url": url})
+                continue
             raw_id = store_raw_response(
                 TML_PROVIDER_NAME,
                 url,

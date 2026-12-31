@@ -128,3 +128,142 @@ def test_audit_score_helpers_current_edge_cases():
     assert _deciding_set_won('6-4 6-3', True) is None
     assert _deciding_set_won('6-4 3-6 6-3', True) is True
     assert _deciding_set_won('6-4 6-4 6-4', True) is True  # BO5 straight sets
+
+
+def test_previous_year_download_failure_does_not_block_current_year(monkeypatch):
+    from urllib.error import HTTPError
+    from tennis_wc.sources import ingest_sackmann as s
+    from tennis_wc.run import Stages
+
+    attempted = []
+    def download(url):
+        attempted.append(url)
+        if '2026_challenger' in url:
+            raise TimeoutError('old file timed out')
+        if '2026_atp_quali' in url:
+            raise HTTPError(url, 502, 'bad gateway', {}, None)
+        return []
+    monkeypatch.setattr(s, '_download_csv', download)
+    monkeypatch.setattr(s, 'store_raw_response', lambda *args: 1)
+    stages = Stages()
+    result = stages.run('history_lowtier', lambda: s.ingest_tml_low_tier_history(2026, 2027))
+    assert result['files'] == 4
+    assert len([url for url in attempted if '2027' in url]) == 3
+    assert {w['year'] for w in stages.warnings} == {2026}
+    assert any('TimeoutError' in w['warning'] for w in stages.warnings)
+    assert any('HTTPError' in w['warning'] for w in stages.warnings)
+    assert not stages.errors
+
+    # A subsequent successful retry imports every file and clears the warning.
+    monkeypatch.setattr(s, '_download_csv', lambda url: [])
+    retry = Stages()
+    assert retry.run('history_lowtier', lambda: s.ingest_tml_low_tier_history(2026, 2027))['files'] == 6
+    assert not retry.warnings and not retry.errors
+
+
+def test_current_year_download_failure_remains_a_stage_error(monkeypatch):
+    from tennis_wc.sources import ingest_sackmann as s
+    from tennis_wc.run import Stages
+
+    def download(url):
+        if '2027' in url:
+            raise TimeoutError('current file timed out')
+        return []
+    monkeypatch.setattr(s, '_download_csv', download)
+    monkeypatch.setattr(s, 'store_raw_response', lambda *args: 1)
+    stages = Stages()
+    assert stages.run('history_lowtier', lambda: s.ingest_tml_low_tier_history(2026, 2027)) is None
+    assert 'TimeoutError' in stages.errors[0]['error']
+
+
+def test_incomplete_old_download_and_current_failure_preserve_warning(monkeypatch):
+    from http.client import IncompleteRead
+    from tennis_wc.sources import ingest_sackmann as s
+    from tennis_wc.run import Stages
+    attempted = []
+    def download(url):
+        attempted.append(url)
+        if '2026_challenger' in url:
+            raise IncompleteRead(b'partial', 10)
+        if '2027_challenger' in url:
+            raise TimeoutError('current')
+        return []
+    monkeypatch.setattr(s, '_download_csv', download)
+    monkeypatch.setattr(s, 'store_raw_response', lambda *args: 1)
+    stages = Stages()
+    stages.run('history_lowtier', lambda: s.ingest_tml_low_tier_history(2026, 2027))
+    assert any('2027_challenger' in url for url in attempted)
+    assert any(w.get('year') == 2026 and 'IncompleteRead' in w['warning'] for w in stages.warnings)
+    assert stages.errors and 'TimeoutError' in stages.errors[0]['error']
+
+
+def test_sportsbet_missing_events_is_not_empty_list(monkeypatch):
+    import pytest
+    from tennis_wc.sources.providers.sportsbet_scrape_provider import SportsbetScrapeProvider
+    provider = SportsbetScrapeProvider()
+    monkeypatch.setattr(provider, '_fetch_html', lambda url: '')
+    monkeypatch.setattr(provider, '_extract_preloaded_state', lambda html: {'entities': {'sportsbook': {}}})
+    with pytest.raises(ValueError):
+        provider.fetch_upcoming_odds_for_date(None)
+
+
+def test_incomplete_previous_year_does_not_block_any_current_files(monkeypatch):
+    from http.client import IncompleteRead
+    from tennis_wc.sources import ingest_sackmann as s
+    attempted = []
+    def download(url):
+        attempted.append(url)
+        if '2026_challenger' in url:
+            raise IncompleteRead(b'partial', 10)
+        return []
+    monkeypatch.setattr(s, '_download_csv', download)
+    monkeypatch.setattr(s, 'store_raw_response', lambda *args: 1)
+    result = s.ingest_tml_low_tier_history(2026, 2027)
+    assert len([url for url in attempted if '2027' in url]) == 3
+    assert result['files'] == 5 and result['errors'][0]['year'] == 2026
+
+
+def test_old_year_bad_response_does_not_block_current(monkeypatch):
+    from http.client import BadStatusLine
+    from tennis_wc.sources import ingest_sackmann as s
+    for error in (BadStatusLine('bad'), UnicodeDecodeError('utf8', b'\xff', 0, 1, 'bad')):
+        attempted = []
+        def download(url):
+            attempted.append(url)
+            if '2026_challenger' in url:
+                raise error
+            return []
+        monkeypatch.setattr(s, '_download_csv', download)
+        monkeypatch.setattr(s, 'store_raw_response', lambda *args: 1)
+        result = s.ingest_tml_low_tier_history(2026, 2027)
+        assert len([url for url in attempted if '2027' in url]) == 3
+        assert result['errors'][0]['year'] == 2026
+
+
+def test_sportsbet_missing_market_structures_are_not_empty_list(monkeypatch):
+    import pytest
+    from tennis_wc.sources.providers.sportsbet_scrape_provider import SportsbetScrapeProvider
+    provider = SportsbetScrapeProvider()
+    monkeypatch.setattr(provider, '_fetch_html', lambda url: '')
+    for missing in ('markets', 'outcomes'):
+        book = {'events': {}, 'markets': {}, 'outcomes': {}}
+        del book[missing]
+        monkeypatch.setattr(provider, '_extract_preloaded_state', lambda html: {'entities': {'sportsbook': book}})
+        with pytest.raises(ValueError):
+            provider.fetch_upcoming_odds_for_date(None)
+
+
+def test_odds_failure_is_recorded_before_pipeline_continues(monkeypatch):
+    import pytest
+    from types import SimpleNamespace
+    from tennis_wc.sources import ingest_odds as odds
+    def fail(day):
+        raise TimeoutError('timeout')
+    monkeypatch.setattr(odds, 'get_odds_provider', lambda: SimpleNamespace(provider_name='sportsbet', fetch_upcoming_odds_for_date=fail))
+    recorded = []
+    monkeypatch.setattr(odds, 'store_raw_response', lambda *args: recorded.append(args))
+    with pytest.raises(TimeoutError):
+        odds.ingest_odds('2027-01-01')
+    assert len(recorded) == 1
+    assert recorded[0][0:2] == ('sportsbet', '/mock/odds')
+    assert recorded[0][4] >= 400 and recorded[0][5:] == ('odds', '2027-01-01')

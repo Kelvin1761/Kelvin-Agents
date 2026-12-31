@@ -46,6 +46,10 @@ class SportsbetScrapeProvider(OddsProvider):
     def fetch_upcoming_odds_for_date(self, match_date: str | None) -> list[dict]:
         html = self._fetch_html("https://www.sportsbet.com.au/betting/tennis")
         payload = self._extract_preloaded_state(html)
+        sportsbook = payload.get("entities", {}).get("sportsbook", {})
+        for key in ("events", "markets", "outcomes"):
+            if not isinstance(sportsbook.get(key), dict):
+                raise ValueError(f"Sportsbet landing state missing {key}")
         return self._normalise_tennis_landing_state(payload, match_date)
 
     def fetch_event_odds(self, event_id: str, markets: list[str]) -> dict:
