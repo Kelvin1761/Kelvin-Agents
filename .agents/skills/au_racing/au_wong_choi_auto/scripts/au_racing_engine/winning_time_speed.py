@@ -22,6 +22,8 @@ from collections import defaultdict
 from functools import lru_cache
 from pathlib import Path
 
+from .formguide import formguide_beaten_margin, lines_with_result
+
 RUN_RE = re.compile(
     r"^(?P<track>.+?)\sR(?P<race>\d+)\s+(?P<date>\d{4}-\d{2}-\d{2})\s+"
     r"(?P<distance>\d+)m\s+cond:(?P<condition>\S+)"
@@ -48,7 +50,7 @@ def norm(name) -> str:
     return re.sub(r"[^a-z0-9]", "", s)
 
 
-def parse_run(line: str) -> dict | None:
+def parse_race_clock(line: str) -> dict | None:
     match = RUN_RE.match(line)
     winning_time = WT_RE.search(line)
     if not match or not winning_time or "**(TRIAL)**" in line:
@@ -58,7 +60,6 @@ def parse_run(line: str) -> dict | None:
         seconds += int(winning_time.group(1)) * 60
     if not 25.0 < seconds < 260.0:
         return None
-    margin = MARGIN_RE.search(line)
     return {
         "track": match.group("track").strip(),
         "race": int(match.group("race")),
@@ -66,18 +67,24 @@ def parse_run(line: str) -> dict | None:
         "distance": int(match.group("distance")),
         "condition": match.group("condition"),
         "winning_time": seconds,
-        "margin": float(margin.group(1)) if margin else 0.0,
     }
 
 
-def collect_reference(root: Path) -> tuple[list[dict], int]:
+def parse_run(line: str, horse_name: str = "", result: str = "") -> dict | None:
+    run = parse_race_clock(line)
+    if run is not None:
+        run["margin"] = formguide_beaten_margin(line, horse_name, result)
+    return run
+
+
+def collect_reference(root: Path, *, read_run=parse_run) -> tuple[list[dict], int]:
     """所有 Formguide 往績行 → 去重嘅場級頭馬時間（同一場喺唔同馬嘅往績重複出現）。"""
     unique: dict[tuple, dict] = {}
     conflicts = 0
     for formguide in Path(root).rglob("*Formguide.md"):
         text = formguide.read_text(encoding="utf-8", errors="replace")
         for line in text.splitlines():
-            run = parse_run(line)
+            run = read_run(line)
             if run is None:
                 continue
             key = (run["track"], run["date"], run["race"], run["distance"])
@@ -115,15 +122,18 @@ def build_asof_standards(observations: list[dict], target_dates: list[str]) -> d
 
 
 def runner_speed_best3(block: str, standards: tuple[dict, dict, int], target_date: str) -> float | None:
+    head = RE_RUNNER.search(block)
+    name = head[2] if head else ""
+    runs = (parse_run(line, name, result) for line, result in lines_with_result(block)
+            if "ResultStatus:NON_STANDARD" not in line)
+    return best3_from_runs(runs, standards, target_date)
+
+
+def best3_from_runs(runs, standards, target_date):
     base, going, _ = standards
     figures = []
-    for line in block.splitlines():
-        run = parse_run(line)
-        if run is None or run["date"] >= target_date:
-            continue
-        # 非標準賽果（`Finished -3/7`）抽取時已剷走輸距；頭馬時間仍然啱（參考表照用），
-        # 但本駒時間計唔到 —— 唔可以當 0 輸距、同頭馬同時間。
-        if "ResultStatus:NON_STANDARD" in line:
+    for run in runs:
+        if run is None or run["date"] >= target_date or run["margin"] is None:
             continue
         standard = base.get((run["track"], run["distance"]))
         if standard is None:

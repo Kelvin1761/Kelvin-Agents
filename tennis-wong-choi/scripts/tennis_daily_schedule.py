@@ -89,10 +89,29 @@ def log(message: str) -> None:
 _NIGHT_ERRORS: list[dict] = []
 
 
-def _night_error(message: str, exc: BaseException | None = None) -> None:
-    """Remember a failure for the status file. Text only: a kept exception would pin DB handles."""
-    _NIGHT_ERRORS.append({"message": message, "traceback": "".join(
+def _night_error(message: str, exc: BaseException | None = None, *, alerted: bool = False) -> None:
+    """Remember a failure for the status file. Text only: a kept exception would pin DB handles.
+
+    ``alerted=True``: the caller already sent its own primary warning, so the 09:00 card won't repeat it.
+    """
+    _NIGHT_ERRORS.append({"message": message, "alerted": alerted, "traceback": "".join(
         traceback.format_exception(type(exc), exc, exc.__traceback__)) if exc else ""})
+
+
+def _warn_card_errors(match_date: str) -> None:
+    """09:00 card：publish() 食咗嘅錯 -> primary 警告。班次狀態照舊 succeeded：
+
+    補班（tennis_card_recovery）靠退出 0 認分析成功，報 partial 會令佢誤報「自動復原未成功」。
+    """
+    fresh = [e["message"] for e in _NIGHT_ERRORS if not e.get("alerted")]
+    if fresh:
+        try:
+            _shared_skills()
+            from shared_wong_choi import run_log
+            text = run_log.redact("；".join(fresh))
+        except Exception:  # noqa: BLE001 - 遮唔到就唔貼原文，只講數量
+            text = f"{len(fresh)} 項錯誤（詳情睇 log）"
+        notify(f"⚠️ Tennis 09:00 補充精選部分失敗（{match_date}）：{text[:300]}", audience="primary")
 
 
 def _shared_skills() -> None:
@@ -341,11 +360,11 @@ def publish_dashboard(match_date: str, payload: dict | None) -> None:
         result = out.get("cloudflare_deploy") or {}
         log(f"Dashboard deploy: {json.dumps(result, ensure_ascii=False)}")
         if result.get("status") == "failed":
-            _night_error(f"Dashboard deploy failed: {result}")
+            _night_error(f"Dashboard deploy failed: {result}", alerted=True)
             notify(f"⚠️ Tennis dashboard 發佈失敗（{match_date}）：{result}", audience="primary")
     except Exception as exc:  # noqa: BLE001 - a dashboard failure never fails the run
         log(f"Dashboard deploy failed: {type(exc).__name__}: {exc}")
-        _night_error(f"Dashboard deploy failed: {type(exc).__name__}: {exc}", exc)
+        _night_error(f"Dashboard deploy failed: {type(exc).__name__}: {exc}", exc, alerted=True)
         notify(f"⚠️ Tennis dashboard 發佈失敗（{match_date}）：{type(exc).__name__}: {exc}", audience="primary")
 
 
@@ -519,7 +538,9 @@ def _dashboard_settlements(match_date: str) -> None:
         result = subprocess.run([sys.executable, str(DASHBOARD_SETTLEMENT), "--date", match_date, "--apply"],
                                 cwd=str(PROJECT_DIR.parent), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 encoding="utf-8", errors="replace", timeout=90)
-        if result.stdout.strip():
+        if result.returncode != 0:      # 只寫 WARNING，唔令 18:00 正式班失敗
+            log(f"WARNING: dashboard auto-settlement exited {result.returncode}: {result.stdout.strip()[-1200:]}")
+        elif result.stdout.strip():
             log(f"Dashboard settlement: {result.stdout.strip()[-1200:]}")
     except Exception as exc:  # noqa: BLE001
         log(f"WARNING: dashboard auto-settlement failed: {exc}")
@@ -634,6 +655,7 @@ def main(argv: list[str] | None = None) -> int:
         return done(0, "blocked", "scheduler_locked")
     with lock:
         log(f"Starting {mode} for {target}. run_source={args.source} mode={mode}")
+        _NIGHT_ERRORS.clear()
         try:
             if args.refresh_today:
                 card(today)
@@ -650,6 +672,8 @@ def main(argv: list[str] | None = None) -> int:
             log(f"{mode} failed: {type(exc).__name__}: {exc}")
             return done(1, "failed", f"{type(exc).__name__}: {exc}")
         log(f"{'Same-day refresh' if args.refresh_today else 'Scheduled workflow'} complete.")
+        if args.refresh_today:
+            _warn_card_errors(target)
         return done(0, "succeeded")
 
 

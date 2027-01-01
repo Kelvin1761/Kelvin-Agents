@@ -982,34 +982,8 @@ def main():
         f"{name}={source.get('status')}" for name, source in opportunity_sources.get('sources', {}).items()))
 
     # ── Step 3: 單場深度提取 ──
-    target_game = None
     game_tag_input = args.game.upper().replace(" ", "_").replace("@", "_")
-
-    # 建立 ESPN abbreviation 映射版本
-    mapped_tags = [game_tag_input]
-    if '_' in game_tag_input:
-        parts = game_tag_input.split('_')
-        m_away = TEAM_ABBR_ESPN_MAP.get(parts[0], parts[0])
-        m_home = TEAM_ABBR_ESPN_MAP.get(parts[1], parts[1])
-        espn_tag = f"{m_away}_{m_home}"
-        if espn_tag != game_tag_input:
-            mapped_tags.append(espn_tag)
-        # 亦嘗試反向映射
-        ESPN_TO_STD = {v: k for k, v in TEAM_ABBR_ESPN_MAP.items()}
-        std_away = ESPN_TO_STD.get(parts[0], parts[0])
-        std_home = ESPN_TO_STD.get(parts[1], parts[1])
-        std_tag = f"{std_away}_{std_home}"
-        if std_tag != game_tag_input:
-            mapped_tags.append(std_tag)
-
-    # 喺 ESPN 搵到嘅 games 度匹配
-    for g in games:
-        for mt in mapped_tags:
-            if g['tag'] == mt or mt in g['tag'] or mt in g['name']:
-                target_game = g
-                break
-        if target_game:
-            break
+    target_game = _select_target_game(games, args.game)
 
     if not target_game:
         print(f"❌ official_game_not_found: {game_tag_input}，唔會以 synthetic game/date 代替官方賽程。")
@@ -1043,6 +1017,46 @@ def main():
 
 
     print("\n🏁 提取完成！")
+
+
+def _select_target_game(games, game_arg):
+    """揀 --game 對應嘅官方賽程場次；搵唔到回傳 None。"""
+    game_tag_input = game_arg.upper().replace(" ", "_").replace("@", "_")
+
+    # 完整雙隊 tag：canonical 之後只准完全相等，唔准子字串（BOS_SAS ≠ BOS_SAC）。
+    wanted = canonical_game_tag(game_arg)
+    wanted_parts = wanted.split('_')
+    if len(wanted_parts) == 2 and all(wanted_parts):
+        return next((g for g in games if canonical_game_tag(g['tag']) == wanted), None)
+
+    # 單隊／部分字串搜尋：維持原有行為
+    target_game = None
+    # 建立 ESPN abbreviation 映射版本
+    mapped_tags = [game_tag_input]
+    if '_' in game_tag_input:
+        parts = game_tag_input.split('_')
+        m_away = TEAM_ABBR_ESPN_MAP.get(parts[0], parts[0])
+        m_home = TEAM_ABBR_ESPN_MAP.get(parts[1], parts[1])
+        espn_tag = f"{m_away}_{m_home}"
+        if espn_tag != game_tag_input:
+            mapped_tags.append(espn_tag)
+        # 亦嘗試反向映射
+        ESPN_TO_STD = {v: k for k, v in TEAM_ABBR_ESPN_MAP.items()}
+        std_away = ESPN_TO_STD.get(parts[0], parts[0])
+        std_home = ESPN_TO_STD.get(parts[1], parts[1])
+        std_tag = f"{std_away}_{std_home}"
+        if std_tag != game_tag_input:
+            mapped_tags.append(std_tag)
+
+    # 喺 ESPN 搵到嘅 games 度匹配
+    for g in games:
+        for mt in mapped_tags:
+            if g['tag'] == mt or mt in g['tag'] or mt in g['name']:
+                target_game = g
+                break
+        if target_game:
+            break
+    return target_game
 
 
 if __name__ == "__main__":

@@ -16,7 +16,10 @@ from collections import Counter
 from datetime import date, datetime
 from pathlib import Path
 
-from .formguide import formguide_race_l600
+from .formguide import (
+    FINISH_RE, RACE_HEADER, TRIAL_CLASS_RE, formguide_beaten_margin,
+    formguide_race_l600, lines_with_result,
+)
 from .formguide_dedupe import duplicate_alias_row
 
 from .preparation_cycle import preparation_cycle
@@ -350,7 +353,7 @@ def _parse_formguide_pf_metrics(
             headers[index + 1].start() if index + 1 < len(headers) else len(text)
         ]
         runs = []
-        for line in body.splitlines():
+        for line, result in lines_with_result(body):
             if "ResultStatus:NON_STANDARD" in line:
                 continue
             # ⚠️ 試閘 PF **刻意保留**。EXP-20261012-31：剔走試閘（全部，或者只剔走冇正式
@@ -372,13 +375,10 @@ def _parse_formguide_pf_metrics(
             #   Racenet（≤2026-07）`margin:10.4`     ← 冇 L
             # 硬要 `L` 會靜靜漏走成個 Racenet 年代（2026-05..07 共 326 場，
             # 實測嗰三個月 A/B 全部 +0.0000 就係咁嚟）。單位一樣，都係馬位。
-            margin_match = re.search(r"margin:\s*(-?[\d.]+)\s*L?\b", line)
-            run_margin = None
-            if margin_match:
-                try:
-                    run_margin = float(margin_match.group(1))
-                except ValueError:
-                    run_margin = None
+            try:
+                run_margin = formguide_beaten_margin(line, header[2], result)
+            except ValueError:
+                run_margin = None  # damaged numeric PF token
             for token in _PF_TOKEN_RE.findall(line):
                 parsed = _parse_pf_token(token)
                 parsed["run_kind"] = "trial" if ("**(TRIAL)**" in line or re.search(r"\$0(?:\s|$)", line) or re.search(r"Barrier\s*Trial|Jump\s*Out", line, re.I)) else "formal"
@@ -2158,10 +2158,9 @@ def _parse_iso_date(text: str):
 
 
 def _parse_formguide_entries(section: str, horse_name: str) -> list[dict]:
-    pattern = re.compile(r"^(\S.+?)\s+R(\d+)\s+(\d{4}-\d{2}-\d{2})\s+(\d+m)\s+cond:(\S+)\s+\$([0-9,]+)", re.M)
     entries = []
     hn_clean = horse_name.split("(")[0].strip().lower()
-    matches = list(pattern.finditer(section))
+    matches = list(RACE_HEADER.finditer(section))
     seen_aliases = {}
     for idx, match in enumerate(matches):
         start = match.start()
@@ -2169,14 +2168,14 @@ def _parse_formguide_entries(section: str, horse_name: str) -> list[dict]:
         block = section[start:end]
         header = block.splitlines()[0] if block.splitlines() else ""
         prize_str = match.group(6).replace(",", "")
-        prize = int(prize_str)
+        prize = int(prize_str) if prize_str != "-" else None
         race_class = _capture(header, r"(?i)\bRaceClass:\[([^\]]+)\]")
         is_trial = "**(TRIAL)**" in header or prize_str == "0"
-        alias_trial = is_trial or bool(re.search(r"trial|jump out|-bt", race_class, re.I))
+        alias_trial = is_trial or bool(TRIAL_CLASS_RE.search(race_class))
         if duplicate_alias_row(seen_aliases, match.group(1), match.group(2),
                                match.group(3), match.group(4), alias_trial):
             continue
-        jockey_match = re.search(r"\$[0-9,]+\s+(.+?)\s+\((\d+|None)\)\s+(\S+kg|Nonekg)", header)
+        jockey_match = re.match(r"\s+(.+?)\s+\((\d+|None)\)\s+(\S+kg|Nonekg)", header[match.end() - start:])
         jockey = jockey_match.group(1).strip() if jockey_match else ""
         flucs_match = re.search(r"Flucs:([$\d\s.]+)", header)
         flucs = flucs_match.group(1).strip() if flucs_match else ""
@@ -2187,7 +2186,7 @@ def _parse_formguide_entries(section: str, horse_name: str) -> list[dict]:
         margin = None
         margin_source = ""
         result_status = "NON_STANDARD" if "ResultStatus:NON_STANDARD" in header else ""
-        explicit_finish = re.search(r"\bfinish:(\d+)\s*/\s*(\d+)\b", header, re.I)
+        explicit_finish = FINISH_RE.search(header)
         if explicit_finish:
             parsed_finish = int(explicit_finish.group(1))
             parsed_field = int(explicit_finish.group(2))

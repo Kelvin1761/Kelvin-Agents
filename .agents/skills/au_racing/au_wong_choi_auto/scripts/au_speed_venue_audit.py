@@ -45,7 +45,7 @@ from sb_backfill_archive import scored_meeting_index  # noqa: E402
 # 速度分公式唯一位置：引擎 `au_racing_engine/winning_time_speed.py`（EXP-20261124-40 上線時搬過去）。
 from au_racing_engine.winning_time_speed import (  # noqa: E402,F401 —— re-export 畀 monitor／舊工具
     MARGIN_RE, RUN_RE, WT_RE, GLOBAL_SPEED_K, SPEED_MIN_CELL_RACES, SPEED_MIN_GOING_RACES, SPEED_MIN_RUNNER_RUNS,
-    build_asof_standards, collect_reference as _collect_reference, parse_run, runner_speed_best3, zscores as _zs,
+    build_asof_standards, collect_reference as _collect_reference, parse_race_clock, best3_from_runs, zscores as _zs,
 )
 METRICS = (
     "gold",
@@ -57,9 +57,23 @@ METRICS = (
 
 
 
+def parse_run(line):
+    """Original numeric input contract of the two locked speed shadow arms."""
+    run = parse_race_clock(line)
+    if run is not None:
+        margin = MARGIN_RE.search(line)
+        run["margin"] = float(margin[1]) if margin else 0.0
+    return run
+
+
+def runner_speed_best3(block, standards, target_date):
+    runs = (parse_run(line) for line in block.splitlines() if "ResultStatus:NON_STANDARD" not in line)
+    return best3_from_runs(runs, standards, target_date)
+
+
 def collect_reference_races(root: Path) -> tuple[list[dict], int]:
     """Deduplicate race-level winning times repeated across horse form lines."""
-    return _collect_reference(root)
+    return _collect_reference(root, read_run=parse_run)
 
 
 def load_races(root: Path, clean_from: str, standards_by_date: dict) -> list[dict]:

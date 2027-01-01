@@ -41,6 +41,8 @@ from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from wongchoi_paths import cold_file, cold_glob  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent / "au_wong_choi_auto/scripts"))
+from au_racing_engine.formguide import TRIAL_CLASS_RE  # noqa: E402
 
 try:
     from curl_cffi import requests
@@ -689,7 +691,11 @@ def _parse_flat_runs(flat):
         # 漏過嚟，把一場 14 匹、負 15.85L 嘅正式 Caulfield 賽事標成試閘。
         # 試閘獎金寫成 `(of 0)`，係第二個獨立訊號。
         cls_txt = (hdr or {}).get("cls") or ""
-        is_trial = bool(RE_TRIAL.search(cls_txt)) or (pz and pz.group(1) == "0")
+        is_trial = bool(RE_TRIAL.search(cls_txt))
+        if pz is None:
+            is_trial = is_trial or bool(TRIAL_CLASS_RE.search(cls_txt))
+        elif pz.group(1) == "0":
+            is_trial = True
         raw_margin = m.group("margin") or m.group("margin_without_field")
         runs.append({**m.groupdict(),
                      # `Finished 1/N 5.75L` 入面嘅 5.75L 係**勝距**，唔係
@@ -870,12 +876,14 @@ def run_line(run):
     # `( Soft 5 )` 會抽成 `Soft 5`；寫成 `cond:Soft 5` 會令下游 `cond:\S+ \$` 對唔到、
     # 成條往績消失。統一寫 `Soft5`（同 `Good4` 現有寫法一致）。
     cond = re.sub(r"\s+", "", h.get("going") or "")
-    # ⚠️ 下游 `inject_fact_anchors.race_simple` 要
-    #     `^場地 R\d+ YYYY-MM-DD \d+m cond:\S+ \$[0-9,]+`
+    # 下游 Formguide header 要
+    #     `^場地 R\d+ YYYY-MM-DD \d+m cond:\S+ $獎金（缺值用 -）`
     # Sportsbet 出 DD/MM/YYYY，而且賽事獎金唔喺同一行。兩者任何一樣唔啱，
     # 成條往績行會被靜靜丟棄（Facts 會報「數據不足」而唔會報錯）。
     d = run_date(run)
-    prize = re.sub(r"[^\d]", "", run.get("prize") or "") or "0"
+    prize = str(run.get("prize", "")).strip().removeprefix("$").replace(",", "")
+    if not prize.isdecimal():
+        prize = "0" if run.get("is_trial") else "-"
     # 現有數據源寫 `Southside Cranbourne **(TRIAL)** R8 ...`，下游照住認。
     label = f"{track} {TRIAL_MARKER}" if run.get("is_trial") else track
     parts = [f"{label} R{h.get('race','?')} {d} {dist or '?'}m cond:{cond or 'None'} ${prize}"]

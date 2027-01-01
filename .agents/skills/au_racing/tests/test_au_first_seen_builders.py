@@ -112,3 +112,19 @@ def test_bad_spaced_margin_does_not_leave_empty_event(monkeypatch):
     monkeypatch.setattr(builder, '_visible_lines', lambda *args: iter([(row, line)]))
     s2, wt = builder.build_tables('unused', '2026-12-02', datetime(2026, 12, 1, tzinfo=timezone.utc))
     assert not s2['events'] and not wt['rows']
+
+
+def test_archived_result_line_reaches_first_seen_s2(tmp_path):
+    path = tmp_path / 'old-guide.sqlite'
+    with sqlite3.connect(path) as db:
+        db.executescript('''CREATE TABLE formguide_versions (id INTEGER, observed_at_utc TEXT, meeting_date TEXT,
+          venue TEXT, race_number TEXT, sha256 TEXT, content BLOB);
+          CREATE TABLE formguide_history (version_id INTEGER, ordinal INTEGER, track TEXT, race_date TEXT,
+          race_number TEXT, distance TEXT, horse TEXT, winning_time TEXT, margin TEXT, going TEXT, race_class TEXT);''')
+        add(db, 1, '2026-12-01T00:00:00+00:00', 'Star Runner', '72')
+        content, = db.execute('SELECT content FROM formguide_versions').fetchone()
+        db.execute('UPDATE formguide_versions SET content=?', (content + b'1-Star Runner (58kg), 2-Starlet (57kg) 1L\n',))
+    cutoff = datetime(2026, 12, 1, 12, tzinfo=timezone.utc)
+    for _ in range(2):
+        s2, wt = build_tables(path, '2026-12-02', cutoff)
+        assert s2['events'][0]['rows'][0]['time'] == wt['rows'][0]['winning_time'] == 72

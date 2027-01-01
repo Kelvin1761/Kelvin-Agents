@@ -10,6 +10,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'au_wong_choi_auto' / 'scripts'))
 from au_racing_engine import full_time_speed as fts, sb_full_time as s2, winning_time_speed as wt
+from au_racing_engine.formguide import lines_with_result
 from au_first_seen_query import first_seen_query, normalize_race_date, require_iso_date
 from claw_sportsbet_form import clean_run_track
 
@@ -30,7 +31,7 @@ def _visible_lines(db_path, target_date, cutoff, audit):
             audit['unmatched_source_rows'] += 1
             continue
         candidates = []
-        for line in body.splitlines():
+        for line, result in lines_with_result(body):
             m = fts.RUN.match(line)
             if not m:
                 continue
@@ -39,7 +40,7 @@ def _visible_lines(db_path, target_date, cutoff, audit):
                 track = clean_run_track(row['track'])
                 rendered = re.sub(r'\*\*\(TRIAL\)\*\*', '', m[1]).strip()
                 if track.casefold() == rendered.casefold():
-                    candidates.append(line)
+                    candidates.append(line + "\n" + result if result else line)
         if len(set(candidates)) != 1:
             audit['unmatched_source_rows'] += 1
             continue
@@ -56,11 +57,10 @@ def build_tables(db_path, target_date, cutoff):
     audit = defaultdict(int)
     for row, line in _visible_lines(db_path, target_date, cutoff, audit):
         body = f"[1] {row['horse']} (1)\n{line}"
+        header, _, result = line.partition("\n")
         try:
-            run = None if (s2.TRIAL_RE.search(line) or "ResultStatus:NON_STANDARD" in line) else wt.parse_run(line)
-            margin = s2.MARGIN_RE.search(line)
-            if margin is not None:
-                float(margin[1])  # validate before block_runs mutates raw
+            run = (None if s2.TRIAL_RE.search(header) or "ResultStatus:NON_STANDARD" in header
+                   else wt.parse_run(header, row["horse"], result))
             if run is not None:
                 s2.block_runs(body, target_date, raw=raw, first_seen=row['observed_at_utc'])
         except (ValueError, TypeError, OverflowError):

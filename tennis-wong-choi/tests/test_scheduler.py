@@ -249,6 +249,49 @@ def test_control_json_reports_partial_source_imports(monkeypatch, capsys):
     assert analysis["error_count"] == analysis["warning_count"] == 1
 
 
+def test_card_swallowed_publish_failure_alerts_primary(monkeypatch, capsys, isolated):
+    from tennis_wc.publish import telegram
+    _stub_analysis(monkeypatch, _payload())
+    secret = "123456789:" + "A" * 35
+
+    def broken(*a, **k):
+        raise RuntimeError(f"db locked /bot{secret}/sendMessage")
+    monkeypatch.setattr(telegram, "publish_featured", broken)
+    code = scheduler.main(["--refresh-today", "--today", "2026-11-07", "--control-json"])
+    out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    # 狀態照舊：報 partial 會令補班誤報「自動復原未成功」
+    assert code == 0 and out["exit_code"] == 0
+    assert out["status"] == "succeeded"
+    alerts = [text for audience, text in isolated if audience == "primary" and "09:00" in text]
+    assert len(alerts) == 1 and "db locked" in alerts[0] and secret not in alerts[0]
+
+
+def test_card_dashboard_failure_sends_no_second_alert(monkeypatch, capsys, isolated):
+    from tennis_wc import run
+    from tennis_wc.publish import telegram
+    _stub_analysis(monkeypatch, _payload())
+    monkeypatch.setattr(run, "publish_day", lambda d, payload: {"cloudflare_deploy": {"status": "failed"}})
+    monkeypatch.setattr(telegram, "publish_featured", lambda *a, before_send, **k: before_send() or [])
+    assert scheduler.main(["--refresh-today", "--today", "2026-11-07", "--control-json"]) == 0
+    out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert out["status"] == "succeeded"
+    primary = [text for audience, text in isolated if audience == "primary"]
+    assert len(primary) == 1 and "dashboard 發佈失敗" in primary[0]      # dashboard 自己已經報咗，唔再重發
+
+
+def test_dashboard_settlement_nonzero_exit_is_a_warning_not_a_failure(monkeypatch, tmp_path):
+    import subprocess
+    script = tmp_path / "settle.py"
+    script.write_text("", encoding="utf-8")
+    monkeypatch.setattr(scheduler, "DASHBOARD_SETTLEMENT", script)
+    monkeypatch.setattr(scheduler.subprocess, "run",
+                        lambda cmd, **k: subprocess.CompletedProcess(cmd, 3, stdout="ledger locked\n"))
+    scheduler.LOG_DIR.mkdir(parents=True, exist_ok=True)
+    assert scheduler._dashboard_settlements("2026-11-06") is None        # 唔 raise：18:00 照行落去
+    text = (scheduler.LOG_DIR / "tennis_daily_schedule.log").read_text(encoding="utf-8")
+    assert "WARNING: dashboard auto-settlement exited 3: ledger locked" in text
+
+
 def test_telegram_disabled_before_credentials_read(monkeypatch):
     from tennis_wc.publish import telegram
     monkeypatch.setenv('WC_TELEGRAM_DISABLE', 'true')

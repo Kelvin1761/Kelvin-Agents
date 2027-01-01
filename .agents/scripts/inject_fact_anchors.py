@@ -36,7 +36,10 @@ import sys as _sys
 _here = str(Path(__file__).resolve().parent)
 if _here not in _sys.path:
     _sys.path.insert(0, _here)
-from au_formguide_dedupe import duplicate_alias_row
+_au_scripts = Path(__file__).resolve().parents[1] / 'skills/au_racing/au_wong_choi_auto/scripts'
+_sys.path.insert(0, str(_au_scripts))
+from au_racing_engine.formguide import RACE_HEADER, TRIAL_CLASS_RE
+from au_racing_engine.formguide_dedupe import duplicate_alias_row
 
 # B3（12-11）：舊 parse 將檔位當官方預計走位；新抽法讀 Speedmap data-position。只入顯示唔入分。env=0 退返舊行為。
 USE_OFFICIAL_SETTLE_FIX = os.environ.get("USE_OFFICIAL_SETTLE_FIX", "1") != "0"
@@ -490,18 +493,12 @@ def parse_formguide_for_horse(fg_text: str, horse_num: int, horse_name: str,
     section_end = match.end() + next_horse.start() if next_horse else len(fg_text)
     section = fg_text[match.start():section_end]
 
-    # Parse race entries
-    race_simple = re.compile(
-        r'^(\S.+?)\s+R(\d+)\s+(\d{4}-\d{2}-\d{2})\s+(\d+m)\s+cond:(\S+)\s+\$([0-9,]+)',
-        re.MULTILINE
-    )
-
     all_entries = []
     seen_aliases = {}
     non_trial_idx = 0  # Index into decoded_positions (skips trials)
     point_in_time = as_of or _AS_OF
 
-    for rm in race_simple.finditer(section):
+    for rm in RACE_HEADER.finditer(section):
         venue = rm.group(1).strip()
         race_no = rm.group(2)
         date = rm.group(3)
@@ -510,9 +507,10 @@ def parse_formguide_for_horse(fg_text: str, horse_num: int, horse_name: str,
         prize_str = rm.group(6).replace(',', '')
 
         # Detect trial
-        is_trial = TRIAL_MARKER in section[max(0, rm.start()-50):rm.start()+10]
         header_line = section[rm.start():section.find('\n', rm.start())
                               if section.find('\n', rm.start()) != -1 else len(section)]
+        is_trial = TRIAL_MARKER in header_line if prize_str == '-' else (
+            TRIAL_MARKER in section[max(0, rm.start()-50):rm.start()+10])
         race_class = re.search(r'RaceClass:\[([^\]]*)\]', header_line)
         if race_class is not None:
             # Sportsbet 往績行有明確標記：`**(TRIAL)**`、`RaceClass:[… Barrier Trial]`、
@@ -520,19 +518,17 @@ def parse_formguide_for_horse(fg_text: str, horse_num: int, horse_name: str,
             # `is_trial_venue` 將所有 600–950m 賽事當試閘，2026-08-05 起 2,188 場
             # 正式短途賽（900m 1,077、800m 549、950m 539）被錯標，於是唔入近績、
             # 穩定性、場數統計（2026-10-12 Tamworth R4 Smashit 嘅 Scone 900m MDN-SW）。
-            cls_text = race_class.group(1).lower()
             if not is_trial:
-                is_trial = ('trial' in cls_text or '-bt' in cls_text
-                            or 'jump out' in cls_text or prize_str == '0')
-        else:
-            # 舊格式（冇 RaceClass）先保留估算。
+                is_trial = bool(TRIAL_CLASS_RE.search(race_class.group(1))) or prize_str == '0'
+        elif prize_str != '-':
+            # 舊格式（冇 RaceClass）先保留估算；新抽取嘅缺獎金正式賽會寫 $-。
             if not is_trial:
                 is_trial = is_trial_venue(venue, distance)
             if not is_trial and prize_str == '0':
                 is_trial = True
 
         alias_trial = TRIAL_MARKER in header_line or prize_str == "0" or bool(
-            race_class and re.search(r"trial|jump out|-bt", race_class.group(1), re.I))
+            race_class and TRIAL_CLASS_RE.search(race_class.group(1)))
         if duplicate_alias_row(seen_aliases, venue, race_no, date, distance, alias_trial):
             continue
 
@@ -545,14 +541,14 @@ def parse_formguide_for_horse(fg_text: str, horse_num: int, horse_name: str,
             continue
 
         # Get the full block
-        block_end_match = race_simple.search(section, rm.end())
+        block_end_match = RACE_HEADER.search(section, rm.end())
         block_end = block_end_match.start() if block_end_match else len(section)
         race_block = section[rm.start():block_end]
 
         # Extract jockey from the race header line
-        jockey_match = re.search(
-            rf'\$[0-9,]+\s+(.+?)\s+\(\d+\)\s+(\S+kg)',
-            race_block.split('\n')[0]
+        jockey_match = re.match(
+            r'\s+(.+?)\s+\(\d+\)\s+(\S+kg)',
+            header_line[rm.end() - rm.start():]
         )
         jockey = jockey_match.group(1).strip() if jockey_match else ''
         weight = jockey_match.group(2).strip() if jockey_match else ''
@@ -877,7 +873,7 @@ def parse_formguide_for_horse(fg_text: str, horse_num: int, horse_name: str,
             if not entries[j]['is_trial']:
                 next_real = entries[j]
                 break
-        if next_real:
+        if next_real and entry['prize'] != '-' and next_real['prize'] != '-':
             entry['class_change'] = compute_class_change(int(entry['prize']), int(next_real['prize']))
         else:
             entry['class_change'] = '?'

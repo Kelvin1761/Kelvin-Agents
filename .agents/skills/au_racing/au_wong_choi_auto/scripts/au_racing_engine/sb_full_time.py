@@ -25,11 +25,11 @@ from pathlib import Path
 import numpy as np
 
 from . import full_time_speed as fts
+from .formguide import MARGIN_RE as MARGIN_RE, formguide_beaten_margin, lines_with_result
 
 SEC_PER_LENGTH = 0.17
 TRIAL_RE = re.compile(r"\*\*\(TRIAL\)\*\*|\$0\s|(?:TRIAL|TRL|JUMP.?OUT)", re.I)
 HEADER_RE = re.compile(r"^\[(\d+)\]\s+(.+?)\s+\(\d+\)\s*$", re.M)
-MARGIN_RE = re.compile(r"margin:\s*(-?[\d.]+)\s*L?\b")
 WEIGHT_MULT = 0.177 / 0.108
 EVENTS_NAME = "AU_SB_FullTime_Events.json.gz"
 
@@ -81,7 +81,10 @@ def _run_context(line: str) -> dict:
 def block_runs(body: str, target_date: str, raw=None, first_seen=None):
     """一匹馬嘅 Formguide 段落 → 往績事件 key 列表；`raw` 畀咗就順手累積事件（建表用）。"""
     keys = []
-    for line in body.splitlines():
+    header = HEADER_RE.search(body)
+    horse_name = header[2] if header else ""
+    event_name = fts.norm(horse_name)
+    for line, result in lines_with_result(body):
         run = fts.RUN.match(line)
         if not run:
             continue
@@ -91,10 +94,16 @@ def block_runs(body: str, target_date: str, raw=None, first_seen=None):
         if run_date >= target_date:
             continue
         ctx = _run_context(line)
-        margin = MARGIN_RE.search(line)
-        if "winning_time" not in ctx or margin is None:
+        if "winning_time" not in ctx:
             continue
         key = (fts.normalize_venue_name(run[1]), run_date, int(run[2]), int(run[4]))
+        if raw is None and MARGIN_RE.search(line):
+            # Lookup reads the already-built horse time; only the builder converts the token.
+            keys.append(key)
+            continue
+        margin = formguide_beaten_margin(line, horse_name, result)
+        if margin is None:
+            continue
         if raw is not None:
             ev = raw[key]
             ev["first_seen"] = min(ev["first_seen"], first_seen or target_date)
@@ -104,7 +113,7 @@ def block_runs(body: str, target_date: str, raw=None, first_seen=None):
             rating = re.search(r"(10|[1-9])$", cond)
             ev["rating"].add(rating[1] if rating else "unknown")
             ev["class"].add(fts.class_key(line))
-            ev["rows"][block_name(body)] = ctx["winning_time"] + float(margin[1]) * SEC_PER_LENGTH
+            ev["rows"][event_name] = ctx["winning_time"] + margin * SEC_PER_LENGTH
         keys.append(key)
     return sorted(set(keys), key=lambda k: (k[1], k), reverse=True)
 
