@@ -12,9 +12,10 @@ import re
 import unicodedata
 import sqlite3
 import sys
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
+from zoneinfo import ZoneInfo
 
 from .multisport_exporter import export_nba_snapshot, nba_no_firewall
 
@@ -33,6 +34,7 @@ SETTLED_MAP = {
     "VOID": "void",
     "PUSH": "void",
 }
+SYDNEY = ZoneInfo("Australia/Sydney")
 
 
 def _utc_now() -> str:
@@ -110,7 +112,160 @@ def _settle_tennis_leg(connection: sqlite3.Connection, leg: Dict[str, Any]) -> O
     }
 
 
-def export_tennis_settlements(db_path: Path, target_date: Optional[str] = None) -> Dict[str, Any]:
+PROP_SETTLEMENT_WINDOW_DAYS = 7  # match_date in [today - 6, today]: seven calendar days
+
+
+def settlement_window(today: date) -> tuple[str, str]:
+    start = today - timedelta(days=PROP_SETTLEMENT_WINDOW_DAYS - 1)
+    return start.isoformat(), today.isoformat()
+
+
+def _drop_conflicting_proposals(
+    settlements: List[Dict[str, Any]], warnings: List[str]
+) -> List[Dict[str, Any]]:
+    """Same source_id twice with different results: submit neither, warn.
+    Identical duplicates collapse to the first one."""
+    statuses: Dict[str, set] = {}
+    for row in settlements:
+        statuses.setdefault(row["source_id"], set()).add(row["status"])
+    kept: List[Dict[str, Any]] = []
+    seen: set = set()
+    for row in settlements:
+        source_id = row["source_id"]
+        if len(statuses[source_id]) > 1:
+            warning = f"tennis_batch_conflict:{source_id}:{'/'.join(sorted(statuses[source_id]))}"
+            if warning not in warnings:
+                warnings.append(warning)
+            continue
+        if source_id in seen:
+            continue
+        seen.add(source_id)
+        kept.append(row)
+    return kept
+
+
+def _disputed_match_ids(connection: sqlite3.Connection, match_ids: Iterable[Any]) -> set:
+    """Same rule as the tracking page: DISPUTED or mock fixtures are unverified."""
+    ids = sorted({int(i) for i in match_ids if i is not None})
+    if not ids or not _table_exists(connection, "matches"):
+        return set()
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(matches)")}
+    rules = [(col, value) for col, value in (("fixture_status", "DISPUTED"), ("source_provider", "mock"))
+             if col in columns]
+    if not rules:
+        return set()
+    checks = [f"{col} = ?" for col, _ in rules]
+    values = [value for _, value in rules]
+    rows = connection.execute(
+        f"SELECT id FROM matches WHERE id IN ({','.join('?' * len(ids))}) AND ({' OR '.join(checks)})",
+        [*ids, *values],
+    ).fetchall()
+    return {int(row[0]) for row in rows}
+
+
+def _prop_tracker_settlements(
+    connection: sqlite3.Connection, today: date
+) -> tuple[List[Dict[str, Any]], List[str]]:
+    """Proposals for dashboard ids ``tennis:prop:<id>`` / ``tennis:featured:<prop_id>``.
+
+    Results come only from prop_tracker (the single settlement source since the
+    2026-11-06 rebuild), matched by exact row id.  Pending, unknown, disputed,
+    missing or conflicting rows are never proposed; they leave a warning instead.
+
+    Always the rolling seven-day window, never ``--date``: the 18:00 run only
+    passes yesterday, and a result written after that run (e.g. featured:663373,
+    result landed 23:29 the next day) must still be picked up on later runs.
+    ``is_value`` is deliberately not filtered: pre-start repricing can drop it to
+    0 after the user already recorded the bet, and the official result still
+    applies to that exact prop id.
+    """
+    start, end = settlement_window(today)
+    params: tuple[Any, ...] = (start, end)
+    props = [dict(r) for r in connection.execute(
+        """
+        SELECT id, match_id, match_date, result_status, updated_at, settled_at
+        FROM prop_tracker
+        WHERE match_date >= ? AND match_date <= ?
+        ORDER BY id
+        """,
+        params,
+    ).fetchall()]
+    featured: List[Dict[str, Any]] = []
+    if _table_exists(connection, "featured_picks"):
+        featured = [dict(r) for r in connection.execute(
+            """
+            SELECT id, prop_id, match_id, match_date
+            FROM featured_picks
+            WHERE match_date >= ? AND match_date <= ?
+            ORDER BY id
+            """,
+            params,
+        ).fetchall()]
+    # A featured pick's prop may sit outside the window (rescheduled match).
+    prop_by_id = {row["id"]: row for row in props}
+    missing_ids = sorted({f["prop_id"] for f in featured if f["prop_id"] not in prop_by_id and f["prop_id"] is not None})
+    if missing_ids:
+        for r in connection.execute(
+            f"SELECT id, match_id, match_date, result_status, updated_at, settled_at FROM prop_tracker "
+            f"WHERE id IN ({','.join('?' * len(missing_ids))})",
+            missing_ids,
+        ).fetchall():
+            prop_by_id[r["id"]] = dict(r)
+    disputed = _disputed_match_ids(connection, [r["match_id"] for r in prop_by_id.values()])
+    featured_count: Dict[Any, int] = {}
+    for f in featured:
+        featured_count[f["prop_id"]] = featured_count.get(f["prop_id"], 0) + 1
+
+    settlements: List[Dict[str, Any]] = []
+    warnings: List[str] = []
+
+    def propose(source_id: str, prop: Dict[str, Any], label: str) -> None:
+        raw = str(prop.get("result_status") or "PENDING").strip().upper()
+        if prop.get("match_id") is not None and int(prop["match_id"]) in disputed:
+            warnings.append(f"tennis_result_disputed:{source_id}")
+            return
+        if raw == "PENDING":
+            warnings.append(f"tennis_result_pending:{source_id}")
+            return
+        status = _settled_status(raw)
+        if not status:
+            warnings.append(f"tennis_result_unknown_status:{source_id}:{raw}")
+            return
+        stamp = prop.get("settled_at") or prop.get("updated_at")
+        settlements.append(
+            {
+                "source_id": source_id,
+                "sport": "tennis",
+                "status": status,
+                "source": "tennis_wc.db",
+                "source_ref": f"prop_tracker#{prop['id']}",
+                "reason": f"Tennis prop_tracker official settlement ({label}, {raw})",
+                "settled_at": stamp,
+                "idempotency_key": f"{source_id}:{stamp}:{status}",
+            }
+        )
+
+    for prop in props:
+        propose(f"tennis:prop:{prop['id']}", prop, "prop")
+    for f in featured:
+        source_id = f"tennis:featured:{f['prop_id']}"
+        if featured_count.get(f["prop_id"], 0) > 1:
+            warnings.append(f"tennis_featured_conflict:{source_id}:duplicate_pick")
+            continue
+        prop = prop_by_id.get(f["prop_id"])
+        if prop is None:
+            warnings.append(f"tennis_featured_unmatched:{source_id}")
+            continue
+        if prop.get("match_id") != f.get("match_id"):
+            warnings.append(f"tennis_featured_conflict:{source_id}:match_id")
+            continue
+        propose(source_id, prop, "featured")
+    return settlements, list(dict.fromkeys(warnings))
+
+
+def export_tennis_settlements(
+    db_path: Path, target_date: Optional[str] = None, today: Optional[date] = None
+) -> Dict[str, Any]:
     db_path = Path(db_path)
     if not db_path.is_file():
         return {
@@ -120,22 +275,46 @@ def export_tennis_settlements(db_path: Path, target_date: Optional[str] = None) 
             "settlements": [],
             "warnings": ["tennis_database_not_found"],
         }
-    connection = sqlite3.connect(str(db_path))
+    connection = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)
     connection.row_factory = sqlite3.Row
+    today = today or datetime.now(SYDNEY).date()
+    settlements: List[Dict[str, Any]] = []
+    warnings: List[str] = []
+    prop_available = _table_exists(connection, "prop_tracker")
+    if prop_available:
+        settlements, warnings = _prop_tracker_settlements(connection, today)
+    else:
+        warnings.append("missing_tennis_table:prop_tracker")
+    # Legacy ledgers (clv_tracker has had no new rows since 2026-11-05).
     required = ["matches", "match_results", "clv_tracker", "combo_tracker"]
     missing = [name for name in required if not _table_exists(connection, name)]
     if missing:
         connection.close()
+        if prop_available:
+            settlements = _drop_conflicting_proposals(settlements, warnings)
+            return {
+                "sport": "tennis",
+                "generated_at": _utc_now(),
+                "validation_status": "valid" if settlements else "unavailable",
+                "settlements": settlements,
+                "warnings": warnings,
+            }
         return {
             "sport": "tennis",
             "generated_at": _utc_now(),
             "validation_status": "blocked",
             "settlements": [],
-            "warnings": [f"missing_tennis_table:{name}" for name in missing],
+            "warnings": warnings + [f"missing_tennis_table:{name}" for name in missing],
         }
 
-    date_clause = " AND match_date = ?" if target_date else ""
-    params: tuple[Any, ...] = (target_date,) if target_date else ()
+    # --date narrows the legacy sources to that one day; otherwise they share the
+    # seven-day window so a full-history run can never resubmit old ledgers.
+    if target_date:
+        date_clause = " AND match_date = ?"
+        params: tuple[Any, ...] = (target_date,)
+    else:
+        date_clause = " AND match_date >= ? AND match_date <= ?"
+        params = settlement_window(today)
     singles = connection.execute(
         f"""
         SELECT id, source_id, match_id, match_date, result_status,
@@ -160,8 +339,6 @@ def export_tennis_settlements(db_path: Path, target_date: Optional[str] = None) 
         params,
     ).fetchall()
 
-    settlements: List[Dict[str, Any]] = []
-    warnings: List[str] = []
     for row in singles:
         status = _settled_status(row["result_status"])
         if not status:
@@ -213,6 +390,7 @@ def export_tennis_settlements(db_path: Path, target_date: Optional[str] = None) 
             }
         )
     connection.close()
+    settlements = _drop_conflicting_proposals(settlements, warnings)
     return {
         "sport": "tennis",
         "generated_at": _utc_now(),

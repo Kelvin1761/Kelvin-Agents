@@ -586,6 +586,227 @@ test("settlement endpoint contract only trusts native tennis and NBA reflector s
   );
 });
 
+test("auto-settlement never rewrites a settled bet and grades manual tennis bets at their own odds/stake", async () => {
+  const { applySettlementProposal, isOpenForAutoSettlement } = await loadModule("../functions/api/settlements.js");
+  assert.equal(isOpenForAutoSettlement({ status: "pending" }), true);
+  assert.equal(isOpenForAutoSettlement({}), true);
+  for (const status of ["won", "lost", "void"]) assert.equal(isOpenForAutoSettlement({ status }), false);
+  const existing = {
+    id: "manual-1", sport: "tennis", source_id: "tennis:featured:563234", bet_type: "single",
+    odds: 1.5, stake: 10, status: "pending", version: 1, legs: [],
+  };
+  const base = { sport: "tennis", source_id: existing.source_id, source: "tennis_wc.db",
+    source_ref: "prop_tracker#563234", reason: "Tennis prop_tracker official settlement", idempotency_key: "k" };
+  const won = applySettlementProposal(existing, { ...base, status: "won" }, 200);
+  assert.equal(won.payout, 15);
+  assert.equal(won.profit, 5);
+  const lost = applySettlementProposal(existing, { ...base, status: "lost" }, 200);
+  assert.equal(lost.profit, -10);
+  const voided = applySettlementProposal(existing, { ...base, status: "void" }, 200);
+  assert.equal(voided.payout, 10);
+  assert.equal(voided.profit, 0);
+});
+
+// Fake D1 on node:sqlite with the real migration schema, so the conditional
+// SQL actually runs.  `hooks.beforeBatch` simulates a manual edit landing
+// between the endpoint's read and its write.  Skips on Node without node:sqlite.
+async function sqliteD1() {
+  let DatabaseSync;
+  try {
+    ({ DatabaseSync } = await import("node:sqlite"));
+  } catch {
+    return null;
+  }
+  const sqlite = new DatabaseSync(":memory:");
+  sqlite.exec(fs.readFileSync(new URL("../migrations/0001_unified_bet_ledger.sql", import.meta.url), "utf8"));
+  const hooks = { beforeBatch: null };
+  const clean = (params) => params.map((value) => (value === undefined ? null : value));
+  const statement = (sql, params = []) => ({
+    bind: (...args) => statement(sql, args),
+    all: async () => ({ success: true, results: sqlite.prepare(sql).all(...clean(params)) }),
+    first: async () => sqlite.prepare(sql).get(...clean(params)) ?? null,
+    run: async () => {
+      const result = sqlite.prepare(sql).run(...clean(params));
+      return { success: true, meta: { changes: Number(result.changes) } };
+    },
+  });
+  const db = {
+    prepare: (sql) => statement(sql),
+    batch: async (statements) => {
+      const hook = hooks.beforeBatch;
+      hooks.beforeBatch = null;
+      if (hook) hook(sqlite);
+      sqlite.exec("BEGIN");
+      try {
+        const results = [];
+        for (const item of statements) results.push(await item.run());
+        sqlite.exec("COMMIT");
+        return results;
+      } catch (error) {
+        sqlite.exec("ROLLBACK");
+        throw error;
+      }
+    },
+  };
+  const seed = (bet) => {
+    const row = {
+      bet_type: "single", odds: 1.5, stake: 10, status: "pending", payout: 0, profit: 0,
+      analysis_snapshot: "{}", version: 1, created_at: 100, updated_at: 100,
+      event_date: "2027-01-01", event_name: "A v B", market: "Match", selection: "A", ...bet,
+    };
+    const columns = Object.keys(row);
+    sqlite.prepare(
+      `INSERT INTO bets (${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`,
+    ).run(...columns.map((column) => row[column]));
+  };
+  const bet = (id) => sqlite.prepare("SELECT * FROM bets WHERE id = ?").get(id);
+  const count = (table, where = "1 = 1", ...params) =>
+    Number(sqlite.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE ${where}`).get(...params).n);
+  return { db, sqlite, hooks, seed, bet, count };
+}
+
+// Same shape as settlement_exporter._prop_tracker_settlements output.
+function tennisProposal(sourceId, status, stamp = "2027-01-01T10:00:00Z") {
+  const propId = sourceId.split(":").pop();
+  return {
+    source_id: sourceId, sport: "tennis", status, source: "tennis_wc.db",
+    source_ref: `prop_tracker#${propId}`,
+    reason: `Tennis prop_tracker official settlement (${status.toUpperCase()})`,
+    settled_at: stamp, idempotency_key: `${sourceId}:${stamp}:${status}`,
+  };
+}
+
+async function postSettlements(fake, settlements) {
+  const api = await loadModule("../functions/api/settlements.js");
+  const response = await api.onRequestPost({
+    request: new Request("https://dashboard.example/api/settlements", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer t" },
+      body: JSON.stringify({ settlements }),
+    }),
+    env: { WC_LEDGER: fake.db, WC_STATE: memoryKv(), WC_SYNC_TOKEN: "t" },
+  });
+  return { status: response.status, body: await response.json() };
+}
+
+test("POST: manual void/delete racing an auto-settle is skipped, never overwritten", async (t) => {
+  const fake = await sqliteD1();
+  if (!fake) return t.skip("node:sqlite unavailable");
+  fake.seed({ id: "b1", sport: "tennis", source_id: "tennis:featured:11" });
+  fake.seed({ id: "b2", sport: "tennis", source_id: "tennis:prop:12" });
+  fake.hooks.beforeBatch = (sqlite) => sqlite.prepare(
+    "UPDATE bets SET status = 'void', payout = 10, profit = 0, version = version + 1, updated_at = 150 WHERE id = 'b1'",
+  ).run();
+  const voided = await postSettlements(fake, [tennisProposal("tennis:featured:11", "won")]);
+  assert.equal(voided.status, 200);
+  assert.deepEqual(voided.body.applied, []);
+  assert.equal(voided.body.skipped[0].reason, "changed concurrently");
+  assert.ok(voided.body.warnings.includes("tennis_settle_race:tennis:featured:11:b1"));
+  const b1 = fake.bet("b1");
+  assert.equal(b1.status, "void");
+  assert.equal(b1.payout, 10);
+  assert.equal(b1.version, 2);
+  assert.equal(fake.count("settlements"), 0);
+  assert.equal(fake.count("audit_log"), 0);
+
+  fake.hooks.beforeBatch = (sqlite) => sqlite.prepare(
+    "UPDATE bets SET deleted_at = 160, version = version + 1 WHERE id = 'b2'",
+  ).run();
+  const deleted = await postSettlements(fake, [tennisProposal("tennis:prop:12", "lost")]);
+  assert.equal(deleted.body.skipped[0].reason, "changed concurrently");
+  assert.equal(fake.bet("b2").deleted_at, 160);  // not resurrected
+  assert.equal(fake.bet("b2").status, "pending");
+  assert.equal(fake.count("settlements"), 0);
+  assert.equal(fake.count("audit_log"), 0);
+});
+
+test("POST: repeated tennis runs settle once, then leave the settled bet alone", async (t) => {
+  const fake = await sqliteD1();
+  if (!fake) return t.skip("node:sqlite unavailable");
+  fake.seed({ id: "b1", sport: "tennis", source_id: "tennis:prop:11" });
+  const first = await postSettlements(fake, [tennisProposal("tennis:prop:11", "won")]);
+  assert.equal(first.body.applied.length, 1);
+  let row = fake.bet("b1");
+  assert.equal(row.status, "won");
+  assert.equal(row.payout, 15);   // user's own odds 1.5 x stake 10
+  assert.equal(row.profit, 5);
+  assert.equal(row.version, 2);
+  assert.equal(fake.count("settlements", "bet_id = ?", "b1"), 1);
+  assert.equal(fake.count("audit_log", "entity_id = ?", "b1"), 1);
+
+  const again = await postSettlements(fake, [tennisProposal("tennis:prop:11", "won")]);
+  assert.deepEqual(again.body.applied, []);
+  assert.equal(again.body.skipped[0].reason, "already settled");
+  const changed = await postSettlements(fake, [tennisProposal("tennis:prop:11", "lost", "2027-01-02T00:00:00Z")]);
+  assert.equal(changed.body.skipped[0].reason, "already settled");
+  row = fake.bet("b1");
+  assert.equal(row.status, "won");
+  assert.equal(row.version, 2);
+  assert.equal(fake.count("settlements", "bet_id = ?", "b1"), 1);
+  assert.equal(fake.count("audit_log", "entity_id = ?", "b1"), 1);
+});
+
+test("POST: same tennis id with different results in one batch applies neither", async (t) => {
+  const fake = await sqliteD1();
+  if (!fake) return t.skip("node:sqlite unavailable");
+  fake.seed({ id: "b1", sport: "tennis", source_id: "tennis:prop:11" });
+  fake.seed({ id: "b2", sport: "tennis", source_id: "tennis:prop:12" });
+  const result = await postSettlements(fake, [
+    tennisProposal("tennis:prop:11", "won"),
+    tennisProposal("tennis:prop:11", "lost"),
+    tennisProposal("tennis:prop:12", "won"),
+    tennisProposal("tennis:prop:12", "won"),
+  ]);
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.body.applied.map((row) => row.id), ["b2"]);
+  assert.deepEqual(
+    result.body.skipped.map((row) => row.reason),
+    ["conflicting results in batch", "conflicting results in batch", "duplicate proposal in batch"],
+  );
+  assert.ok(result.body.warnings.includes("tennis_batch_conflict:tennis:prop:11:lost/won"));
+  assert.equal(fake.bet("b1").status, "pending");
+  assert.equal(fake.bet("b1").version, 1);
+  assert.equal(fake.bet("b2").status, "won");
+  assert.equal(fake.count("settlements"), 1);
+});
+
+test("POST: NBA correction of an already-settled bet still applies (contract unchanged)", async (t) => {
+  const fake = await sqliteD1();
+  if (!fake) return t.skip("node:sqlite unavailable");
+  fake.seed({
+    id: "n1", sport: "nba", source_id: "nba:2026-04-15:chi-was:banker", odds: 1.85, stake: 3,
+    status: "lost", profit: -3, version: 2, settlement_source: "nba_reflector",
+  });
+  const result = await postSettlements(fake, [{
+    source_id: "nba:2026-04-15:chi-was:banker", sport: "nba", status: "won", source: "nba_reflector",
+    source_ref: "Results_Brief_2026-04-15.json", reason: "corrected box score",
+    idempotency_key: "nba:2026-04-15:nba:2026-04-15:chi-was:banker:won",
+  }]);
+  assert.equal(result.status, 200);
+  assert.equal(result.body.applied.length, 1);
+  assert.deepEqual(result.body.warnings, []);
+  const row = fake.bet("n1");
+  assert.equal(row.status, "won");
+  assert.equal(row.payout, 5.55);
+  assert.equal(fake.count("settlements", "bet_id = ? AND previous_status = 'lost'", "n1"), 1);
+});
+
+test("POST: late result and is_value-0 props settle by exact id like any other", async (t) => {
+  // Exporter side (window ignores --date and is_value) is covered in
+  // tests/test_settlement_exporter.py; here the same proposal shape must apply.
+  const fake = await sqliteD1();
+  if (!fake) return t.skip("node:sqlite unavailable");
+  fake.seed({ id: "late", sport: "tennis", source_id: "tennis:featured:663373", event_date: "2026-12-07" });
+  fake.seed({ id: "repriced", sport: "tennis", source_id: "tennis:prop:77" });
+  const result = await postSettlements(fake, [
+    tennisProposal("tennis:featured:663373", "lost", "2026-12-08T12:29:00Z"),
+    tennisProposal("tennis:prop:77", "void"),
+  ]);
+  assert.deepEqual(result.body.applied.map((row) => row.status), ["lost", "void"]);
+  assert.equal(fake.bet("late").profit, -10);
+  assert.equal(fake.bet("repriced").payout, 10);
+});
+
 test("NBA void proposals refund postponed and DNP combos without deriving a win", async () => {
   const { applySettlementProposal, validateSettlementProposal } = await loadModule("../functions/api/settlements.js");
   const existing = {

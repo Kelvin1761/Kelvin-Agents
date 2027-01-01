@@ -97,6 +97,161 @@ class SettlementExporterTests(unittest.TestCase):
             self.assertEqual(combo["status"], "lost")
             self.assertEqual([leg["status"] for leg in combo["legs"]], ["won", "lost"])
 
+    def test_tennis_exporter_reads_prop_tracker_by_exact_dashboard_id(self):
+        from datetime import date
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "tennis.db"
+            connection = sqlite3.connect(db_path)
+            connection.executescript(
+                """
+                CREATE TABLE matches (
+                    id INTEGER PRIMARY KEY, match_date TEXT, player_a_id INTEGER,
+                    player_b_id INTEGER, fixture_status TEXT, source_provider TEXT
+                );
+                CREATE TABLE prop_tracker (
+                    id INTEGER PRIMARY KEY, match_id INTEGER, match_date TEXT, is_value INTEGER,
+                    result_status TEXT, updated_at TEXT, settled_at TEXT
+                );
+                CREATE TABLE featured_picks (
+                    id INTEGER PRIMARY KEY, prop_id INTEGER, match_id INTEGER, match_date TEXT
+                );
+                INSERT INTO matches VALUES (1, '2027-01-01', 1, 2, 'OK', 'official');
+                INSERT INTO matches VALUES (2, '2027-01-01', 3, 4, 'DISPUTED', 'official');
+                INSERT INTO prop_tracker VALUES (11, 1, '2027-01-01', 1, 'WON', 'u', '2027-01-01T10:00:00Z');
+                INSERT INTO prop_tracker VALUES (12, 1, '2027-01-01', 1, 'LOST', 'u', 's');
+                INSERT INTO prop_tracker VALUES (13, 1, '2027-01-01', 1, 'VOID', 'u', 's');
+                INSERT INTO prop_tracker VALUES (14, 1, '2027-01-01', 1, 'PENDING', 'u', NULL);
+                INSERT INTO prop_tracker VALUES (15, 2, '2027-01-01', 1, 'WON', 'u', 's');
+                INSERT INTO prop_tracker VALUES (16, 1, '2026-12-20', 1, 'WON', 'u', 's');
+                INSERT INTO prop_tracker VALUES (17, 1, '2027-01-01', 1, 'WEIRD', 'u', 's');
+                INSERT INTO prop_tracker VALUES (18, 1, '2027-01-01', 0, 'WON', 'u', 's');
+                INSERT INTO featured_picks VALUES (1, 11, 1, '2027-01-01');
+                INSERT INTO featured_picks VALUES (2, 999, 1, '2027-01-01');
+                INSERT INTO featured_picks VALUES (3, 12, 7, '2027-01-01');
+                INSERT INTO featured_picks VALUES (4, 13, 1, '2027-01-01');
+                INSERT INTO featured_picks VALUES (5, 13, 1, '2027-01-01');
+                INSERT INTO featured_picks VALUES (6, 16, 1, '2026-12-20');
+                """
+            )
+            connection.commit()
+            connection.close()
+            before = db_path.read_bytes()
+
+            payload = export_tennis_settlements(db_path, today=date(2027, 1, 2))
+
+            self.assertEqual(db_path.read_bytes(), before)  # read-only
+            by_id = {row["source_id"]: row for row in payload["settlements"]}
+            self.assertEqual(
+                {k: v["status"] for k, v in by_id.items()},
+                {
+                    "tennis:prop:11": "won",
+                    "tennis:prop:12": "lost",
+                    "tennis:prop:13": "void",
+                    "tennis:prop:18": "won",  # is_value dropped to 0 after repricing
+                    "tennis:featured:11": "won",
+                },
+            )
+            self.assertEqual(by_id["tennis:featured:11"]["source_ref"], "prop_tracker#11")
+            self.assertTrue(by_id["tennis:prop:13"]["reason"])  # endpoint needs a void reason
+            warnings = payload["warnings"]
+            self.assertIn("tennis_result_pending:tennis:prop:14", warnings)
+            self.assertIn("tennis_result_disputed:tennis:prop:15", warnings)
+            self.assertIn("tennis_result_unknown_status:tennis:prop:17:WEIRD", warnings)
+            self.assertIn("tennis_featured_unmatched:tennis:featured:999", warnings)
+            self.assertIn("tennis_featured_conflict:tennis:featured:12:match_id", warnings)
+            self.assertIn("tennis_featured_conflict:tennis:featured:13:duplicate_pick", warnings)
+            self.assertNotIn("tennis:prop:16", by_id)       # outside 7-day window
+            self.assertNotIn("tennis:featured:16", by_id)
+
+    def _window_db(self, tmp):
+        db_path = Path(tmp) / "tennis.db"
+        connection = sqlite3.connect(db_path)
+        connection.executescript(
+            """
+            CREATE TABLE matches (
+                id INTEGER PRIMARY KEY, match_date TEXT, player_a_id INTEGER,
+                player_b_id INTEGER, fixture_status TEXT, source_provider TEXT
+            );
+            CREATE TABLE match_results (
+                id INTEGER PRIMARY KEY, match_id INTEGER,
+                winner_player_id INTEGER, source_provider TEXT, score_json TEXT
+            );
+            CREATE TABLE clv_tracker (
+                id INTEGER PRIMARY KEY, recommendation_type TEXT,
+                source_id INTEGER, match_id INTEGER, match_date TEXT,
+                result_status TEXT, profit_loss_units REAL, updated_at TEXT
+            );
+            CREATE TABLE combo_tracker (
+                id INTEGER PRIMARY KEY, combo_key TEXT, match_date TEXT,
+                legs_json TEXT, combo_odds REAL, result_status TEXT,
+                profit_loss_units REAL, settled_at TEXT, updated_at TEXT
+            );
+            CREATE TABLE prop_tracker (
+                id INTEGER PRIMARY KEY, match_id INTEGER, match_date TEXT, is_value INTEGER,
+                result_status TEXT, updated_at TEXT, settled_at TEXT
+            );
+            CREATE TABLE featured_picks (
+                id INTEGER PRIMARY KEY, prop_id INTEGER, match_id INTEGER, match_date TEXT
+            );
+            INSERT INTO matches VALUES (1, '2027-01-07', 1, 2, 'OK', 'official');
+            -- today = 2027-01-09: window is 2027-01-03 .. 2027-01-09 (seven days)
+            INSERT INTO prop_tracker VALUES (1, 1, '2027-01-03', 0, 'WON', 'u', 's1');
+            INSERT INTO prop_tracker VALUES (2, 1, '2027-01-02', 1, 'WON', 'u', 's2');
+            INSERT INTO prop_tracker VALUES (3, 1, '2027-01-07', 1, 'LOST', 'u', 's3');
+            INSERT INTO featured_picks VALUES (1, 3, 1, '2027-01-07');
+            INSERT INTO clv_tracker VALUES (7, 'MARKET_LEG', 18706, 1, '2026-06-03', 'LOST', -1, 'old');
+            INSERT INTO clv_tracker VALUES (8, 'MARKET_LEG', 42, 1, '2027-01-05', 'WON', 1, 'new');
+            """
+        )
+        connection.commit()
+        connection.close()
+        return db_path
+
+    def test_prop_window_is_seven_days_and_ignores_date_and_is_value(self):
+        from datetime import date
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = self._window_db(tmp)
+            # The 18:00 run passes yesterday (01-08); prop 3's match was 01-07 and its
+            # result only landed later - it must still be proposed.
+            payload = export_tennis_settlements(db_path, "2027-01-08", today=date(2027, 1, 9))
+            ids = {row["source_id"]: row["status"] for row in payload["settlements"]}
+            self.assertEqual(ids.get("tennis:prop:1"), "won")       # today-6, is_value=0
+            self.assertEqual(ids.get("tennis:prop:3"), "lost")      # late result
+            self.assertEqual(ids.get("tennis:featured:3"), "lost")
+            self.assertNotIn("tennis:prop:2", ids)                  # today-7: outside
+            # --date narrows only the legacy source: neither clv row is on 01-08.
+            self.assertFalse([k for k in ids if k.startswith("tennis:market:")])
+
+    def test_legacy_sources_share_the_window_unless_date_given(self):
+        from datetime import date
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = self._window_db(tmp)
+            full = export_tennis_settlements(db_path, today=date(2027, 1, 9))
+            ids = {row["source_id"] for row in full["settlements"]}
+            self.assertIn("tennis:market:42", ids)
+            self.assertNotIn("tennis:market:18706", ids)  # 2026-06-03 can never be resubmitted
+            explicit = export_tennis_settlements(db_path, "2026-06-03", today=date(2027, 1, 9))
+            ids = {row["source_id"] for row in explicit["settlements"]}
+            self.assertIn("tennis:market:18706", ids)
+            self.assertNotIn("tennis:market:42", ids)
+
+    def test_same_source_id_with_different_results_is_dropped_with_warning(self):
+        from services.settlement_exporter import _drop_conflicting_proposals
+
+        warnings = []
+        rows = [
+            {"source_id": "tennis:prop:1", "status": "won"},
+            {"source_id": "tennis:prop:1", "status": "lost"},
+            {"source_id": "tennis:prop:2", "status": "won"},
+            {"source_id": "tennis:prop:2", "status": "won"},
+        ]
+        kept = _drop_conflicting_proposals(rows, warnings)
+        self.assertEqual(kept, [{"source_id": "tennis:prop:2", "status": "won"}])
+        self.assertEqual(warnings, ["tennis_batch_conflict:tennis:prop:1:lost/won"])
+
     def test_nba_exporter_grades_banker_and_combo_from_results_brief(self):
         with tempfile.TemporaryDirectory() as tmp:
             analysis_dir = Path(tmp) / "2026-04-15 NBA Analysis"

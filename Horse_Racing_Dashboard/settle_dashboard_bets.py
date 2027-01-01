@@ -28,6 +28,23 @@ from services.settlement_exporter import (  # noqa: E402
     export_nba_settlements,
     export_tennis_settlements,
 )
+from services.tennis_db_location import resolve_tennis_db_path  # noqa: E402
+
+
+def _tennis_db_path(repo_root: Path, explicit: Optional[Path]) -> Path:
+    """--tennis-db, else the production pointer used by generate_static, else the checkout copy.
+
+    The 18:00 job runs from ~/wongchoi-scheduler, which has no tennis_wc.db; the
+    live DB is only reachable through WC_TENNIS_DB_PATH / ~/.wongchoi_tennis_db.
+    A pointer to a missing file is reported as not found rather than silently
+    falling back to a possibly stale checkout copy.
+    """
+    if explicit:
+        return Path(explicit)
+    resolved = resolve_tennis_db_path()
+    if resolved is not None:
+        return resolved
+    return Path(repo_root) / "tennis-wong-choi" / "tennis_wc.db"
 
 
 def _latest_nba_results_dir(repo_root: Path) -> Optional[Path]:
@@ -46,7 +63,7 @@ def build_settlement_batch(
     nba_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
     repo_root = Path(repo_root)
-    tennis_path = Path(tennis_db) if tennis_db else repo_root / "tennis-wong-choi" / "tennis_wc.db"
+    tennis_path = _tennis_db_path(repo_root, tennis_db)
     nba_path = Path(nba_dir) if nba_dir else _latest_nba_results_dir(repo_root)
     tennis = export_tennis_settlements(tennis_path, target_date)
     nba = (
@@ -73,8 +90,23 @@ def build_settlement_batch(
     }
 
 
+MAX_PROPOSALS_PER_REQUEST = 500  # functions/api/settlements.js rejects larger batches
+
+
+NEW_TENNIS_PREFIXES = ("tennis:prop:", "tennis:featured:")
+PENDING_WARNING_PREFIX = "tennis_result_pending:"
+
+
 def apply_batch(payload: Dict[str, Any], endpoint: str, token: str = "") -> Dict[str, Any]:
-    request_payload = json.dumps({"settlements": payload.get("settlements") or []}).encode("utf-8")
+    """One POST only.  A batch over the endpoint limit is an error, never split:
+    splitting is what let years-old legacy rows be resubmitted (review 甲1)."""
+    proposals = payload.get("settlements") or []
+    if len(proposals) > MAX_PROPOSALS_PER_REQUEST:
+        raise RuntimeError(
+            f"settlement batch has {len(proposals)} proposals, "
+            f"over the endpoint limit of {MAX_PROPOSALS_PER_REQUEST}; refusing to submit"
+        )
+    request_payload = json.dumps({"settlements": proposals}).encode("utf-8")
     headers = {
         "Content-Type": "application/json",
         "User-Agent": "wongchoi-settlement-exporter/1",
@@ -90,9 +122,29 @@ def apply_batch(payload: Dict[str, Any], endpoint: str, token: str = "") -> Dict
         raise RuntimeError(f"settlement endpoint HTTP {error.code}: {detail}") from error
 
 
+def tennis_warning_lines(warnings: List[str]) -> List[str]:
+    """Print prop/featured warnings that need attention one per line; everything
+    else (pending results, legacy clv/combo noise) collapses into one count line,
+    so the scheduler's 1,200-char log tail keeps the real anomalies visible."""
+    shown: List[str] = []
+    hidden = 0
+    for warning in warnings or []:
+        text = str(warning)
+        if any(prefix in text for prefix in NEW_TENNIS_PREFIXES) and not text.startswith(PENDING_WARNING_PREFIX):
+            shown.append(f"⚠️ tennis settlement: {text}")
+        else:
+            hidden += 1
+    if hidden:
+        shown.append(f"ℹ️ tennis settlement: 另有 {hidden} 條警告（未結算或舊來源），未逐條列出")
+    return shown
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--date", help="Tennis match_date filter (YYYY-MM-DD)")
+    parser.add_argument(
+        "--date",
+        help="Legacy clv/combo match_date filter (YYYY-MM-DD); prop/featured always use the 7-day window",
+    )
     parser.add_argument("--tennis-db", type=Path)
     parser.add_argument("--nba-dir", type=Path)
     parser.add_argument("--output", type=Path)
@@ -121,6 +173,8 @@ def main() -> int:
         print(rendered)
     else:
         print(json.dumps(payload["summary"], ensure_ascii=False))
+    for line in tennis_warning_lines(payload["sources"]["tennis"].get("warnings") or []):
+        print(line, file=sys.stderr)
 
     if not args.apply:
         return 0
@@ -141,6 +195,10 @@ def main() -> int:
                 ensure_ascii=False,
             )
         )
+    # Endpoint-side: same-batch conflicts and lost write races on prop/featured bets.
+    for line in tennis_warning_lines(result.get("warnings") or []):
+        if line.startswith("⚠️"):
+            print(line, file=sys.stderr)
     return 0 if result.get("success") else 1
 
 

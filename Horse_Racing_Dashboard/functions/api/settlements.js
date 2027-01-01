@@ -2,6 +2,7 @@ import {
   hasD1,
   listD1Bets,
   putD1Bet,
+  settlePendingD1Bet,
 } from "../_lib/d1-ledger.js";
 
 const KEY = "SPORTS_BET_LEDGER";
@@ -92,6 +93,29 @@ export function validateSettlementProposal(proposal) {
   if (!cleanText(proposal.idempotency_key, 200)) return "missing idempotency_key";
   if (proposal.legs !== undefined && !Array.isArray(proposal.legs)) return "invalid legs";
   return "";
+}
+
+// Tennis auto-settlement only grades open bets; a settled tennis bet is never
+// rewritten.  NBA keeps its original contract (a corrected Results Brief with a
+// new idempotency key may still re-grade), so this is only applied to tennis.
+export function isOpenForAutoSettlement(existing) {
+  return (existing?.status || "pending") === "pending";
+}
+
+// Same batch, same tennis source_id, different results: apply neither.
+export function tennisBatchConflicts(proposals) {
+  const statuses = new Map();
+  for (const proposal of proposals) {
+    if (cleanText(proposal.sport, 16).toLowerCase() !== "tennis") continue;
+    const sourceId = cleanText(proposal.source_id, 200);
+    if (!statuses.has(sourceId)) statuses.set(sourceId, new Set());
+    statuses.get(sourceId).add(cleanText(proposal.status, 24).toLowerCase());
+  }
+  const conflicts = new Map();
+  for (const [sourceId, set] of statuses) {
+    if (set.size > 1) conflicts.set(sourceId, [...set].sort());
+  }
+  return conflicts;
 }
 
 export function applySettlementProposal(existing, proposal, now = Date.now()) {
@@ -188,29 +212,74 @@ export async function onRequestPost(context) {
     }
     const applied = [];
     const skipped = [];
+    const warnings = [];
+    const conflicts = tennisBatchConflicts(proposals);
+    for (const [sourceId, statuses] of conflicts) {
+      warnings.push(`tennis_batch_conflict:${sourceId}:${statuses.join("/")}`);
+    }
+    const seenTennis = new Set();
     for (const proposal of proposals) {
-      const lookupKey = (
-        `${cleanText(proposal.sport, 16).toLowerCase()}\u0000${cleanText(proposal.source_id, 200)}`
-      );
-      const matches = bySource.get(lookupKey) || [];
+      const sport = cleanText(proposal.sport, 16).toLowerCase();
+      const sourceId = cleanText(proposal.source_id, 200);
+      const isTennis = sport === "tennis";
+      if (isTennis && conflicts.has(sourceId)) {
+        skipped.push({ source_id: proposal.source_id, reason: "conflicting results in batch" });
+        continue;
+      }
+      if (isTennis && seenTennis.has(sourceId)) {
+        skipped.push({ source_id: proposal.source_id, reason: "duplicate proposal in batch" });
+        continue;
+      }
+      if (isTennis) seenTennis.add(sourceId);
+      const matches = bySource.get(`${sport}\u0000${sourceId}`) || [];
       if (!matches.length) {
         skipped.push({ source_id: proposal.source_id, reason: "no matching user bet" });
         continue;
       }
       for (const existing of matches) {
         const idempotencyKey = `${cleanText(proposal.idempotency_key, 200)}:${existing.id}`;
+        const actor = cleanText(proposal.source, 80);
+        if (!isTennis) {
+          // NBA: unchanged contract (unconditional upsert, corrections allowed).
+          const record = applySettlementProposal(existing, proposal);
+          const result = await putD1Bet(context.env.WC_LEDGER, record, {
+            before: existing,
+            action: "auto_settle",
+            idempotencyKey,
+            actor,
+          });
+          kvLedger[existing.id] = result.record || record;
+          applied.push({
+            id: existing.id,
+            source_id: proposal.source_id,
+            status: (result.record || record).status,
+            idempotent: Boolean(result.idempotent),
+          });
+          continue;
+        }
+        if (!isOpenForAutoSettlement(existing)) {
+          skipped.push({ id: existing.id, source_id: proposal.source_id, reason: "already settled" });
+          continue;
+        }
         const record = applySettlementProposal(existing, proposal);
-        const result = await putD1Bet(context.env.WC_LEDGER, record, {
+        const result = await settlePendingD1Bet(context.env.WC_LEDGER, record, {
           before: existing,
           action: "auto_settle",
           idempotencyKey,
-          actor: cleanText(proposal.source, 80),
+          actor,
         });
-        kvLedger[existing.id] = result.record || record;
+        if (result.conflict) {
+          // Manually settled, edited or deleted between our read and our write.
+          skipped.push({ id: existing.id, source_id: proposal.source_id, reason: "changed concurrently" });
+          warnings.push(`tennis_settle_race:${proposal.source_id}:${existing.id}`);
+          continue;
+        }
+        const written = result.record || record;
+        kvLedger[existing.id] = written;
         applied.push({
           id: existing.id,
           source_id: proposal.source_id,
-          status: (result.record || record).status,
+          status: written.status,
           idempotent: Boolean(result.idempotent),
         });
       }
@@ -223,6 +292,7 @@ export async function onRequestPost(context) {
       storage: "d1+kv-shadow",
       applied,
       skipped,
+      warnings,
     });
   } catch (error) {
     return jsonResponse({ error: error.message }, 400);

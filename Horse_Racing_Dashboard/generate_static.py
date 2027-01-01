@@ -79,24 +79,8 @@ DEFAULT_CACHE_PATH = Path(__file__).resolve().parent / ".cache" / "meeting-snaps
 AU_MEETING_DIR_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})\s+(.+?)(?:\s+Race\s+\d+-\d+)?$")
 
 
-def _resolve_tennis_db_path():
-    """Resolve the live Tennis DB without tying deploys to one checkout.
-
-    AU/HKJC deploys can run from a versioned release checkout while the live
-    Tennis SQLite database stays in its stable runtime directory.  The
-    production runtime installer writes the pointer after validating the DB.
-    An explicit environment override remains useful for one-off recovery runs.
-    """
-    explicit = os.environ.get("WC_TENNIS_DB_PATH", "").strip()
-    if explicit:
-        return Path(explicit).expanduser()
-
-    pointer = Path.home() / ".wongchoi_tennis_db"
-    try:
-        pointed = pointer.read_text(encoding="utf-8").strip()
-    except OSError:
-        return None
-    return Path(pointed).expanduser() if pointed else None
+# Shared with settle_dashboard_bets.py (18:00 settlement) so both read the same live DB.
+from services.tennis_db_location import resolve_tennis_db_path as _resolve_tennis_db_path
 
 
 _BLEND_ONLY_KEYS = ("engine_ability_score", "engine_rank")
