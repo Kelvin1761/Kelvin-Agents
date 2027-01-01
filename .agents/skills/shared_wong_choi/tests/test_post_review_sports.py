@@ -438,6 +438,17 @@ def test_recover_nba_reconciles_archive_without_overwriting_or_telegram(tmp_path
             S.recover_nba_day(day, exporter=lambda repo: {**card, **change})
     assert board.ledger_path().read_bytes() == before and not out.exists()
     card["records"].append({"day": day, "state": "unpriced", "legs": [{"state": "lost"}]})
+    for kind in ("publication_read_warning", "featured_backfill_unavailable"):
+        for warning_day in (old, day):
+            with pytest.raises(ValueError, match="coverage incomplete"):
+                S.recover_nba_day(day, exporter=lambda repo: {
+                    **card, "warnings": [f"{kind}:{warning_day}:DAL_DEN"]})
+            assert board.ledger_path().read_bytes() == before and not out.exists()
+    for kind in ("publication_read_warning", "featured_backfill_unavailable"):
+        # A later day's incomplete publication cannot affect this recovery.
+        card["warnings"] = [f"{kind}:2026-12-19:DAL_DEN"]
+        S.recover_nba_day(day, exporter=lambda repo: card)
+    card["warnings"] = []
     S.recover_nba_day(day, exporter=lambda repo: card)
     assert sorted(p.name for p in out.iterdir()) == [f"{day}.json", f"{day}.md"]
     report = out / f"{day}.json"

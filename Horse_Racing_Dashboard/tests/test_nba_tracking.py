@@ -1409,7 +1409,7 @@ def test_missing_settlement_warns_without_new_board_rejection(tmp_path):
     assert f'settlement_file_missing:{DAY}' not in build(tmp_path)['warnings']
 
 
-def test_unreadable_manifest_warns_without_new_board_rejection(tmp_path, monkeypatch):
+def test_unreadable_manifest_warns_and_blocks_board(tmp_path, monkeypatch):
     from nba_daily_auto import nba_combo_roi
     folder = publication(tmp_path)
     results(tmp_path)
@@ -1422,7 +1422,8 @@ def test_unreadable_manifest_warns_without_new_board_rejection(tmp_path, monkeyp
         patch.setattr(Path, 'read_text', read)
         tracking = build(tmp_path)
         assert any(w.startswith(f'publication_read_warning:{DAY}:') for w in tracking['warnings'])
-        nba_combo_roi.require_board_coverage(tracking, DAY)
+        with pytest.raises(ValueError, match='preserve ROI board'):
+            nba_combo_roi.require_board_coverage(tracking, DAY)
     assert not any(w.startswith('publication_read_warning:') for w in build(tmp_path)['warnings'])
 
 
@@ -1453,13 +1454,17 @@ def test_unreadable_availability_warns_without_new_board_rejection(tmp_path, mon
     ((False, ['invalid content']), False),
     ((True, []), False),
 ])
-def test_firewall_read_failure_warns_without_new_board_rejection(tmp_path, answer, expected):
+def test_firewall_read_failure_warns_and_blocks_board(tmp_path, answer, expected):
     from nba_daily_auto import nba_combo_roi
     publication(tmp_path)
     results(tmp_path)
     tracking = build_tracking([tmp_path], tmp_path, lambda *a, **kw: answer)
     assert any(w.startswith('publication_read_warning:') for w in tracking['warnings']) == expected
-    nba_combo_roi.require_board_coverage(tracking, DAY)
+    if expected:
+        with pytest.raises(ValueError, match='preserve ROI board'):
+            nba_combo_roi.require_board_coverage(tracking, DAY)
+    else:
+        nba_combo_roi.require_board_coverage(tracking, DAY)
 
 
 def test_unreadable_availability_preserves_void_and_blocks_settlement(tmp_path, monkeypatch):

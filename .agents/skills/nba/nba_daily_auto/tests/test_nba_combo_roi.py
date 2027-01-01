@@ -4,11 +4,34 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 AUTO_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(AUTO_DIR))
 import nba_combo_roi as roi  # noqa: E402
 
 D = "2026-10-22"
+
+
+@pytest.mark.parametrize("warning", [
+    "publication_read_warning:2026-10-21:AAA_BBB",
+    "publication_read_warning:2026-10-22:AAA_BBB",
+    "publication_read_warning:2026-10-23:AAA_BBB",
+    "featured_backfill_unavailable:2026-10-21:AAA_BBB",
+])
+def test_board_coverage_rejects_incomplete_publication_on_every_retry(warning):
+    tracking = {"status": "valid", "covered_dates": [D], "records": [],
+                "featured_records": [], "warnings": [warning]}
+    for _ in range(2):
+        with pytest.raises(ValueError, match="preserve ROI board"):
+            roi.require_board_coverage(tracking, D)
+
+
+@pytest.mark.parametrize("warnings", [[], [f"publication_read_warning:{D}:availability"]])
+def test_board_coverage_allows_complete_or_availability_only(warnings):
+    tracking = {"status": "valid", "covered_dates": [D], "records": [],
+                "featured_records": [], "warnings": warnings}
+    roi.require_board_coverage(tracking, D)
 
 
 def leg(player, price=1.5, line=10.0, market="pts"):

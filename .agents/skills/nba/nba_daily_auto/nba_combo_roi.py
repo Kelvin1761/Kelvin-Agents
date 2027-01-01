@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import sys
 from collections import defaultdict
+from datetime import date
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
@@ -229,16 +230,30 @@ def bet_tracking_lines(tracking: Mapping[str, Any], target_date: str) -> list[st
     return lines
 
 
-def require_board_coverage(tracking: Mapping[str, Any], day: str) -> None:
+def require_board_coverage(tracking: Mapping[str, Any], day: str, *, cutoff: str | None = None) -> None:
     """Do not turn a missing publication or settlement into a day of zero bets.
 
-    收盤作廢檔（`publication_read_warning:<日>:availability`）唔喺度判：要另外叫
+    發佈讀取同補位失敗會漏注，預設任何歷史日都要擋；限定截止日重建可指定 cutoff。收盤作廢檔
+    （`publication_read_warning:<日>:availability`）唔喺度判：要另外叫
     `require_featured_availability`（postgame 同 `post_review_sports.recover_nba_day` 都叫）。"""
+    def in_scope(w: Any) -> bool:
+        parts = str(w).split(":", 2)
+        if cutoff is None or len(parts) < 3:
+            return True
+        try:
+            warning_day = date.fromisoformat(parts[1])
+            return warning_day.isoformat() != parts[1] or warning_day <= date.fromisoformat(cutoff)
+        except ValueError:
+            return True
+
     if (tracking.get("target_date") is not None or tracking.get("status") != "valid"
             or not isinstance(tracking.get("records"), list)
             or not isinstance(tracking.get("featured_records"), list)
             or day not in (tracking.get("covered_dates") or [])
             or any(str(w).split(":", 1)[0] in {"settlement_unavailable", "publication_unavailable"}
+                   or (str(w).split(":", 1)[0] == "featured_backfill_unavailable" and in_scope(w))
+                   or (str(w).startswith("publication_read_warning:")
+                       and not str(w).endswith(":availability") and in_scope(w))
                    for w in (tracking.get("warnings") or []))):
         raise ValueError("NBA tracking coverage incomplete, preserve ROI board")
 

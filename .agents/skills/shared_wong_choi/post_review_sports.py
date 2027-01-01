@@ -1025,7 +1025,7 @@ def recover_nba_day(day: str, *, exporter=None) -> None:
     out = PR.output_dir("nba")
     js, md = out / f"{day}.json", out / f"{day}.md"
     card = _nba_tracking(exporter, official_featured=True)   # 寫累計板：全部歷史都要對得上收盤作廢檔
-    nba_combo_roi.require_board_coverage(card, day)
+    nba_combo_roi.require_board_coverage(card, day, cutoff=day)
     settled = {"won", "lost", "void"}
     today = [r for r in card["records"] if r.get("day") == day]
     featured = [r for r in card["featured_records"] if r.get("day") == day]

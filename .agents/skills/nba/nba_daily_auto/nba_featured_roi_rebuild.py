@@ -52,7 +52,7 @@ def main(argv=None, *, exporter=None, path: Path | None = None) -> int:
         return 1
     tracking = exporter()
     nba_combo_roi.require_featured_availability(tracking)
-    nba_combo_roi.require_board_coverage(tracking, entry["day"])
+    nba_combo_roi.require_board_coverage(tracking, entry["day"], cutoff=entry["day"])
     cutoff = entry["day"]
     if any(d > cutoff for d in entry["days"]):
         raise ValueError("NBA featured history exceeds board cutoff")

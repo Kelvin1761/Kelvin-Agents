@@ -53,6 +53,21 @@ def test_refuses_when_coverage_or_availability_incomplete(tmp_path):
     assert path.read_bytes() == before
 
 
+@pytest.mark.parametrize('warning', ['publication_read_warning:2026-11-11:BOS_CHI',
+                                     'featured_backfill_unavailable:2026-11-11:BOS_CHI'])
+def test_incomplete_publication_preserves_board_even_if_total_is_unchanged(tmp_path, warning):
+    path = tmp_path / 'board.json'
+    board.record_days('nba_featured', {'2026-11-11': board.make_row(1, 0, pnl=-1)},
+                      day='2026-11-12', since='2026-11-11', path=path)
+    before = path.read_bytes()
+    fresh = _tracking([_rec('2026-11-12', 'won', 0.9)])
+    fresh['warnings'] = [warning]
+    for _ in range(2):
+        with pytest.raises(ValueError, match='preserve ROI board'):
+            rebuild.main(['--apply'], exporter=lambda: fresh, path=path)
+        assert path.read_bytes() == before
+
+
 def test_missing_settlement_on_old_zero_bet_day_refuses_write(tmp_path):
     path = tmp_path / 'board.json'
     board.record_days('nba_featured', {'2026-11-11': board.make_row(1, 0, pnl=-1)},
@@ -96,6 +111,24 @@ def test_cutoff_and_incomplete_history(tmp_path):
     fresh['featured_records'] = records
     assert rebuild.main(['--apply'], exporter=lambda: fresh, path=path) == 0
     assert '2026-11-12' not in board.load_board(path)['domains']['nba_featured']['days']
+
+
+@pytest.mark.parametrize('kind', ['publication_read_warning', 'featured_backfill_unavailable'])
+def test_future_publication_warning_does_not_block_cutoff_rebuild(tmp_path, kind):
+    path = tmp_path / 'board.json'
+    board.record_days('nba_featured', {'2026-11-11': board.make_row(1, 0, pnl=-1)},
+                      day='2026-11-11', since='2026-11-11', path=path)
+    fresh = _tracking([_rec('2026-11-11', 'lost', -1)])
+    before = path.read_bytes()
+    for day in ('2026-11-11', '2026-11-10'):
+        fresh['warnings'] = [f'{kind}:{day}:BOS_CHI']
+        with pytest.raises(ValueError, match='preserve ROI board'):
+            rebuild.main(['--apply'], exporter=lambda: fresh, path=path)
+        assert path.read_bytes() == before
+    fresh['warnings'] = [f'{kind}:2026-11-12:BOS_CHI']
+    for _ in range(2):
+        assert rebuild.main(['--apply'], exporter=lambda: fresh, path=path) == 0
+        assert path.read_bytes() == before
 
 
 def test_new_withdrawn_bet_cannot_hide_an_unsettled_old_bet(tmp_path, capsys):
