@@ -2,7 +2,7 @@
 
 - **日期**：2026-11-10
 - **平台**：HKJC
-- **狀態**：篩選 PASS_SCREEN（探索性）；forward 收集中，**未入分、未證實**
+- **狀態**：forward 判決 **PASS_SCREEN**（2027-01-02，158 場）；**未入分**。排名 arm 見 EXP-20270102-11（唔上線）
 - **上游**：2026-10-14 發現 SpeedPro `sg_race_N` 從未使用、冇歷史檔，即日開始收集
   （`hkjc_race_extractor/scripts/collect_speedpro.py`，排程 best-effort）。
 - **追蹤**：`hkjc_forward_tracker.FORWARD_TESTS["speedpro_energy_diff"]`（kind `speedpro_races`，150 場）
@@ -61,7 +61,7 @@
 - **命令**（原封重跑，唔准改腳本入面嘅凍結規則）：
   ```bash
   H=.agents/skills/hkjc_racing/hkjc_reflector/scripts/hkjc_eval_harness.py
-  PYTHONDONTWRITEBYTECODE=1 python3 $H run --since 2026-11-11 --out <scratch>/base.jsonl
+  PYTHONDONTWRITEBYTECODE=1 python3 $H run --since 2026-11-11 --dump-matrix --out <scratch>/base.jsonl
   python3 docs/experiments/patches/hkjc_screen_speedpro.py <scratch>/base.jsonl --since 2026-11-11
   ```
 - **判決**：
@@ -76,3 +76,7 @@
 - 收集器係 best-effort，冇歷史檔可以補。追蹤表會數「有賽果但冇賽前快照」嘅場次；
   20 場以上而一份快照都冇就報 stalled。
 - 150 場對 Gold／Good 嘅功效唔夠（Good 1 SE ≈ 3.4pp），所以 forward 第一步判嘅係分層上名率差，唔係 Gold／Good。
+
+## Forward 判決（2027-01-02，只判一次）
+
+158 場、16 個賽日、1,979 匹（11-11～01-01）：`diff` 分層上名率差 **+11.2pp [+5.7, +16.9]** → **PASS_SCREEN**。排名 arm 見 [EXP-20270102-11](EXP-20270102-11-hkjc-speedpro-arm.md)。

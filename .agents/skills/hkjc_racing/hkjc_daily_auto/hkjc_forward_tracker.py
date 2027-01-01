@@ -61,7 +61,7 @@ class ForwardTest:
 
 FORWARD_TESTS: tuple[ForwardTest, ...] = (
     ForwardTest("crosspool_qin", "連贏跨池資訊紙上測試", "EXP-20270101-06", "crosspool", 150, since="2027-01-02", extra={"activation_date_required": True}, action="150／1,200 場分別凍結四個單尾 t 下界；紙上 ROI 只報"),
-    ForwardTest("model_blend_live", "混合試上線撤回監察", "EXP-20261222-38", "model_blend", 300, since="2026-12-23", action="2026-12-29 起：300 場 CI 全負即發安全警報；700 場 CI 全負兼歷史重跑確認先建議撤回，下界 > 0 留低"),
+    ForwardTest("model_blend_live", "混合試上線撤回監察", "EXP-20261222-38", "model_blend", 300, since="2026-12-23", action="300 場通知嗰陣順手判 SpeedPro 能量差（EXP-20270102-11 Forward 一節）；2026-12-29 起：300 場 CI 全負即發安全警報；700 場 CI 全負兼歷史重跑確認先建議撤回，下界 > 0 留低"),
     ForwardTest("surface_move_reopen_v2", "跑馬地↔沙田草地轉場重開撤回監察", "EXP-20261222-31", "harness_ab", 300,
                 since="2026-12-25", arm="docs/experiments/patches/hkjc_arm_surface_move_revert.py", direction="OFF − ON",
                 history="四季 dev：Δlog-loss −0.00057 [−0.00109,−0.00006]，單尾 p 0.0139 過唔到 Holm 0.0125，首季無修正；Kelvin 12-23 知情批准破例試上線（D2）；量純引擎分，正式混合分影響約 15%",
@@ -377,6 +377,8 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
     # 所以判定只數 2026-11-11 起嘅場次；只數有賽前快照（賽日 03:00 UTC 前）而且有賽果嘅場次。
     ForwardTest("speedpro_energy_diff", "SpeedPro 能量差（研究）", "EXP-20261110-02", "speedpro_races", 150,
                 since="2026-11-11",
+                decided="2027-01-02 篩選過關（158 場，+11.2pp [+5.7, +16.9]）；加入引擎排名 PASS，但控制市場價後未見額外改善、"
+                        "混合排名未夠場數，未上線；混合監察夠 300 場嗰陣再判（EXP-20270102-11）",
                 action="夠數之後原封重跑 docs/experiments/patches/hkjc_screen_speedpro.py --since 2026-11-11"
                        "（只判 diff 一個欄位）；分層上名率差 CI 下界 > 0 先預先登記排名 arm 行 model-regression-gate，"
                        "否則記 REJECT；上唔上線由 Kelvin 決定"),
