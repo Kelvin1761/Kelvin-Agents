@@ -313,15 +313,24 @@ def test_props_settle_from_an_imported_lower_tier_scoreline(tmp_path, monkeypatc
     conn = get_connection()
     _seed_player(conn, 1, "Denislava Glushkova")
     _seed_player(conn, 2, "Mirjana Jovanovic")
+    from tennis_wc.store.evidence import capture_context, freeze_context
+
     _seed_match(conn, 1, 1, 2, date="2026-08-06")
-    conn.execute(
-        "INSERT INTO prop_tracker (prop_key, match_id, match_date, match_label, "
-        "market_key, line, selection, decimal_odds, model_prob, side, prop_scope, "
-        "subject_player_id, stake_units, is_value, result_status, recorded_at, "
-        "updated_at) "
-        "VALUES ('k1', 1, '2026-08-06', 'x', 'player_total_games_a', 9.5, 'over', "
-        "1.9, 0.6, 'over', 'player_games', 1, 1.0, 1, 'PENDING', 'now', 'now')"
-    )
+    priced_at = "2026-08-06T07:00:00Z"
+    quote = dict(match_id=1, market_key="total_games", market_name="Denislava Glushkova Total Games",
+                 selection_name="Over 9.5", line=9.5, odds=1.9)
+    feed = (quote["market_key"], quote["market_name"], quote["selection_name"], quote["line"])
+    for key, quotes in (("quoted", [quote]), ("missing", [])):
+        context = capture_context(conn, 1, priced_at, quotes)
+        conn.execute(
+            """INSERT INTO prop_tracker (prop_key, match_id, match_date, match_label,
+               market_key, line, selection, decimal_odds, model_prob, side, prop_scope,
+               subject_player_id, stake_units, is_value, result_status, recorded_at, updated_at,
+               feed_market_key, feed_market_name, feed_selection_name, feed_line, pricing_evidence_json)
+               VALUES (?, 1, '2026-08-06', 'x', 'player_total_games_1_9.5', 9.5, 'Over 9.5',
+               1.9, 0.6, 'over', 'player_games', 1, 1, 1, 'PENDING', ?, ?, ?, ?, ?, ?, ?)""",
+            (key, priced_at, priced_at, *feed, freeze_context(context, *feed)),
+        )
     conn.commit()
 
     class _Stub:
@@ -339,12 +348,13 @@ def test_props_settle_from_an_imported_lower_tier_scoreline(tmp_path, monkeypatc
             )], 0)
 
     ingest_tennisexplorer.ingest_tennisexplorer_results("2026-08-06", provider=_Stub())
-    assert settle_props(conn)["graded"] == 1
-    row = conn.execute(
-        "SELECT result_status, actual_value FROM prop_tracker WHERE prop_key = 'k1'"
-    ).fetchone()
-    assert row["result_status"] == "WON"  # 12 games won, line 9.5
-    assert row["actual_value"] == 12
+    missing_id = conn.execute("SELECT id FROM prop_tracker WHERE prop_key='missing'").fetchone()[0]
+    for expected in (1, 0):
+        result = settle_props(conn, "2026-08-07")
+        assert result["graded"] == expected
+        assert result["needs_review_prop_ids"] == [missing_id]
+        rows = conn.execute("SELECT prop_key, result_status, actual_value FROM prop_tracker ORDER BY prop_key")
+        assert list(map(tuple, rows)) == [("missing", "PENDING", None), ("quoted", "WON", 12)]
 
 
 def test_source_layout_guard_and_valid_scoreboard():

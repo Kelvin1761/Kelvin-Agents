@@ -39,6 +39,18 @@ def family_for_market(market_key: str, market_name: str = "") -> str:
     text = _text(key, name)
     if key == "set_betting" and name.strip().lower() == "set betting":
         return "player_exact_set_score"
+    if key == "game_handicap":
+        # The feed uses one key for full-match and individual-set contracts.
+        period = r"(?:set ?1|1st set|first set)"
+        label = _text("", name).removeprefix("alternative ")
+        label, first_set = re.subn(rf"^{period}\s*[-:]?\s+|\s+[-:]?\s*\(?{period}\)?$", "", label)
+        if not first_set:
+            label = label.removeprefix("match ")
+        if first_set > 1 or not re.fullmatch(r"games? handicap(?: [+-]?\d+(?:\.\d+)?)?", label):
+            return key
+        if first_set:
+            return "player_first_set_game_handicap"
+        return "player_game_handicap"
     if "double fault" in text:
         return "player_double_faults"
     if "to win at least one set" in text or "to win at least 1 set" in text:
@@ -56,10 +68,6 @@ def family_for_market(market_key: str, market_name: str = "") -> str:
         "set handicap" in text and "game handicap" not in text
     ):
         return "player_set_handicap"
-    if key == "game_handicap" and re.search(r"\b(?:set\s*1|1st\s+set)\b", text):
-        return "player_first_set_game_handicap"
-    if key == "game_handicap" and not re.search(r"\bset\s+[123]\b", text):
-        return "player_game_handicap"
     if "break point" in text:
         return "micro_break_points"
     if "service game" in text:

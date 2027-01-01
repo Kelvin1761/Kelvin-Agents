@@ -15,11 +15,12 @@
 from __future__ import annotations
 
 import json
-import math
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 
+from tennis_wc.model.features.market import decimal_price as _price
 from tennis_wc.sources.name_matching import normalise_player_name
+from tennis_wc.store.payload_archive import PayloadArchiveError, read_payload
 from tennis_wc.store.results import conflicting_result_matches
 
 
@@ -31,21 +32,13 @@ def _dt(value):
     return parsed.astimezone(timezone.utc) if parsed.tzinfo else None
 
 
-def _price(value):
-    try:
-        value = float(value)
-    except (TypeError, ValueError):
-        return None
-    return value if math.isfinite(value) and value > 1 else None
-
-
 def _raw_event(conn, raw_id, event_id, cache):
     if raw_id not in cache:
         cache.clear()                       # 快照按 id 排，同一頁相連；只留一頁慳記憶體
         found = conn.execute('SELECT response_json FROM raw_api_responses WHERE id=?', (raw_id,)).fetchone()
         try:
-            rows = json.loads(found[0]) if found else []
-        except (TypeError, ValueError):
+            rows = json.loads(read_payload(conn, "raw_response", raw_id, found[0])) if found else []
+        except (PayloadArchiveError, TypeError, ValueError):
             rows = []
         rows = rows if isinstance(rows, list) else [rows]
         cache[raw_id] = {}
@@ -170,7 +163,8 @@ def clean_prematch_prices(conn, since: str, until: str | None = None, *, bookmak
     if min_lead < timedelta(0):
         raise ValueError('min_lead 唔可以係負數')
     disputed = conflicting_result_matches(conn)
-    aliases = dict(conn.execute('SELECT alias_norm, canonical_player_id FROM player_aliases').fetchall())
+    has_aliases = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='player_aliases'").fetchone()
+    aliases = dict(conn.execute('SELECT alias_norm, canonical_player_id FROM player_aliases')) if has_aliases else {}
     groups, by_event, details = _same_match_groups(conn, since, until, aliases)
     members, winners = {}, {}
     for match_id, group in groups.items():

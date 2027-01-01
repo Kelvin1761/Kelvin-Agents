@@ -205,3 +205,33 @@ def test_main_card_send_failure_is_reported(conn, monkeypatch):
     monkeypatch.setattr(telegram, 'notify', lambda *a, **kw: False)
     with pytest.raises(RuntimeError, match='send failed'):
         telegram.publish_featured('2026-11-07', '23:00', main=True)
+
+
+def test_repricing_cannot_replace_an_unsettled_period_contract(conn):
+    from tennis_wc.store.ledger import record_rows
+
+    def row(name, odds):
+        quote = dict(match_id=1, market_key='game_handicap', market_name=name, line=2.5,
+                     selection_name='Ann +2.5', odds=odds)
+        return _row(market_key='player_game_handicap_2.5', prop_scope='player_game_margin',
+                    line=-2.5, selection='Ann (+2.5)', feed_market_key=quote['market_key'],
+                    feed_market_name=name, feed_selection_name=quote['selection_name'], feed_line=2.5,
+                    decimal_odds=odds, pricing_evidence_json=json.dumps(dict(version=1, quote=quote)))
+
+    old = row('2nd Set Game Handicap', 1.9)
+    record_rows(conn, [old], '2026-11-07T07:00:00Z')
+    for _ in range(2):
+        record_rows(conn, [row('Game Handicap', 2.0)], '2026-11-07T08:00:00Z')
+        saved = conn.execute('SELECT feed_market_name, decimal_odds FROM prop_tracker').fetchone()
+        assert tuple(saved) == ('2nd Set Game Handicap', 1.9)
+    conn.execute('DELETE FROM prop_tracker')
+    record_rows(conn, [row('Game Handicap', 1.9)], '2026-11-07T07:00:00Z')
+    record_rows(conn, [row('Alternative Game Handicap', 2.0)], '2026-11-07T08:00:00Z')
+    broken = row('Game Handicap', 2.2)
+    broken['pricing_evidence_json'] = None
+    record_rows(conn, [broken], '2026-11-07T08:30:00Z')
+    assert conn.execute('SELECT decimal_odds FROM prop_tracker').fetchone()[0] == 2.0
+    # A malformed reprice must not bypass the check by changing just its scope.
+    broken['prop_scope'] = 'player_first_set'
+    record_rows(conn, [broken], '2026-11-07T08:45:00Z')
+    assert conn.execute('SELECT decimal_odds FROM prop_tracker').fetchone()[0] == 2.0

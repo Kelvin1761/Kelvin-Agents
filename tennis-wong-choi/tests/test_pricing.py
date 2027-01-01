@@ -60,3 +60,18 @@ def test_price_match_snapshot_stops_on_odds_selection_mapping_error():
     assert result["selection_name"] is None
     assert result["current_market_odds"] is None
     assert result["errors"] == ["odds_selection_mapping_failed"]
+
+
+def test_bad_price_cannot_interrupt_pricing_the_next_match():
+    from tennis_wc.model.match_pricing import price_match_snapshot
+
+    def price(a, b):
+        return price_match_snapshot({'player_a': {'name': 'Ann'}, 'player_b': {'name': 'Bea'},
+                                     'market': {'player_a_odds': a, 'player_b_odds': b}})
+
+    good = price(1.9, '2.1')
+    assert not good['errors']
+    for odds in (0, '0.00', 1, 'bad', float('inf'), float('nan'), None):
+        assert price(odds, 2.1)['errors']
+        assert price(1.9, odds)['selection_side'] is None
+    assert price(1.9, '2.1') == good

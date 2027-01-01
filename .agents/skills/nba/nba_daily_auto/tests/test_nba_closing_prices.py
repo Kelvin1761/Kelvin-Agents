@@ -62,6 +62,7 @@ def card(tmp_path, monkeypatch):
     run = Mock(side_effect=fetch)
     monkeypatch.setattr(schedule, '_run', run)
     log = Mock()
+    log.path = tmp_path / 'logs' / 'poll.json'
     return SimpleNamespace(poll=lambda: schedule._closing_prices_step(DAY, log), data=tmp_path,
                            folder=day_folder, run=run, fetch=fetch, clock=clock, log=log,
                            changes=changes, picks=picks, seal=seal, snapshot=snapshot, save=save_manifest,
@@ -316,3 +317,59 @@ def test_manual_price_import_cannot_turn_old_odds_into_a_closing_sample(card):
                                      context='closing')
     assert len(rows) == 1 and 'snapshot_role' not in rows[0]  # context is an existing free-form CLI label
     assert rows[0]['capture_source'] == 'extraction_time' and not card.output.exists()
+
+
+def test_poll_crosses_tip_marks_only_a_missing_selected_game(card):
+    card.clock[0] = TIP - timedelta(minutes=17)
+    card.poll()
+    card.clock[0] = TIP
+    pick = card.picks.pop()
+    card.poll()
+    missed = card.output.with_suffix('.missed.json')
+    assert not missed.exists()
+    card.picks.append({**pick, 'sportsbet_event_id': '456'})
+    card.poll()
+    assert not missed.exists()
+    card.picks[:] = [pick]
+    card.poll()
+    receipt = json.loads(missed.read_bytes())
+    assert (receipt['game_tag'], receipt['snapshot_id'], receipt['tip_off']) == (TAG, SNAP, TIP.isoformat())
+    stamp = missed.stat().st_mtime_ns
+    card.poll()
+    assert missed.stat().st_mtime_ns == stamp and not card.output.exists()
+    card.run.assert_not_called()
+
+
+def test_slow_production_requires_a_bound_run_before_capture(card, monkeypatch):
+    start = '2026-12-31T21:45:00+11:00'
+    saved = '2026-12-31T22:05:00+11:00'
+    end = '2026-12-31T22:06:00+11:00'
+    card.save(domain='nba', created_at=saved, completeness='partial')
+    control = card.data / 'control'
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(control))
+    card.poll()
+    card.run.assert_not_called()
+    assert card.log.step.call_args.kwargs['reason'] == 'production_run_unverified'
+
+    attempt = control / 'runs' / 'nba' / DAY / 'pregame' / '21%3A45' / 'attempt-1.json'
+    attempt.parent.mkdir(parents=True)
+    source = dict(target_date=DAY, status='partial')
+    attempt.write_text(json.dumps(dict(schema_version='wong-choi-run-manifest/v1',
+        domain='nba', mode='pregame', target_date=DAY, scheduled_slot='21:45', attempt=1,
+        state='partial', started_at=start, completed_at=end, operations=[
+            dict(operation='predict', status='partial', detail=dict(source_payload=source))])))
+    log = card.log.path.with_name('run-20261231-214500-pregame.json')
+    log.parent.mkdir()
+    steps = [dict(step='schedule', status='ok', freshness_role='production', games=2, at=start),
+             dict(step='prediction_snapshot', status='partial', snapshot=str(card.snapshot), at=saved)]
+    run = dict(mode='pregame', target_date=DAY, status='partial', started_at=start,
+               completed_at=end, steps=steps)
+    log.write_text(json.dumps({**run, 'target_date': '2026-12-31'}))
+    card.poll()
+    card.run.assert_not_called()
+    log.write_text(json.dumps(run))
+    card.poll()
+    card.poll()
+    assert card.run.call_count == 1 and json.loads(card.output.read_text())['snapshot_id'] == SNAP
+    from nba_daily_auto.nba_sgm_edge import _eligible_21_snapshot
+    assert _eligible_21_snapshot(DAY, card.snapshot, now=card.clock[0], require_current_in_window=False) is None

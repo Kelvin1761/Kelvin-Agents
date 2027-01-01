@@ -24,6 +24,7 @@ Colab 只計新模型機率，本機混合同發佈；失敗就沿用排位冇�
 - **澳洲馬／NBA／網球自動排隊**（Kelvin 2026-12-23 批）：job JSON 加 `"domain": "au"|"nba"|"tennis"`，截止日由 `dev_inventory` 決定
   （AU 2026-11-23；NBA、網球 2026-11-30，NBA 四個保留日剔走）。只收 CSV：欄名要喺 `colab_queue.DOMAIN_COLUMNS`（實驗欄用 `z_<已登記因素組>_…`；新因素組要喺嗰度登記），
   每行要有 `date` 同賽事編號，賠率／盤口欄唔收；冇寫 `domain` 就照舊 2024-07-31。
+- **網球 D36（Kelvin 2027-01-02 批）**：只供研究用嘅公開賽果可帶第 1–5 盤 A／B 雙方局數同搶七分、完賽／退賽狀態、雙方發球分贏數、發球分總數同發球局數。檔案有其中一欄，每行賽日都要喺 2000-01-01 至 2023-12-31（包頭尾）；賠率欄一律拒收。
 - **跑完點跟進（Kelvin 2026-12-23）**：入隊同時一定要登記判決：`python3 .agents/scripts/colab_followup.py register --id <單號> --judge <judge.py> --arg '{result}/pred.csv'`。
   判決程式即刻封存；單跑完，隊列會自動喺本機判、寫 `colab_queue/judges/<單號>/`、Telegram 通知。出咗結果先登記會被拒。冇登記嘅單會 Telegram 提一次。
 - **人話同下一步（Kelvin 2026-12-24，K151）**：判決同維度深入查出咗之後，`colab_next_steps.py` 夾埋一條 Telegram（🧭）講即係點、下一步，

@@ -358,3 +358,158 @@ def test_tml_fourth_round_filters_chengdu_final_for_shanghai_20395(db, monkeypat
     assert not tml._rounds_conflict('R16', 'Round 4', 96)
     assert not tml._rounds_conflict('F', 'Round 5', 28)
     assert not tml._rounds_conflict('F', 'Round 7', 128)
+
+
+def test_pending_contract_must_match_original_quote_before_grade(db):
+    from tennis_wc.settle.props import settle_props
+    db.execute("DELETE FROM match_results WHERE source_provider='b'")
+    db.execute("""UPDATE prop_tracker SET market_key='player_game_handicap_2.5',
+        prop_scope='player_game_margin', line=-2.5, side='over', selection='P1 (+2.5)',
+        feed_market_key='game_handicap', feed_market_name='Game Handicap',
+        feed_selection_name='P1 +2.5', feed_line=2.5""")
+    prop_id = db.execute('SELECT id FROM prop_tracker').fetchone()[0]
+    quote = dict(match_id=1,market_key='game_handicap',market_name='Game Handicap',
+                 selection_name='P1 +2.5',line=2.5,odds=1.9)
+    for original in (None, dict(quote, market_name='2nd Set Game Handicap'),
+                     dict(quote, line=-2.5), dict(quote, odds=3.7), dict(quote, selection_name='P2 +2.5')):
+        db.execute("UPDATE prop_tracker SET pricing_evidence_json=?",
+                   (json.dumps(dict(version=1, quote=original)),))
+        for _ in range(2):
+            out = settle_props(db, '2026-06-02')
+            assert out['needs_review_prop_ids'] == [prop_id] and out['graded'] == 0
+            assert tuple(db.execute('SELECT result_status, profit_loss_units FROM prop_tracker').fetchone()) == ('PENDING',None)
+    second_set = dict(quote, market_name='2nd Set Game Handicap')
+    db.execute("UPDATE prop_tracker SET feed_market_name=?, pricing_evidence_json=?",
+               (second_set['market_name'], json.dumps(dict(version=1, quote=second_set))))
+    assert settle_props(db, '2026-06-02')['needs_review_prop_ids'] == [prop_id]
+    db.execute("UPDATE prop_tracker SET feed_market_name='Game Handicap'")
+    db.execute("UPDATE prop_tracker SET pricing_evidence_json=?", (json.dumps(dict(version=1, quote=quote)),))
+    assert settle_props(db, '2026-06-02')['graded'] == 1
+    assert settle_props(db, '2026-06-02')['graded'] == 0
+    assert db.execute('SELECT result_status FROM prop_tracker').fetchone()[0] == 'WON'
+
+
+def test_pending_integer_total_cannot_award_a_win_on_equality(db):
+    from tennis_wc.settle.props import settle_props
+    db.execute("DELETE FROM match_results WHERE source_provider='b'")
+    quote = dict(match_id=1, market_key='total_games',market_name='P1 Total Games',
+                 selection_name='Over 12',line=12,odds=1.9)
+    db.execute("""UPDATE prop_tracker SET line=12, selection='Over 12', market_key='player_total_games_1_12',
+        feed_line=12, feed_selection_name='Over 12', pricing_evidence_json=?""",
+        (json.dumps(dict(version=1, quote=quote)),))
+    for _ in range(2):
+        out = settle_props(db, '2026-06-02')
+        assert out['graded'] == 0 and len(out['needs_review_prop_ids']) == 1
+        assert tuple(db.execute('SELECT result_status, actual_value, profit_loss_units FROM prop_tracker').fetchone()) == ('PENDING',None,None)
+
+
+def test_featured_first_contract_survives_a_later_tracker_price(db):
+    from tennis_wc.settle.props import settle_props
+    db.execute("DELETE FROM match_results WHERE source_provider='b'")
+    pid = db.execute('SELECT id FROM prop_tracker').fetchone()[0]
+    db.execute("""INSERT INTO featured_picks(prop_id, match_id, match_date, rank, run_label, market_key,
+        selection, feed_market_name, feed_selection_name, start_time_utc, odds, featured_at)
+        VALUES (?,1,'2026-06-01',1,'early','player_total_games_1_10.5','Over 10.5','P2 Total Games',
+        'Over 10.5','2026-06-01T12:00:00Z',1.92,'2026-06-01T09:00:00Z')""", (pid,))
+    for _ in range(2):
+        result = settle_props(db, '2026-06-02')
+        assert result['graded'] == 0 and result['needs_review_prop_ids'] == [pid]
+
+
+def test_original_and_refreshed_labels_can_describe_the_same_contract(db):
+    from tennis_wc.settle.props import settle_props
+    db.execute("DELETE FROM match_results WHERE source_provider='b'")
+    pid = db.execute('SELECT id FROM prop_tracker').fetchone()[0]
+    db.execute("""INSERT INTO featured_picks(prop_id, match_id, match_date, rank, run_label, market_key,
+        selection, feed_market_name, feed_selection_name, start_time_utc, odds, featured_at)
+        VALUES (?,1,'2026-06-01',1,'early','player_total_games_1_10.5','Over 10.5','P1 Total Games 10.5',
+        'Over 10.5','2026-06-01T12:00:00Z',1.92,'2026-06-01T09:00:00Z')""", (pid,))
+    original = dict(db.execute('SELECT * FROM prop_tracker').fetchone())
+    frozen = json.loads(original['pricing_evidence_json'])
+    frozen['quote']['market_name'] = 'P2 Total Games'
+    original['pricing_evidence_json'] = json.dumps(frozen)
+    db.execute('UPDATE featured_picks SET frozen_evidence_json=?',
+               (json.dumps({'prop': original}),))
+    assert settle_props(db, '2026-06-02')['needs_review_prop_ids'] == [pid]
+    db.execute('UPDATE featured_picks SET frozen_evidence_json=NULL')
+    assert settle_props(db, '2026-06-02')['graded'] == 1
+
+
+def test_late_result_cannot_reopen_an_unverified_void(db):
+    from tennis_wc.settle.props import settle_props
+    db.execute("DELETE FROM match_results WHERE source_provider='b'")
+    db.execute("UPDATE prop_tracker SET result_status='VOID', profit_loss_units=0, pricing_evidence_json=NULL")
+    assert settle_props(db, '2026-06-25')['revived_from_void'] == 0
+    assert db.execute('SELECT result_status FROM prop_tracker').fetchone()[0] == 'VOID'
+
+
+def test_under_handicap_grades_the_opponent_on_the_subjects_margin(db):
+    from tennis_wc.settle.props import settle_props
+    db.execute("DELETE FROM match_results WHERE source_provider='b'")
+    quote = dict(match_id=1, market_key='game_handicap', market_name='Game Handicap',
+                 selection_name='P2 +6.5', line=6.5, odds=1.9)
+    db.execute("""UPDATE prop_tracker SET market_key='player_game_handicap_6.5', prop_scope='player_game_margin',
+        line=6.5, side='under', selection='P2 (+6.5)', feed_market_key='game_handicap',
+        feed_market_name='Game Handicap', feed_selection_name='P2 +6.5', feed_line=6.5, pricing_evidence_json=?""",
+        (json.dumps(dict(version=1,quote=quote)),))
+    assert settle_props(db, '2026-06-02')['graded'] == 1
+    assert tuple(db.execute('SELECT result_status,actual_value FROM prop_tracker').fetchone()) == ('WON',5.0)
+
+
+def test_handicap_preserves_accented_player_identity_at_pricing_and_settlement(db):
+    from tennis_wc.pricing.quotes import spreads
+    from tennis_wc.settle.props import settle_props
+
+    db.execute("DELETE FROM match_results WHERE source_provider='b'")
+    db.execute("UPDATE players SET name='Jan Kumstát' WHERE id=1")
+    quote = dict(match_id=1, market_key='game_handicap', market_name='Game Handicap',
+                 selection_name='Jan Kumstat +2.5', line=2.5, odds=1.9)
+    pair = [quote, dict(quote, selection_name='P2 -2.5', line=-2.5)]
+    db.execute("""UPDATE prop_tracker SET market_key='player_game_handicap_2.5',
+        prop_scope='player_game_margin', side='over', line=-2.5, selection='Jan Kumstat (+2.5)',
+        feed_market_key='game_handicap', feed_market_name='Game Handicap',
+        feed_selection_name='Jan Kumstat +2.5', feed_line=2.5, pricing_evidence_json=?""",
+               (json.dumps(dict(version=1, quote=quote)),))
+    for opponent, expected in [('Jan Kumstat', 0), ('P2', 1)]:
+        db.execute('UPDATE players SET name=? WHERE id=2', (opponent,))
+        assert len(spreads(pair, dict(a_name='Jan Kumstát', b_name=opponent),
+                           'player_game_handicap')) == expected
+        result = settle_props(db, '2026-06-02')
+        assert result['graded'] == expected
+        assert len(result['needs_review_prop_ids']) == 1 - expected
+    assert settle_props(db, '2026-06-02')['graded'] == 0
+
+
+def test_frozen_player_id_requires_the_recorded_merge_on_the_same_side(db):
+    from tennis_wc.sources.identity import ensure_identity_schema
+    from tennis_wc.settle.props import settle_props
+
+    ensure_identity_schema(db)
+    db.execute("DELETE FROM match_results WHERE source_provider='b'")
+    db.execute("UPDATE players SET name='Yexin Ma', tour='WTA' WHERE id=1")
+    db.execute("""INSERT INTO players(id,name,tour,source_provider,created_at,updated_at,canonical_player_id)
+        VALUES (3,'YeXin Ma','UNKNOWN','test','now','now',1)""")
+    db.execute("""INSERT INTO player_aliases(alias_norm,canonical_player_id,source)
+                  VALUES ('yexin ma',1,'merge')""")
+    original = dict(db.execute('SELECT * FROM prop_tracker').fetchone())
+    evidence = json.loads(original['pricing_evidence_json'])
+    evidence['quote']['market_name'] = 'YeXin Ma Total Games'
+    evidence['fixture'] = dict(id=1, player_a_id=3, player_b_id=2)
+    db.execute("UPDATE prop_tracker SET feed_market_name=?, pricing_evidence_json=?",
+               (evidence['quote']['market_name'], json.dumps(evidence)))
+    original = dict(db.execute('SELECT * FROM prop_tracker').fetchone())
+    original['subject_player_id'] = 3  # frozen before the identity merge updated the ledger
+    db.execute("""INSERT INTO featured_picks(prop_id,match_id,match_date,rank,run_label,market_key,selection,
+        feed_market_name,feed_selection_name,start_time_utc,odds,featured_at,frozen_evidence_json)
+        SELECT id,match_id,match_date,1,'early',market_key,selection,feed_market_name,feed_selection_name,
+        '2026-06-01T12:00:00Z',decimal_odds,recorded_at,? FROM prop_tracker""",
+               (json.dumps({'prop': original}),))
+    assert settle_props(db, '2026-06-02')['needs_review_prop_ids'] == [original['id']]
+    db.execute("""INSERT INTO player_merge_log(canonical_player_id,canonical_name,duplicate_id,duplicate_name,merged_at)
+                  VALUES (1,'Yexin Ma',3,'YeXin Ma','2026-06-02T00:00:00Z')""")
+    swapped = dict(evidence, fixture=dict(id=1, player_a_id=2, player_b_id=3))
+    db.execute("UPDATE prop_tracker SET pricing_evidence_json=?", (json.dumps(swapped),))
+    assert settle_props(db, '2026-06-02')['needs_review_prop_ids'] == [original['id']]
+    db.execute("UPDATE prop_tracker SET pricing_evidence_json=?", (json.dumps(evidence),))
+    assert settle_props(db, '2026-06-02')['graded'] == 1
+    assert settle_props(db, '2026-06-02')['graded'] == 0

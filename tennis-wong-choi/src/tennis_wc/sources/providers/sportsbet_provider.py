@@ -6,6 +6,7 @@ import logging
 from zoneinfo import ZoneInfo
 
 from tennis_wc.config import get_settings
+from tennis_wc.model.features.market import decimal_price
 
 from .http import get_json, post_json
 from .odds_provider_base import OddsProvider
@@ -213,6 +214,11 @@ class SportsbetOddsProvider(OddsProvider):
         if not home_market or not away_market:
             return dropped("selection_name_did_not_match_either_team")
 
+        home_price = decimal_price(home_market.get("odds"))
+        away_price = decimal_price(away_market.get("odds"))
+        if home_price is None or away_price is None:
+            return dropped("invalid_decimal_odds")
+
         # Snapshot time is when we observed the quote, not when the book last changed it.
         timestamp = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace('+00:00','Z')
         return [
@@ -223,8 +229,8 @@ class SportsbetOddsProvider(OddsProvider):
                 "player_b_name": str(team_names.get("away_team") or '').strip(),
                 "source_updated_at": fixture.get("last_updated_at") or home_market.get("last_updated_at"),
                 "bookmaker": self.bookmaker_name,
-                "player_a_odds": float(home_market["odds"]),
-                "player_b_odds": float(away_market["odds"]),
+                "player_a_odds": home_price,
+                "player_b_odds": away_price,
                 "player_a_open_odds": home_market.get("start_price"),
                 "player_b_open_odds": away_market.get("start_price"),
                 "timestamp": timestamp,

@@ -1,8 +1,8 @@
 """Fetch match results into ``match_results``.
 
 Sources, in order: the composite provider (ESPN) for the date and its two
-neighbours, a resolver for fixtures still without a result, TennisMyLife and
-TennisExplorer (ITF/low tiers). Each source's facts are stored as their own
+neighbours, a resolver for fixtures still without a result and TennisMyLife.
+Each source's facts are stored as their own
 rows; ``store.results`` decides when sources disagree.
 """
 from __future__ import annotations
@@ -69,16 +69,6 @@ def fetch_results_for_date(match_date: str) -> dict:
         tennis_my_life = ingest_tennismylife_results(match_date)
     except Exception as exc:
         tennis_my_life = {"error": type(exc).__name__, "results_imported": 0}
-    # ITF / UTR / Challenger: no other wired source publishes them, so without
-    # this every prop on those tiers stays PENDING and never becomes evidence.
-    try:
-        from tennis_wc.sources.ingest_tennisexplorer import (
-            ingest_tennisexplorer_results,
-        )
-
-        tennis_explorer = ingest_tennisexplorer_results(match_date)
-    except Exception as exc:
-        tennis_explorer = {"error": type(exc).__name__, "imported": 0}
     output = {
         "provider": getattr(provider, "provider_name", "unknown"),
         "rows_seen": len(target_rows),
@@ -92,7 +82,6 @@ def fetch_results_for_date(match_date: str) -> dict:
         "error": provider_error,
         "resolver": resolver,
         "tennismylife": tennis_my_life,
-        "tennisexplorer": tennis_explorer,
     }
     try:
         output['source_observations'] = _source_observations(match_date, output, utc_now(), lookup_failed=lookup_failed)
@@ -142,6 +131,8 @@ def _source_observations(target_date: str, result: dict, observed_at: str, *, lo
         ('tennismylife_results', 'tennismylife', 'rows_seen', 'results_imported'),
         ('tennisexplorer_results', 'tennisexplorer', 'rows_parsed', 'imported'),
     ):
+        if key == 'tennisexplorer' and key not in result:
+            continue  # retired; old observations remain readable
         value = result.get(key)
         if not isinstance(value, dict):
             append(source, target_date, 'target', 'unknown')

@@ -287,3 +287,46 @@ def test_backfill_upsert_only_moves_meta_changed_at_when_values_change(tmp_path,
     with get_connection() as conn:
         r = conn.execute("SELECT * FROM tournament_levels WHERE source_provider='curated_tournament_metadata'").fetchone()
         assert r['surface'] == 'Clay' and r['meta_changed_at'] == '2026-11-23T12:00:00Z'
+
+
+def test_explicit_decision_does_not_take_live_positional_fallback(tmp_path, monkeypatch):
+    import json
+    from tennis_wc.model.features.feature_builder import assemble_match_feature_snapshot
+    from tennis_wc.store.db import get_connection
+    from tennis_wc.store.migrations import init_db
+    configure_test_db(tmp_path, monkeypatch)
+    init_db()
+    with get_connection() as c:
+        c.executescript("""
+            INSERT INTO players(id,name,tour,source_provider,created_at,updated_at) VALUES
+              (1,'Ann Smith','ATP','t','2025','2025'),(2,'Ben Chan','ATP','t','2025','2025');
+            INSERT INTO tournaments(id,name,tour,source_provider,external_id,created_at,updated_at)
+              VALUES (1,'ATP Test','ATP','t','x','2025','2025');
+            INSERT INTO tournament_levels(tournament_id,tour,level,surface,source_provider,raw_response_id,created_at,updated_at)
+              VALUES (1,'ATP','CHALLENGER','hard','t',0,'2025','2025');
+            INSERT INTO matches(id,provider_match_id,tour,match_date,tournament_id,player_a_id,player_b_id,
+              round,source_provider,created_at,updated_at,start_time_utc)
+              VALUES (1,'1','ATP','2026-12-01',1,1,2,'R32','t','2025','2025','2026-12-01T10:00:00Z');
+        """)
+        for rid, hour, a, b in [(1, '07', 1.5, 2.6), (2, '09', 4.0, 1.3), (3, '11', 8.0, 1.1)]:
+            stamp = f'2026-12-01T{hour}:00:00Z'
+            raw = dict(event_id='1',player_a_name='Ann Smith',player_b_name='Ben Chan',player_a_odds=a,player_b_odds=b)
+            c.execute("""INSERT INTO raw_api_responses(id,provider_name,endpoint,request_url_hash,request_params_json,
+                      response_json,status_code,fetched_at,created_at) VALUES (?,'sportsbet','/odds','x','{}',?,200,?,?)""",
+                      (rid,json.dumps(raw),stamp,stamp))
+            c.execute("""INSERT INTO odds_snapshots(event_id,match_id,bookmaker,market,player_a_odds,player_b_odds,
+                      source_provider,raw_response_id,fetched_at,created_at) VALUES ('1',1,'Sportsbet','match_winner',?,?,'sportsbet',?,?,?)""",
+                      (a,b,rid,stamp,stamp))
+    for _ in range(2):
+        snapshot, _ = assemble_match_feature_snapshot(1, as_of='2026-12-01T08:00:00Z')
+        assert snapshot['market']['player_a_odds']['value'] == 1.5
+    assert assemble_match_feature_snapshot(1)[0]['market']['player_a_odds']['value'] == 8.0
+    from tennis_wc.store.markets import record_market_capture
+    with get_connection() as c:
+        record_market_capture(c, 1, {"event_id":"1", "bookmaker":"Sportsbet", "listed":False},
+                              "sportsbet", 4, "2026-12-01T08:30:00Z", "market_odds_snapshots")
+    assert assemble_match_feature_snapshot(1, as_of='2026-12-01T08:00:00Z')[0]['market']['player_a_odds']['value'] == 1.5
+    assert assemble_match_feature_snapshot(1, as_of='2026-12-01T08:31:00Z')[0]['market']['errors']
+    with get_connection() as c:
+        c.execute("UPDATE matches SET fixture_status='NOT_LISTED' WHERE id=1")
+    assert assemble_match_feature_snapshot(1, as_of='2026-12-01T08:00:00Z')[0]['market']['errors']

@@ -33,9 +33,11 @@ def db(tmp_path, monkeypatch):
         side="over", prop_scope="player_games", subject_player_id=1,
         decimal_odds=1.9, model_prob=0.7, model_prob_raw=0.7, temper_strength=0.9,
         market_prob_fair=0.5, blended_prob=0.6, edge=0.1, ev=0.14,
-        predicted_mean=12, stake_units=1, is_value=True, feed_market_key=None,
-        feed_market_name=None, feed_selection_name=None, feed_line=None,
-        pricing_evidence_json='{"version": 1, "source_quality": 0.9}')], "2026-06-01T09:00:00Z")
+        predicted_mean=12, stake_units=1, is_value=True, feed_market_key="total_games",
+        feed_market_name="P1 Total Games", feed_selection_name="Over 10.5", feed_line=10.5,
+        pricing_evidence_json=json.dumps({"version": 1, "source_quality": 0.9, "quote": {
+            "match_id": 1, "market_key": "total_games", "market_name": "P1 Total Games",
+            "selection_name": "Over 10.5", "line": 10.5, "odds": 1.9}}))], "2026-06-01T09:00:00Z")
     conn.execute("UPDATE prop_tracker SET is_point_in_time=1,recorded_at='2026-06-01T09:00:00Z'")
     conn.commit()
     yield conn

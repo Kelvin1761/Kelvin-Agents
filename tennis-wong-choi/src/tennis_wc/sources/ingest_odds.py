@@ -5,6 +5,7 @@ import re
 import logging
 from zoneinfo import ZoneInfo
 
+from tennis_wc.model.features.market import decimal_price
 from tennis_wc.store.db import get_connection
 from tennis_wc.sources.event_identity import direct_event_response_issue
 from tennis_wc.sources.entity_mapping import PlayerIdentityConflict, get_or_create_player, upsert_tournament
@@ -191,7 +192,7 @@ def _insert_market_odds(conn, row: dict, match_id: int | None, provider_name: st
     ]
     for market in markets:
         for selection in market.get("selections", []):
-            odds = selection.get("odds")
+            odds = decimal_price(selection.get("odds"))
             selection_name = selection.get("selection_name")
             if odds is None or not selection_name:
                 continue
@@ -338,10 +339,10 @@ def _oriented_positional_odds(conn, match_id: int | None, row: dict, *, swapped:
     fires on 1 match of 2,046 -- but a wrong number stored is a wrong number
     someone eventually reads.
     """
-    a = row.get("player_a_odds")
-    b = row.get("player_b_odds")
-    a_open = row.get("player_a_open_odds")
-    b_open = row.get("player_b_open_odds")
+    a = decimal_price(row.get("player_a_odds"))
+    b = decimal_price(row.get("player_b_odds"))
+    a_open = decimal_price(row.get("player_a_open_odds"))
+    b_open = decimal_price(row.get("player_b_open_odds"))
     if swapped is not None:
         return (b, a, b_open, a_open) if swapped else (a, b, a_open, b_open)
     if match_id is None:

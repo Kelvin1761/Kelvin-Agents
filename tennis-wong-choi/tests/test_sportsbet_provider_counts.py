@@ -170,3 +170,13 @@ def test_multiple_prices_for_one_player_are_not_arbitrarily_chosen():
                       'Frances Tiafoe':_market('Frances Tiafoe',1.75)}}
     assert provider._normalise_wagerwise_fixture(_fixture(),body,drops)==[]
     assert drops['selection_name_ambiguous']==1
+
+
+@pytest.mark.parametrize('invalid', ['0.00', 'Infinity', 'n/a'])
+def test_bad_wagerwise_quote_reported_per_fixture(invalid):
+    from collections import Counter
+    drops = Counter()
+    body = {'odds_data': {'Learner Tien': _market('Learner Tien', invalid),
+                          'Frances Tiafoe': _market('Frances Tiafoe', 1.75)}}
+    assert _provider()._normalise_wagerwise_fixture(_fixture(), body, drops) == []
+    assert drops == {'invalid_decimal_odds': 1}

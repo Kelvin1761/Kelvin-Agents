@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from tennis_wc.model.segment_risk import apply_segment_risk, segment_risk
 from tennis_wc.config import get_settings
-from tennis_wc.model.features.market import implied_probability, remove_vig_two_way
+from tennis_wc.model.features.market import decimal_price, implied_probability, remove_vig_two_way
 from tennis_wc.model.match import predict_match_probability
 
 
@@ -30,6 +30,10 @@ def price_match_snapshot(snapshot: dict) -> dict:
     model = predict_match_probability(snapshot)
     odds_a, odds_b = _market_odds(snapshot)
     market_errors = list(snapshot.get("market", {}).get("errors") or [])
+    if odds_a is not None and odds_b is not None and not market_errors:
+        odds_a, odds_b = decimal_price(odds_a), decimal_price(odds_b)
+        if odds_a is None or odds_b is None:
+            market_errors.append("invalid_decimal_odds")
     if odds_a is None or odds_b is None or market_errors:
         return {
             "model": model,

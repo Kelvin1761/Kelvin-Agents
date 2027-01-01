@@ -81,6 +81,35 @@ def db(tmp_path, monkeypatch):
 META = {"a_name": "Ben Shelton", "b_name": "Karen Khachanov"}
 
 
+def test_i578_production_baseline_coverage(db):
+    """Revisit EXP-20270102-02 when a new format or match-total pricer goes live."""
+    from tennis_wc.pricing.families import family_for_market
+    from tennis_wc.pricing.props import price_date
+    from tennis_wc.pricing.quotes import rows_for_date, two_way
+
+    now = f"{DATE}T07:30:00Z"
+    db.execute("""UPDATE predictions SET pricing_json='{"pricing":{"model":{}}}'
+                  WHERE match_id=60""")
+    paired = two_way(rows_for_date(db, DATE))
+    assert {"under", "over"} <= paired["total_games", "Match Total Games", 22.5].keys()
+    ordinary = price_date(db, DATE, now)
+    assert {family_for_market(r["market_key"]) for r in ordinary} == {
+        "player_total_games", "player_set_handicap", "player_game_handicap",
+    }
+    assert price_date(db, DATE, now) == ordinary
+    assert price_date(db, "2026-10-09", now) == []
+
+    db.execute("""INSERT INTO tournament_levels
+        (tournament_id,tour,level,surface,source_provider,raw_response_id,created_at,updated_at)
+        VALUES (1,'ATP','GRAND_SLAM','Hard','mock',0,'then','then')""")
+    assert price_date(db, DATE, now) == []
+    db.execute("UPDATE matches SET round='Q3' WHERE id=60")
+    qualifying = price_date(db, DATE, now)
+    assert {r["market_key"] for r in qualifying} == {r["market_key"] for r in ordinary}
+    db.execute("UPDATE matches SET fixture_status='DISPUTED' WHERE id=60")
+    assert price_date(db, DATE, now) == []
+
+
 def _row(key, name, sel, line, odds):
     return {"match_id": 60, "market_key": key, "market_name": name,
             "selection_name": sel, "line": line, "odds": odds}
@@ -227,3 +256,30 @@ def test_suspended_group_selections_are_not_prices():
         300, "Set Handicap",
         [("Ben Shelton -1.5", 2.2, "A"), ("Karen Khachanov +1.5", 1.65, "S")]))
     assert market is None, "one live selection is not a two-way market"
+
+
+@pytest.mark.parametrize("defect", ["period", "integer", "zero"])
+def test_date_pricing_skips_unsupported_contracts_and_broken_quote_pairs(db, defect):
+    from tennis_wc.pricing.props import price_date
+
+    now = '2026-10-09T23:00:00Z'
+    sql = """INSERT INTO market_odds_snapshots (event_id, match_id, bookmaker, market_key,
+        market_name, selection_name, line, odds, source_provider, raw_response_id, fetched_at, created_at)
+        VALUES ('E60',60,'sportsbet',?,?,?,?,?,'sportsbet',0,?,?)"""
+    def add(key, market, selections):
+        db.executemany(sql, [(key, market, sel, line, odds, now, now) for sel, line, odds in selections])
+
+    def keys():
+        return {r['market_key'] for r in price_date(db, DATE, now)}
+
+    db.execute("""UPDATE predictions SET pricing_json='{"pricing":{"model":{}}}'""")
+    normal = keys()
+    assert {'player_game_handicap_3.5', 'player_total_games_1_12.5'} <= normal
+    if defect == "period":
+        for name in ('2nd Set Game Handicap', 'Game Handicap (Second Set)', 'Unknown Handicap'):
+            add('game_handicap', name, [('Ben Shelton +2.5', 2.5, 1.9), ('Karen Khachanov -2.5', -2.5, 1.9)])
+    elif defect == "integer":
+        add('total_games', 'Ben Shelton Total Games', [('Over 13', 13, 1.9), ('Under 13', 13, 1.9)])
+    else:
+        add('game_handicap', 'Game Handicap', [('Ben Shelton +4.5', 4.5, 0), ('Karen Khachanov -4.5', -4.5, 1.9)])
+    assert keys() == keys() == normal

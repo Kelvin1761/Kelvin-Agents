@@ -188,3 +188,58 @@ def test_other_id_of_the_same_match_counts_even_days_apart(conn):
     assert clean_prematch_prices(conn, '2026-12-01', '2026-12-01') == ({}, {'in_play': 1})
     conn.execute('UPDATE match_results SET winner_player_id=2 WHERE match_id=2')
     assert clean_prematch_prices(conn, '2026-12-01', '2026-12-01') == ({}, {'disputed': 1})
+
+
+def test_replay_only_uses_a_verified_price_available_at_decision(conn):
+    from tennis_wc.model.features import feature_builder as fb
+
+    from tennis_wc.store.markets import ensure_market_captures
+    ensure_market_captures(conn)
+    conn.execute('CREATE TABLE fixture_observations(match_id INTEGER,fixture_json TEXT,observed_at TEXT)')
+    conn.execute('ALTER TABLE odds_snapshots ADD COLUMN created_at TEXT')
+    conn.execute('ALTER TABLE raw_api_responses ADD COLUMN created_at TEXT')
+    conn.execute('ALTER TABLE raw_api_responses ADD COLUMN fetched_at TEXT')
+    conn.execute("ALTER TABLE raw_api_responses ADD COLUMN provider_name TEXT DEFAULT 'sportsbet'")
+    conn.execute("ALTER TABLE raw_api_responses ADD COLUMN endpoint TEXT DEFAULT '/odds'")
+    conn.execute("INSERT INTO matches VALUES (1,'2026-12-01',1,2,'2026-12-01T10:00:00Z','ACTIVE',NULL)")
+    raw = dict(event_id='1', player_a_name='Anna Smith', player_b_name='Mia Jones',
+               player_a_odds=1.5, player_b_odds=2.6)
+    t = '2026-12-01T07:00:00Z'
+    conn.execute('INSERT INTO raw_api_responses(id,response_json,created_at,fetched_at) VALUES (1,?,?,?)', (json.dumps(raw), t, t))
+    conn.execute("INSERT INTO odds_snapshots VALUES (1,'1',1,'Sportsbet','match_winner',1.5,2.6,1,?,?)", (t,t))
+    def replay(clock):
+        return fb._replay_market(conn, 1, '2026-12-01', clock)
+    assert replay('2026-12-01T06:59:59Z')['errors']
+    assert replay(t)['errors']
+    decision = '2026-12-01T18:00:01+11:00'
+    good = replay(decision)
+    assert good['errors'] == [] and good['player_a_odds']['value'] == 1.5
+    conn.execute("INSERT INTO odds_snapshots VALUES (2,'1',1,'Sportsbet','match_winner',5,1.1,1,?,?)",
+                 ('2026-12-01T10:01:00Z', '2026-12-01T10:01:00Z'))
+    assert replay(decision) == good
+    for col in ('odds_snapshots.created_at', 'raw_api_responses.fetched_at', 'raw_api_responses.created_at'):
+        table, field = col.split('.')
+        conn.execute(f"UPDATE {table} SET {field}='2026-12-01T07:01:00Z' WHERE id=1")
+        assert replay(decision)['errors']
+        conn.execute(f'UPDATE {table} SET {field}=? WHERE id=1', (t,))
+    for clock in ('not a time', '2026-12-01T07:30:00', '2026-12-01T10:00:00Z'):
+        assert replay(clock)['errors']
+    conn.execute("UPDATE odds_snapshots SET player_a_odds=2.6,player_b_odds=1.5 WHERE id=1")
+    assert replay(decision)['errors']
+    conn.execute('DELETE FROM raw_api_responses')
+    assert replay(decision)['errors']
+
+
+def test_verified_opening_price_survives_lossless_receipt_compaction(conn, monkeypatch):
+    from tennis_wc.store.payload_archive import compact_payloads
+
+    add(conn, 1)
+    before = only(conn)
+    assert before[0][1]['a'] == 1.5
+    compact_payloads(conn, 'raw_response', 'id=?', (1,))
+    assert only(conn) == before
+    from tennis_wc.select import clean_price
+    def unreadable(*args):
+        raise clean_price.PayloadArchiveError("missing retained body")
+    monkeypatch.setattr(clean_price, "read_payload", unreadable)
+    assert only(conn) == ({}, {"no_raw": 1})

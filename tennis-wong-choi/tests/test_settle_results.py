@@ -317,9 +317,9 @@ def test_invalid_provider_shapes_are_failed_attempts_and_keep_fallbacks(monkeypa
         p.response = invalid
         out = results.fetch_results_for_date('2026-01-02')
         assert calls[-1] == [{'won': True}] and out['error'] == 'TypeError'
-        assert out['tennismylife']['error'] == 'TimeoutError' and out['tennisexplorer']['imported'] == 2
+        assert out['tennismylife']['error'] == 'TimeoutError' and 'tennisexplorer' not in out
         assert [o['state'] for o in out['source_observations']] == [
-            'nonempty','failed','failed','failed','nonempty']
+            'nonempty','failed','failed','failed']
         assert out['source_observations'][0]['discarded_rows'] == 0
         evidence = _result_fetch_diagnostic(out)
         assert evidence['source_errors'] == 5 and evidence['state'] == 'source_error'
@@ -410,3 +410,23 @@ def test_unmatched_counts_only_target_day_imports(monkeypatch):
         out = results.fetch_results_for_date('2026-01-02')
         assert out['imported'] == 1
         assert out['unmatched'] == 1
+
+
+def test_retired_tennisexplorer_not_fetched_for_result_retries(monkeypatch):
+    from tennis_wc.settle import results
+    from tennis_wc.sources import ingest_tennismylife, ingest_tennisexplorer
+
+    class Provider:
+        provider_name = 'composite'
+        def fetch_historical_matches(self, start, end):
+            return []
+
+    calls = []
+    monkeypatch.setattr(results, 'get_tennis_provider', lambda: Provider())
+    monkeypatch.setattr(results, '_store_result_rows', lambda *args: 0)
+    monkeypatch.setattr(results, '_resolve_pending_match_results', lambda *args: {})
+    monkeypatch.setattr(ingest_tennismylife, 'ingest_tennismylife_results', lambda day: {})
+    monkeypatch.setattr(ingest_tennisexplorer, 'ingest_tennisexplorer_results', lambda day: calls.append(day) or {})
+    for day in ('2026-12-16', '2026-12-16', '2026-12-17'):
+        results.fetch_results_for_date(day)
+    assert calls == []

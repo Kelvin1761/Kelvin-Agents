@@ -9,13 +9,14 @@ from pathlib import Path
 from typing import NamedTuple
 
 import nba_market_ledger as ledger
+import nba_production_context
 from nba_featured_shadow_record import _sealed_tips
 from nba_daily_auto import nba_ou_sgm, nba_ou_sgm_ladbrokes
 from nba_daily_auto.nba_sgm_edge import _atomic_rows, _eligible_21_snapshot
 from services import nba_tracking
 from shared_wong_choi.schedule_policy import jobs_for
 from shared_wong_choi.scheduler_runtime import LockSpec, lease
-from wongchoi_paths import prediction_snapshot_dir
+from wongchoi_paths import control_state_root, prediction_snapshot_dir
 
 
 WINDOW = timedelta(minutes=16)
@@ -121,15 +122,24 @@ def record(day, folder, analysis, log, *, clock, fetch):
     now = clock().astimezone(timezone.utc)
     partition = ledger.ledger_path(ledger.ledger_root(), day).parent / 'closing' / day
     due = {}
+    expired = {}
+    context = None
     for manifest_path in sorted(root.glob('*/manifest.json')):
         snapshot = manifest_path.parent
         if snapshot.name.startswith('.'):
             continue
         try:
             eligible = _eligible_21_snapshot(day, snapshot, now=now, require_current_in_window=False)
-            if not eligible:
-                continue
-            manifest = eligible[0]
+            if eligible:
+                manifest, created = eligible[:2]
+            else:
+                # A slow production run can seal after 22:00. Require the actual
+                # closed slot receipt to bind this freeze before observing its book.
+                manifest = json.loads(manifest_path.read_bytes())
+                created = ledger._aware(manifest.get('created_at'))
+                if (manifest.get('snapshot_role') != 'production' or manifest.get('target_date') != day
+                        or not created or created > now):
+                    continue
             if manifest.get('sport') != 'nba' or manifest.get('append_only') is not True:
                 raise ValueError('not_a_sealed_nba_snapshot')
             seal = _sealed_tips(snapshot, manifest)
@@ -137,6 +147,7 @@ def record(day, folder, analysis, log, *, clock, fetch):
         except (OSError, KeyError, TypeError, ValueError) as exc:
             log.step('closing_prices', 'skipped', snapshot=snapshot.name, reason=str(exc))
             continue
+        games = {}
         for tag in sorted(tags):
             try:
                 game = seal['games'][tag]
@@ -149,11 +160,30 @@ def record(day, folder, analysis, log, *, clock, fetch):
                         or tip.astimezone(ledger.SYDNEY).date().isoformat() != day):
                     raise ValueError('inconsistent_game_identity_or_tip')
                 tip = tip.astimezone(timezone.utc)
-                if now < tip <= now + WINDOW and not (partition / f'{tag}.jsonl').exists():
+                output = partition / f'{tag}.jsonl'
+                if (created < tip <= now + WINDOW and not output.exists()
+                        and (tip > now or not output.with_suffix('.missed.json').exists())):
                     phase = (manifest.get('season_context') or {}).get('season_phase')
-                    due[snapshot.name, tag] = Game(event_id, tip, book_tip, phase)
+                    games[snapshot.name, tag] = Game(event_id, tip, book_tip, phase)
             except (KeyError, ValueError, TypeError) as exc:
                 log.step('closing_prices', 'skipped', game=tag, reason=str(exc))
+        if games and not eligible:
+            if context is None:
+                context = nba_production_context.collect(day, control_state_root(), log.path.parent, folder, now)
+            if context['status'] != 'context_available' or not any(
+                    str(snapshot) in run['snapshot_paths']
+                    and ledger._aware(run['started_at']) <= created <= ledger._aware(run['completed_at'])
+                    for run in context['run_context']):
+                log.step('closing_prices', 'skipped', snapshot=snapshot.name, reason='production_run_unverified')
+                continue
+        for key, game in games.items():
+            if game.tip > now:
+                due[key] = game
+            else:
+                expired[key] = game
+    # An outstanding coverage check must not delay or change a live book capture.
+    if not due:
+        due = expired
     if not due:
         return
     if _fetch_budget(now, now + WINDOW) <= 0:
@@ -175,6 +205,14 @@ def record(day, folder, analysis, log, *, clock, fetch):
                     log.step('closing_prices', 'skipped', game=tag, reason='capture_in_progress')
                     continue
                 if output.exists():
+                    continue
+                if due[sid, tag].tip <= now:
+                    missed = output.with_suffix('.missed.json')
+                    if not missed.exists():
+                        _atomic_rows(missed, [dict(target_date=day, game_tag=tag, snapshot_id=sid,
+                                                   event_id=due[sid, tag].event_id, tip_off=due[sid, tag].tip.isoformat(),
+                                                   checked_at=now.isoformat(), reason='capture_window_passed')])
+                        log.step('closing_prices', 'missed', game=tag, snapshot=sid)
                     continue
                 count = _capture(day, tag, due[sid, tag], sid, output, clock, fetch)
             if count:

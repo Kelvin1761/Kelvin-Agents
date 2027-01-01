@@ -11,17 +11,42 @@ import re
 from collections import Counter
 
 from tennis_wc.pricing.families import family_for_market
+from tennis_wc.sources.name_matching import normalise_player_name
 from tennis_wc.store.markets import current_market_clause
 
 _LOGGER = logging.getLogger(__name__)
 
-_BRACKETED_HANDICAP = re.compile(r"\s*\([+-]?\d+(?:\.\d+)?\)\s*$")
-_TRAILING_HANDICAP = re.compile(r"\s+[+-]\d+(?:\.\d+)?\s*$")
+_BRACKETED_HANDICAP = re.compile(r"\s*\(([+-]?\d+(?:\.\d+)?)\)\s*$")
+_TRAILING_HANDICAP = re.compile(r"\s+([+-]\d+(?:\.\d+)?)\s*$")
 FIRST_SET_MATCH_KEYS = ("to_win_1st_set_and_win_match", "to_lose_1st_set_and_win_match")
 
 
-def norm(name: str) -> str:
-    return re.sub(r"[^a-z0-9]", "", (name or "").lower())
+_PLAYER_NAME_IN_MARKET = {
+    "player_total_games": r"^(.*?)\s+total games(?:\s+\d|$)",
+    "player_win_a_set": r"^(.*?)\s+to win at least (?:one|1) set",
+}
+
+
+def named_player(meta, market_name: str, family: str) -> tuple[int | None, str]:
+    from tennis_wc.sources.ingest_odds import selection_side_for
+
+    match = re.search(_PLAYER_NAME_IN_MARKET[family], market_name.strip(), re.I)
+    who = match.group(1).strip() if match else ""
+    if not who:
+        return None, ""
+    side = selection_side_for(meta["a_name"], meta["b_name"], who)
+    if side == "player_a":
+        return meta["player_a_id"], meta["a_name"]
+    if side == "player_b":
+        return meta["player_b_id"], meta["b_name"]
+    return None, ""
+
+
+def half_line(value) -> bool:
+    try:
+        return abs(abs(float(value)) % 1.0 - 0.5) <= 1e-9
+    except (ValueError, TypeError, OverflowError):
+        return False
 
 
 def rows_for_date(conn, match_date: str) -> list:
@@ -63,7 +88,7 @@ def two_way(rows) -> dict:
     for r in rows:
         name = str(r["selection_name"] or "")
         low = name.lower()
-        if r["line"] is None:
+        if not half_line(r["line"]):
             continue
         side = "over" if low.startswith("over") else "under" if low.startswith("under") else None
         if side is None:
@@ -88,10 +113,12 @@ def yes_no(rows) -> dict:
     return out
 
 
-def _side(selection: str, meta) -> str | None:
-    a, b = norm(meta["a_name"]), norm(meta["b_name"])
-    s = norm(selection)
-    return "a" if s == a else "b" if s == b else None
+def quote_side(selection: str, meta) -> str | None:
+    # Retain the feed's punctuation/spacing variants, including diacritics.
+    name = normalise_player_name(selection).replace(" ", "")
+    sides = [side for side in ("a", "b")
+             if name and name == normalise_player_name(meta[f"{side}_name"]).replace(" ", "")]
+    return sides[0] if len(sides) == 1 else None
 
 
 def first_set_winner(rows, meta) -> dict:
@@ -100,7 +127,7 @@ def first_set_winner(rows, meta) -> dict:
     for row in rows:
         if family_for_market(row["market_key"], row["market_name"]) != "first_set_winner":
             continue
-        side = _side(row["selection_name"], meta)
+        side = quote_side(row["selection_name"], meta)
         if side is None:
             continue
         bucket = out.setdefault((row["market_key"], row["market_name"]), {"market_name": row["market_name"]})
@@ -117,13 +144,22 @@ def first_set_match(rows, meta) -> dict | None:
         if market_key not in FIRST_SET_MATCH_KEYS:
             continue
         raw_name = str(row["selection_name"] or "")
-        side = _side(re.sub(r"\s+yes\s*$", "", raw_name, flags=re.I), meta)
+        side = quote_side(re.sub(r"\s+yes\s*$", "", raw_name, flags=re.I), meta)
         if side is None:
             continue
         result = "win" if market_key.startswith("to_win_") else "lose"
         out[f"{side}_{result}"] = {"odds": float(row["odds"]), "selection_name": raw_name,
                                    "market_key": market_key, "market_name": str(row["market_name"] or "")}
     return out if set(out) == {"a_win", "a_lose", "b_win", "b_lose"} else None
+
+
+def spread_selection(selection):
+    """Player, signed line and whether the bookmaker used its bracketed format."""
+    bracket = _BRACKETED_HANDICAP.search(selection)
+    match = bracket or _TRAILING_HANDICAP.search(selection)
+    if not match:
+        return None, None, False
+    return selection[:match.start()].strip(), float(match[1]), bracket is not None
 
 
 def spreads(rows, meta, family: str) -> dict:
@@ -137,26 +173,21 @@ def spreads(rows, meta, family: str) -> dict:
     for row in rows:
         if family_for_market(row["market_key"], row["market_name"]) != family or row["line"] is None:
             continue
-        handicap = float(row["line"])
-        if abs(abs(handicap) % 1.0 - 0.5) > 1e-9:
+        if not half_line(row["line"]):
             continue
+        handicap = float(row["line"])
         raw_selection = str(row["selection_name"] or "")
-        if not _BRACKETED_HANDICAP.search(raw_selection):
-            player_text = _TRAILING_HANDICAP.sub("", raw_selection)
-            if player_text == raw_selection:
-                continue
-            side = _side(player_text, meta)
-            if side is None:
-                continue
+        player, _, bracketed = spread_selection(raw_selection)
+        side = quote_side(player, meta) if player else None
+        if side is None:
+            continue
+        if not bracketed:
             a_handicap = handicap if side == "a" else -handicap
             pair = unbracketed.setdefault(abs(handicap), {}).setdefault(
                 (str(row["market_name"] or ""), a_handicap),
                 {"market_name": row["market_name"], "market_key": row["market_key"]})
             pair[f"{side}_name"] = raw_selection
             pair[side] = {"odds": float(row["odds"]), "handicap": handicap}
-            continue
-        side = _side(_BRACKETED_HANDICAP.sub("", raw_selection), meta)
-        if side is None:
             continue
         bucket = out.setdefault(abs(handicap), {"market_name": row["market_name"]})
         bucket["market_name"] = row["market_name"]

@@ -115,13 +115,20 @@ def _terminal_player_id(conn, player_id: int, name: str, tour: str) -> int:
 
 def _proven_merged_source_target(conn, row, name: str, tour: str) -> int | None:
     """Accept a stale tour only with exact source names and a complete merge receipt."""
+    if normalise_player_name(str(row["entity_name"] or "")) != normalise_player_name(name):
+        return None
+    if normalise_player_name(row["name"]) != normalise_player_name(name):
+        return None
+    return proven_merge_target(conn, int(row["internal_entity_id"]), name, tour)
+
+
+def proven_merge_target(conn, original: int, name: str, tour: str) -> int | None:
+    """Resolve an old player ID only with a matching name, merge receipts and surviving alias."""
     from tennis_wc.sources.name_matching import normalise_player_name as alias_name
 
     key = normalise_player_name(name)
     tokens = alias_name(name).split()
-    if (tour not in {"ATP", "WTA"} or len(tokens) < 2 or any(len(t) < 2 for t in tokens)
-            or normalise_player_name(row["name"]) != key
-            or normalise_player_name(str(row["entity_name"] or "")) != key):
+    if tour not in {"ATP", "WTA"} or len(tokens) < 2 or any(len(t) < 2 for t in tokens):
         return None
     tables = {r[0] for r in conn.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('player_aliases','player_merge_log')"
@@ -130,7 +137,6 @@ def _proven_merged_source_target(conn, row, name: str, tour: str) -> int | None:
         return None
     if "canonical_player_id" not in {r[1] for r in conn.execute("PRAGMA table_info(players)")}:
         return None
-    original = int(row["internal_entity_id"])
     current = original
     seen: set[int] = set()
     for _ in range(16):

@@ -94,3 +94,8 @@ def test_first_set_and_match_only_stakes_a_won_first_set():
 ])
 def test_family_classification(key, name, family):
     assert family_for_market(key, name) == family
+
+
+@pytest.mark.parametrize('name', ['Game Handicap (Set 1)', 'Game Handicap - Set 1'])
+def test_unambiguous_first_set_suffix_is_still_priced(name):
+    assert family_for_market('game_handicap', name) == 'player_first_set_game_handicap'

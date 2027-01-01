@@ -442,6 +442,53 @@ def _legacy_positional_market(match_id: int) -> dict:
     }
 
 
+def _market_at_decision(conn, match_id, price, as_of: str) -> dict:
+    from tennis_wc.select.clean_price import _dt
+    from tennis_wc.sources.fixture_versions import fixture_status_at
+
+    if price is None:
+        return {"errors": ["no_verified_prematch_price"]}
+    decision = _dt(as_of)
+    if decision is None or decision >= _dt(price["start"]):
+        return {"errors": ["invalid_prematch_decision_time"]}
+    # The provider timestamp alone does not establish when a backfill became visible.
+    receipt = conn.execute("""
+        SELECT o.created_at, r.fetched_at, r.created_at AS received_at,
+               r.id, r.provider_name, r.endpoint, o.bookmaker, m.fixture_status
+        FROM odds_snapshots o JOIN raw_api_responses r ON r.id=o.raw_response_id JOIN matches m ON m.id=?
+        WHERE o.id=?""", (match_id, price["odds_id"])).fetchone()
+    if receipt is None or any(t is None or t >= decision for t in map(_dt, (
+        price["fetched_at"], receipt["created_at"], receipt["fetched_at"], receipt["received_at"]
+    ))):
+        return {"errors": ["price_not_known_before_decision"]}
+    if fixture_status_at(conn, match_id, decision, receipt["fixture_status"]) != "ACTIVE":
+        return {"errors": ["fixture_not_active_at_decision"]}
+    # An archived opening quote does not undo a later empty/withdrawn book
+    # that the decision already knew about. Captures after the decision are irrelevant.
+    capture = conn.execute("""
+        SELECT c.listed, c.raw_response_id FROM market_captures c
+        WHERE c.match_id=? AND c.source_provider=? AND lower(trim(c.bookmaker))=lower(trim(?))
+          AND c.target_table='market_odds_snapshots' AND julianday(c.captured_at)<=julianday(?)
+        ORDER BY c.id DESC LIMIT 1""", (match_id, receipt["provider_name"], receipt["bookmaker"], as_of)).fetchone()
+    if capture and (not capture["listed"] or not conn.execute("""
+        SELECT 1 FROM odds_snapshots WHERE match_id=? AND raw_response_id=? AND market='match_winner'
+        UNION ALL SELECT 1 FROM market_odds_snapshots WHERE match_id=? AND raw_response_id=?
+          AND market_key='match_winner' LIMIT 1""",
+        (match_id, capture["raw_response_id"], match_id, capture["raw_response_id"])).fetchone()):
+        return {"errors": ["market_absent_at_decision"]}
+    prov = provenance(receipt["provider_name"], receipt["endpoint"], receipt["fetched_at"], receipt["id"])
+    return {"bookmaker": datapoint(receipt["bookmaker"], prov), "market": datapoint("match_winner", prov),
+            "player_a_odds": datapoint(price["a"], prov), "player_b_odds": datapoint(price["b"], prov),
+            "timestamp": datapoint(price["fetched_at"], prov), "mapping_status": datapoint("verified", prov),
+            "errors": []}
+
+
+def _replay_market(conn, match_id: int, match_date: str, as_of: str) -> dict:
+    from tennis_wc.select.clean_price import clean_prematch_prices
+    prices, _ = clean_prematch_prices(conn, match_date, match_date)
+    return _market_at_decision(conn, match_id, prices.get(match_id), as_of)
+
+
 def assemble_match_feature_snapshot(match_id: int, *, persist_derived: bool = False,
                                     as_of: str | None = None) -> tuple[dict, dict]:
     """Return (snapshot, tournament_level_row) without writing to feature_snapshots.
@@ -449,6 +496,7 @@ def assemble_match_feature_snapshot(match_id: int, *, persist_derived: bool = Fa
     今日資料重砌嘅快照只可核對程式，唔可當歷史賽前資料或者重播證據。
     """
     # Same decision cut-off as props: metadata first known after it is not visible.
+    replay_as_of = as_of
     as_of = as_of or utc_now()
     with closing(get_connection()) as conn:
         match = conn.execute("SELECT * FROM matches WHERE id = ?", (match_id,)).fetchone()
@@ -485,7 +533,8 @@ def assemble_match_feature_snapshot(match_id: int, *, persist_derived: bool = Fa
                                         persist_derived=persist_derived, ranking_reader=ranking_reader),
             "player_b": _player_payload(match["player_b_id"], match["player_a_id"], context, as_of_date,
                                         persist_derived=persist_derived, ranking_reader=ranking_reader),
-            "market": _market(match_id),
+            "market": (_market(match_id) if replay_as_of is None else
+                       _replay_market(conn, match_id, match["match_date"], replay_as_of)),
             "entity_mapping_complete": True,
         }
         snapshot = canonical_rank_references(snapshot)

@@ -2495,6 +2495,85 @@ def test_tennis_phase2_rejects_unlisted_columns(env, tmp_path, header):
     with pytest.raises(ValueError):
         _add(env, _domain_csv(tmp_path, 'tennis', header=header, cell='1'), 'tennis')
 
+
+def test_d36_public_results_and_legacy_files_on_retry(tmp_path):
+    import gzip
+
+    script = tmp_path / 'job.py'
+    script.write_text('pass')
+    legacy = _domain_csv(tmp_path, 'tennis', day='2026-11-30')
+    history = tmp_path / 'history.csv.gz'
+    columns = ['match_status', 'a_serve_points_won', 'b_serve_points_won',
+               'a_serve_points_played', 'b_serve_points_played', 'a_service_games_played', 'b_service_games_played']
+    for n in range(1, 6):
+        columns.extend(f'set{n}_{field}' for field in ('a_games', 'b_games', 'a_tiebreak_points', 'b_tiebreak_points'))
+    header = 'match_id,date,tour,' + ','.join(columns) + '\n'
+    stats = 'completed,102,96,149,144,26,26,6,4,,,4,6,,,6,4,,,4,6,,,7,6,7,4'
+
+    def write_history(last_day):
+        with gzip.open(history, 'wt') as stream:
+            stream.write(header + f'1,2000-01-01,ATP,{stats}\n2,{last_day},ATP,{stats}\n')
+
+    write_history('2023-12-31')
+    job = dict(script=str(script), input=[str(history), legacy], domain='tennis')
+    validated, _ = cq.validate_job(job, 'D36', 0, 1, 2)
+    assert validated['holdout_after'] == '2026-11-30'
+    assert cq.validate_job(validated, 'D36', 0, 1, 2, scan_directories=False)[0] == validated
+    write_history('2024-01-01')
+    with pytest.raises(ValueError, match='non-dev date'):
+        cq.validate_job(validated, 'D36', 0, 1, 2, scan_directories=False)
+
+
+@pytest.mark.parametrize('column', ['set1_a_games', 'set5_b_tiebreak_points', 'match_status',
+                                    'b_serve_points_won', 'a_serve_points_played', 'b_service_games_played'])
+def test_d36_single_column_applies_to_every_row_even_when_empty(tmp_path, column):
+    path = tmp_path / 'history.csv'
+    header = f'match_id,date,tour,{column}\n'
+    first = '1,2020-02-29,ATP,\n'
+    cutoff = cq.domain_dev_end('tennis')
+    path.write_text(header + first)
+    cq.validate_domain_csv(path, 'tennis', cutoff, set())
+    for day in ('1999-12-31', '2024-01-01', '2100-01-01', '2023-02-29', ''):
+        path.write_text(header + first + f'2,{day},WTA,\n')
+        with pytest.raises(ValueError):
+            cq.validate_domain_csv(path, 'tennis', cutoff, set())
+
+
+@pytest.mark.parametrize('column', ['b365_odds', 'set1_a_price', 'set6_a_games', 'set1_c_games',
+                                    'a_serve_points_note', 'score', 'unexpected'])
+def test_d36_rejects_mixed_unapproved_columns(tmp_path, column):
+    path = _domain_csv(tmp_path, 'tennis', '2023-12-31', 'match_status,' + column, 'retired,1')
+    with pytest.raises(ValueError, match='column not allowed: ' + column):
+        cq.validate_domain_csv(path, 'tennis', cq.domain_dev_end('tennis'), set())
+
+
+@pytest.mark.parametrize('domain,fields,row', [
+    ('au', 'race_id,date', '2026-11-01|Randwick|1,2026-11-01'),
+    ('nba', 'game_id,date', '1,2023-12-31'),
+    ('hkjc', 'race,date', '1,2023-12-31'),
+])
+def test_d36_columns_are_tennis_only(tmp_path, domain, fields, row):
+    path = tmp_path / 'rows.csv'
+    path.write_text(f'{fields},set1_a_games\n{row},6\n')
+    with pytest.raises(ValueError, match='column not allowed: set1_a_games'):
+        cq.validate_domain_csv(path, domain, cq.domain_dev_end(domain), set())
+
+
+@pytest.mark.parametrize('extra,status,reason', [
+    ({'holdout_after': '2022-12-31'}, 'retired', 'non-dev date'),
+    ({'holdout_dates': ['2023-01-01']}, 'retired', 'non-dev date'),
+    ({}, 'retired 01/01/2024', 'non-dev date'),
+    ({}, "API_KEY='synthetic'", '敏感'),
+])
+def test_d36_keeps_existing_job_guards(tmp_path, extra, status, reason):
+    script = tmp_path / 'job.py'
+    script.write_text('pass')
+    path = _domain_csv(tmp_path, 'tennis', '2023-01-01', 'match_status', status)
+    job = dict(script=str(script), input=[path], domain='tennis', **extra)
+    with pytest.raises(ValueError, match=reason):
+        cq.validate_job(job, 'D36', 0, 1, 2)
+
+
 def test_old_failed_queue_entry_is_safe_on_every_read(env, monkeypatch, capsys):
     queue, _, _, _ = env
     path = queue.root / 'failed' / 'old.json'

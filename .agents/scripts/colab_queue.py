@@ -297,6 +297,13 @@ HKJC_CLEAN_PACKS = frozenset({       # D27：EXP-20261229-08 清乾淨訓練表�
     '2d3664e3a78efc8e60f8a07fe131775e8619223e47873f705eac2f13be89ca76',  # 2023 dev_1.csv（D30 對照）
 })
 HKJC_CLEAN_PRICE_EXEMPT = frozenset(('m_form_line', *(f'x_l{i}_odds' for i in range(1, 7))))
+# D36: only these public match-result fields are approved for 2000–2023 research.
+TENNIS_RESULT_START, TENNIS_RESULT_END = date(2000, 1, 1), date(2023, 12, 31)
+TENNIS_RESULT_COLUMNS = frozenset((
+    'match_status', 'a_serve_points_won', 'b_serve_points_won', 'a_serve_points_played',
+    'b_serve_points_played', 'a_service_games_played', 'b_service_games_played',
+    *(f'set{n}_{side}_{stat}' for n in range(1, 6) for side in ('a', 'b') for stat in ('games', 'tiebreak_points')),
+))
 DOMAIN_COLUMNS = {
     'hkjc': ('race', '|'.join(HKJC_VIEW_COLUMNS)),
     'au': ('race_id', r'race_id|date|horse_no|finish_pos|ability|barrier|weight_kg|distance_m|field_size'
@@ -309,7 +316,7 @@ DOMAIN_COLUMNS = {
     'tennis': ('match_id', r'match_id|date|tour|player_id|surface|tier|y|z_(?:serve_(?:edge|first|second|return|ace)|rating_(?:model|overall|surface|rank_gap|has_rank|n)|form_(?:edge|n90|win10|opponent)'
                       r'|rank_(?:edge|top_n)|level_(?:edge|n|surface_n)|round_edge|h2h_(?:edge|n)|pressure_(?:edge|big|tiebreak|saved)'
                       r'|switch_(?:diff|surface_streak|n30_surface)|fatigue_(?:days_gap|m30|svg30|deciding30)'
-                      r'|extra_(?:df_rate|hold_rate|break_rate|bp_conv|deciding|comeback|rank_pts))'),
+                      r'|extra_(?:df_rate|hold_rate|break_rate|bp_conv|deciding|comeback|rank_pts))|' + '|'.join(sorted(TENNIS_RESULT_COLUMNS))),
 }
 PRICE_PARTS = re.compile(r'odds|price|market|money_?line|implied|overround|dividend|payout|book|sportsbet|ladbrokes|betfair|b365|pinnacle|bsp|bfsp|fluc|spread|handicap|over_?under|threshold')
 PRICE_TOKENS = frozenset(('sp', 'mkt', 'fair', 'vig', 'devig', 'novig', 'tab', 'ml'))
@@ -339,7 +346,7 @@ def with_defaults(args):
 def apply_domain(args):
     """AU／NBA／網球研究單（Kelvin 2026-12-23 批「happy to make it automatic」）：每個旺財用自己嘅 dev 截止日。
 
-    日期只喺 `dev_inventory` 定義，唔另寫。只收 CSV：欄名要喺 `DOMAIN_COLUMNS`、每行要有合法日期同該旺財嘅賽事編號，
+    一般 dev 截止日由 `domain_dev_end` 提供。只收 CSV：欄名要喺 `DOMAIN_COLUMNS`、每行要有合法日期同該旺財嘅賽事編號，
     全部格仔掃日期。留白 = 照舊用 HKJC 截止日。
     """
     domain = args['domain']
@@ -394,9 +401,14 @@ def validate_domain_csv(path, domain, cutoff, blocked):
                     or (domain != 'au' and 'line' in column.split('_'))))):   # AU 嘅 form_line 係賽績線，唔係盤口
                 raise ValueError('column not allowed: ' + column)
         at, who, rows = header.index('date'), header.index(identity), 0
+        tennis_results = domain == 'tennis' and not TENNIS_RESULT_COLUMNS.isdisjoint(header)
+        if tennis_results:
+            cutoff = min(cutoff, TENNIS_RESULT_END)
         for row in reader:
             if len(row) != len(header) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', row[at]):
                 raise ValueError('domain CSV row needs an ISO date')
+            if tennis_results and not TENNIS_RESULT_START <= date.fromisoformat(row[at]) <= cutoff:
+                raise ValueError('D36 tennis result CSV contains a non-dev date')
             if domain == 'au':
                 if not re.fullmatch(re.escape(row[at]) + r'\|[^|]*[A-Za-z]{3}[^|]*\|\d+', row[who]) or row[at] < '2026-08-05':
                     raise ValueError('AU race_id must be date|meeting|race')

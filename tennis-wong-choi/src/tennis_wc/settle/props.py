@@ -9,6 +9,7 @@ import re
 
 from tennis_wc.model.features.common import utc_now
 from tennis_wc.model.history import active_clause, measurement
+from tennis_wc.store.ledger import verified_game_contract
 from tennis_wc.store.results import conflicting_result_matches
 
 
@@ -562,6 +563,8 @@ def settle_props(conn, today: str | None = None) -> dict:
             "SELECT 1 FROM match_results WHERE match_id = ? LIMIT 1", (match_id,)
         ).fetchone():
             continue
+        if not verified_game_contract(conn, row):
+            continue
         now = utc_now()
         results = [dict(r) for r in conn.execute(
             "SELECT source_provider, winner_player_id, score_json, created_at FROM match_results WHERE match_id=? ORDER BY source_provider", (match_id,)
@@ -578,9 +581,13 @@ def settle_props(conn, today: str | None = None) -> dict:
             "SELECT * FROM prop_tracker WHERE result_status = 'PENDING'"
         ).fetchall()
     abandoned = 0
+    contract_holds = set()
     for p in pending:
         if int(p["match_id"]) in conflicts:
             # A dispute requires review even after the abandonment threshold.
+            continue
+        if not verified_game_contract(conn, p):
+            contract_holds.add(int(p["id"]))
             continue
         void_reason = _match_void_reason(conn, int(p["match_id"]))
         if not void_reason:
@@ -621,7 +628,7 @@ def settle_props(conn, today: str | None = None) -> dict:
             "AND EXISTS (SELECT 1 FROM prop_settlement_audit a WHERE a.prop_id = p.id "
             "AND a.reason = 'conflicting_results' AND a.old_status IN ('WON', 'LOST'))"
         ).fetchall() if int(r["match_id"]) in conflicts
-    })
+    } | contract_holds)
     conn.commit()
     return {
         "needs_review_prop_ids": needs_review,

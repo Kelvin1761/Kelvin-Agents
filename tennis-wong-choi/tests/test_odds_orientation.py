@@ -146,3 +146,8 @@ def test_audit_requested_date_uses_utc_prefix_for_datetime():
     assert not _row_matches_requested_date(row, '2026-12-27')
     assert _row_matches_requested_date({'local_date': '2026-12-27', **row}, '2026-12-27')
     assert _row_matches_requested_date({}, '2026-12-27')
+
+
+def test_invalid_positional_price_is_absent_and_cannot_become_the_other_players_price():
+    row = {'player_a_odds': '0.00', 'player_b_odds': '1.90'}
+    assert _oriented_positional_odds(None, None, row, swapped=True) == (1.9, None, None, None)

@@ -32,6 +32,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from tennis_wc.model import market, sets
+from tennis_wc.model.features.market import decimal_price
 from tennis_wc.model.serve import (
     combined_hold, estimate_hold, estimate_hold_fitted, predict_total_games,
     serve_return_profile,
@@ -63,10 +64,6 @@ _GAME_HANDICAP_RAW_SHRINK = 0.65
 
 _UNINFORMATIVE_NAME = re.compile(r"^\s*\d+\s*-\s*\d{4}\s*$")
 _UTR_TOKEN = re.compile(r"\bUTR\b")
-_PLAYER_NAME_IN_MARKET = {
-    "player_total_games": r"^(.*?)\s+total games(?:\s+\d|$)",
-    "player_win_a_set": r"^(.*?)\s+to win at least (?:one|1) set",
-}
 
 
 # --------------------------------------------------------------------------- match context
@@ -256,20 +253,6 @@ class _Match:
             return None
         return simulate_match(holds[0], holds[1], trials=TRIALS, dispersion=FITTED_HOLD_GAP_DISPERSION)
 
-    def named_player(self, market_name: str, family: str) -> tuple[int | None, str]:
-        from tennis_wc.sources.ingest_odds import selection_side_for
-
-        match = re.search(_PLAYER_NAME_IN_MARKET[family], market_name.strip(), re.I)
-        who = match.group(1).strip() if match else ""
-        if not who:
-            return None, ""
-        side = selection_side_for(self.meta["a_name"], self.meta["b_name"], who)
-        if side == "player_a":
-            return self.meta["player_a_id"], self.meta["a_name"]
-        if side == "player_b":
-            return self.meta["player_b_id"], self.meta["b_name"]
-        return None, ""
-
 
 # --------------------------------------------------------------------------- one priced market
 
@@ -397,6 +380,11 @@ def _price_match(conn, m: _Match, match_rows, match_date, p_a, weight) -> list[d
     meta = m.meta
     a_id, b_id = meta["player_a_id"], meta["player_b_id"]
     out: list[dict] = []
+    valid_rows = [r for r in match_rows if decimal_price(r["odds"]) is not None]
+    if len(valid_rows) != len(match_rows):
+        # A legacy capture or seal can predate validation at ingestion.
+        match_rows = valid_rows
+        m.evidence["_quotes"] = [dict(r) for r in valid_rows]
     original_weight = weight
     weights_used = {}
 
@@ -453,7 +441,7 @@ def _price_match(conn, m: _Match, match_rows, match_date, p_a, weight) -> list[d
             continue
         if family_for_market(mk, market_name) != "player_total_games":
             continue
-        pid, pname = m.named_player(market_name, "player_total_games")
+        pid, pname = q.named_player(meta, market_name, "player_total_games")
         if pid is None or p_a is None or line > MAX_PLAYER_GAMES_LINE:
             continue
         p_side = p_a if pid == a_id else 1 - p_a
@@ -484,7 +472,7 @@ def _price_match(conn, m: _Match, match_rows, match_date, p_a, weight) -> list[d
             continue
         if family_for_market(mk, market_name) != "player_win_a_set":
             continue
-        pid, _name = m.named_player(market_name, "player_win_a_set")
+        pid, _name = q.named_player(meta, market_name, "player_win_a_set")
         if pid is None or quote["yes"] <= 1 or quote["no"] <= 1:
             continue
         raw_yes = 1.0 - float(outcomes["b20"]) if pid == a_id else 1.0 - float(outcomes["a20"])
@@ -569,7 +557,7 @@ def _price_match(conn, m: _Match, match_rows, match_date, p_a, weight) -> list[d
 def _spread_rows(meta, label, match_date, market_key, scope, quote, raw_a_cover, margin, weight, *, strip):
     a_h, b_h = float(quote["a"]["handicap"]), float(quote["b"]["handicap"])
     a_odds, b_odds = quote["a"]["odds"], quote["b"]["odds"]
-    if a_odds <= 1 or b_odds <= 1 or abs(a_h + b_h) > 1e-9 or abs(abs(a_h) % 1.0 - 0.5) > 1e-9:
+    if a_odds <= 1 or b_odds <= 1 or abs(a_h + b_h) > 1e-9 or not q.half_line(a_h):
         return []
     raw_a = max(0.001, min(0.999, float(raw_a_cover)))
     side = _Side(raw_a, a_odds, b_odds, weight, value_profile(market_key))
