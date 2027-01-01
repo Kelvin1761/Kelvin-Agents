@@ -275,10 +275,12 @@ def tennis_group_activity(now: float, group: str, db: Path | None = None) -> tup
 
 
 def tennis_import_warning(now: float, runs: Path | None = None, group: str | None = None) -> str | None:
+    from zoneinfo import ZoneInfo
+    local = datetime.fromtimestamp(now, ZoneInfo("Australia/Sydney"))
     rows, bad = scan_manifests("tennis", now, runs, ACTIVITY_MODES["tennis"])
     def result(obj):
         """None = 冇記錄；False = 正常；字串 = 警告。匯入成功但有場次因身份撞名扣起，唔可以叫「匯入失敗」。"""
-        found, held = [], []
+        found, held, unpublished = [], [], []
         def visit(value):
             if isinstance(value, dict):
                 name = value.get("stage") or value.get("step") or value.get("source")
@@ -288,6 +290,9 @@ def tennis_import_warning(now: float, runs: Path | None = None, group: str | Non
                     if applies:
                         if value.get("warning") in ("identity_conflicts_summary", "identity_conflict_held") and not value.get("error"):
                             held.append(int(value.get("held_identity_conflicts") or 0))
+                        elif value.get("warning") == "csv_not_found" and not value.get("error") \
+                                and local.month == 1 and value.get("year") == local.year:
+                            unpublished.append(local.year)     # 一月新年檔未出（404）：照出警告，但唔叫匯入失敗
                         elif value.get("status") in ("failed", "error") or value.get("error") or value.get("warning"):
                             found.append(True)
                         elif value.get("status") in ("ok", "succeeded", "success", "complete", "completed"):
@@ -300,6 +305,8 @@ def tennis_import_warning(now: float, runs: Path | None = None, group: str | Non
         visit(obj)
         if any(found):
             return "最新 history_lowtier 匯入失敗"
+        if unpublished and not held:
+            return f"TennisMyLife {unpublished[0]} 年檔未公布（一月正常），上年檔照抓"
         if held:
             return "最新 history_lowtier 有匯入，但有場次因球員身份撞名扣起" + (f"（全部組別合共 {max(held)} 場）" if max(held) else "")
         return False if found else None

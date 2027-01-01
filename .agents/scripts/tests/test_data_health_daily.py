@@ -1297,3 +1297,19 @@ def test_tennis_odds_sources_split_listing_and_event_pages(tmp_path, monkeypatch
     con.execute("UPDATE raw_api_responses SET fetched_at='2026-12-30T20:00:00Z'")
     con.commit()
     assert status()[0] == "dead"             # 逐場頁新鮮都唔可以掩蓋列表斷線
+
+
+@pytest.mark.parametrize('month,year,error,failed', [
+    (1, 2027, None, False), (1, 2026, None, True), (2, 2027, None, True), (1, 2027, 'timeout', True)])
+def test_tml_new_year_file_not_published_is_not_import_failure(tmp_path, monkeypatch, month, year, error, failed):
+    db, con = _db(tmp_path)
+    now = datetime(2027, month, 2, 7, 45, tzinfo=ZoneInfo('Australia/Sydney'))
+    monkeypatch.setattr(D, '_tennis_db', lambda: db)
+    row = {'source': 'history_lowtier', 'kind': 'ATP_MAIN', 'warning': 'csv_not_found', 'year': year}
+    payload = json.dumps({'errors': [{**row, **({'error': error} if error else {})}]})
+    con.execute("INSERT INTO raw_api_responses (provider_name,endpoint,response_json,fetched_at) VALUES (?,?,?,?)",
+                ('tennis_wc_pipeline', '/run-daily/source-errors', payload, f'2027-0{month}-01T18:00:00Z'))
+    con.commit()
+    message = D.tennis_import_warning(now.timestamp(), tmp_path, 'ATP')
+    assert ('匯入失敗' in message) is failed
+    assert failed or '未公布' in message
