@@ -55,9 +55,10 @@ def completed_days(rows, analysis=None, *, details=None):
                 spec.loader.exec_module(module)
                 if module._rest_day(Path(analysis) / 'research' / 'featured_shadow', day):
                     continue
+            # D34（Kelvin 2027-01-01 批准）：系統原因缺日跳過並寫明，同 nba_ou_sgm 一樣
             if details is not None:
-                details.update(blocked_day=day, reason='missing_day')
-            break
+                details.setdefault('missing_days', []).append(day)
+            continue
         failures = [r for r in rows if r.get('day') == day and r.get('row_type') == 'skipped']
         if failures:
             if details is not None:
@@ -124,18 +125,19 @@ def evaluate(ledger=None, analysis=None, out_dir=None, *, only=None, rows=None, 
     if not state['ready']:
         return {TEST: {'status': 'not_ready', 'progress': state}}
     days = days[:state['days']]
+    left_out = EXCLUDED_DAYS | set(state.get('missing_days', []))   # 紙上注冇參與嘅日子，同期對照一樣唔計
     baseline_missing = False
     if baseline is None:
         try:
             baseline, details = _baseline(ledger, analysis)
-            baseline_missing = (any(START <= d <= days[-1]['day'] and d not in EXCLUDED_DAYS for d in details.get('pending', []))
-                                or any(START <= item.get('day', '') <= days[-1]['day'] and item.get('day') not in EXCLUDED_DAYS
+            baseline_missing = (any(START <= d <= days[-1]['day'] for d in details.get('pending', []))   # 上游遇未結算即停，之後嘅日子讀唔到，剔走都唔算齊
+                                or any(START <= item.get('day', '') <= days[-1]['day'] and item.get('day') not in left_out
                                        for item in details.get('skipped', [])))
         except Exception:
             baseline, baseline_missing = [], True
     if baseline_missing:
         baseline = []
-    byday = {d['day']: d.get('live', []) for d in baseline if d['day'] not in EXCLUDED_DAYS}
+    byday = {d['day']: d.get('live', []) for d in baseline if d['day'] not in left_out}
     cutoff = days[-1]['day']
     for day in days:
         day['live'] = byday.get(day['day'], [])
@@ -164,7 +166,8 @@ def evaluate(ledger=None, analysis=None, out_dir=None, *, only=None, rows=None, 
               'baseline_missing': baseline_missing or not any(d['live'] for d in days),
               'baseline_bets': sum(len(d['live']) for d in days), 'baseline_roi': live,
               'roi_difference': shadow-live if live is not None else None, 'difference_ci95': ci(differences),
-              'excluded_days': state.get('excluded_days', []), 'excluded_days_source': 'D33'}
+              'excluded_days': [d for d in state.get('excluded_days', []) if d <= cutoff], 'excluded_days_source': 'D33',
+              'missing_days': [d for d in state.get('missing_days', []) if d <= cutoff], 'missing_days_source': 'D34'}
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix('.tmp')
     tmp.write_text(json.dumps(result, ensure_ascii=False, indent=2))

@@ -159,7 +159,7 @@ def test_duplicate_sidecar_legs_are_not_candidates():
     assert select_legs({'legs': [a, dict(a), leg('B')]})[0]['player'] == 'B'
 
 
-def test_missing_day_stops_and_missing_baseline_does_not_block(tmp_path, monkeypatch):
+def test_missing_day_skips_and_missing_baseline_does_not_block(tmp_path, monkeypatch):
     import importlib.util
     path = Path(__file__).resolve().parents[5] / 'docs/experiments/patches/nba_sgm_buffer/forward_eval.py'
     spec = importlib.util.spec_from_file_location('buffer_eval_missing', path)
@@ -170,7 +170,7 @@ def test_missing_day_stops_and_missing_baseline_does_not_block(tmp_path, monkeyp
         for i in range(100):
             rows += [{'row_type': 'decision', 'day': day, 'ticket_id': str(i), 'status': 'selected'},
                      {'row_type': 'settlement', 'day': day, 'ticket_id': str(i), 'outcome': 'hit', 'pnl': 1}]
-    assert len(module.completed_days(rows)) == 1
+    assert len(module.completed_days(rows)) == 2
     monkeypatch.setattr(module, '_baseline', lambda *a: ([], {'skipped': [{'day': '2026-12-22'}]}))
     result = module.evaluate(rows=rows, out_dir=tmp_path)[module.TEST]
     assert result['baseline_missing'] and result['roi'] == 1 and result['baseline_roi'] is None
@@ -186,7 +186,7 @@ def _d33_rows(days, n=60):
     return rows
 
 
-def test_d33_skips_only_dec26_and_never_counts_it(tmp_path):
+def test_d33_skips_only_dec26_and_never_counts_it(tmp_path, monkeypatch):
     import importlib.util
     path = Path(__file__).resolve().parents[5] / 'docs/experiments/patches/nba_sgm_buffer/forward_eval.py'
     spec = importlib.util.spec_from_file_location('buffer_eval_d33', path)
@@ -196,11 +196,16 @@ def test_d33_skips_only_dec26_and_never_counts_it(tmp_path):
     state = module.status(rows=_d33_rows(before + ['2026-12-27'], n=30))[module.TEST]
     assert state['days'] == 4 and state['bets'] == 120 and state['ready']
     assert state['excluded_days'] == ['2026-12-26'] and 'blocked_day' not in state
-    # 其他日缺 → 照停
-    state = module.status(rows=_d33_rows(['2026-12-22', '2026-12-24']))[module.TEST]
-    assert state['bets'] == 60 and state['blocked_day'] == '2026-12-23' and state['reason'] == 'missing_day'
-    state = module.status(rows=_d33_rows(before + ['2026-12-28']))[module.TEST]
-    assert state['blocked_day'] == '2026-12-27' and state['excluded_days'] == ['2026-12-26']
+    # D34：其他日缺 → 一樣跳過，missing_days 寫明
+    state = module.status(rows=_d33_rows(before[:3] + ['2026-12-27', '2026-12-29'], n=10))[module.TEST]
+    assert state['bets'] == 50 and not state['ready'] and 'blocked_day' not in state
+    assert state['missing_days'] == ['2026-12-25', '2026-12-28'] and state['excluded_days'] == ['2026-12-26']
+    # 有快照但個別場次唔齊、或者未結算 → 照停
+    rows = _d33_rows(before + ['2026-12-27'], n=10) + [{'row_type': 'skipped', 'day': '2026-12-24', 'game_tag': 'A_B'}]
+    state = module.status(rows=rows)[module.TEST]
+    assert state['bets'] == 20 and state['blocked_day'] == '2026-12-24' and state['reason'] == 'snapshot_incomplete'
+    rows = [x for x in _d33_rows(before, n=10) if (x['day'], x['row_type']) != ('2026-12-24', 'settlement')]
+    assert module.status(rows=rows)[module.TEST]['bets'] == 20
     # 12-26 有資料 → 唔計（快照、注、基線都唔入）
     rows = _d33_rows(before + ['2026-12-26', '2026-12-27'], n=20)   # 計埋 12-26 就會喺 12-26 夠 100
     result = module.evaluate(rows=rows, out_dir=tmp_path,
@@ -208,6 +213,17 @@ def test_d33_skips_only_dec26_and_never_counts_it(tmp_path):
     assert result['progress']['bets'] == 100 and result['progress']['checkpoint'] == {'bets': 100}   # 判決線仍然 100 注
     assert result['cutoff'] == '2026-12-27' and result['excluded_days'] == ['2026-12-26']
     assert result['baseline_bets'] == 1 and result['baseline_roi'] == 0
+    # 缺日嘅同期對照一樣唔計
+    (tmp_path / 'd34').mkdir()
+    gap = module.evaluate(rows=_d33_rows(before[:3] + ['2026-12-27'], n=30), out_dir=tmp_path / 'd34',
+                          baseline=[{'day': '2026-12-25', 'live': [{'pnl': 5}]}, {'day': '2026-12-27', 'live': [{'pnl': 0}]}])[module.TEST]
+    assert gap['missing_days'] == ['2026-12-25'] and gap['baseline_bets'] == 1 and gap['baseline_roi'] == 0
+    # 缺日嗰日對照未結算：上游喺嗰度停，讀唔到之後嘅日子，唔准扮齊；判決日之後嘅缺日唔入結果
+    monkeypatch.setattr(module, '_baseline', lambda *a: ([{'day': '2026-12-22', 'live': [{'pnl': 1}]}], {'pending': ['2026-12-25']}))
+    (tmp_path / 'pend').mkdir()
+    pend = module.evaluate(rows=_d33_rows(before[:3] + ['2026-12-27', '2026-12-29'], n=30), out_dir=tmp_path / 'pend')[module.TEST]
+    assert pend['baseline_missing'] and pend['baseline_bets'] == 0 and pend['cutoff'] == '2026-12-27'
+    assert pend['missing_days'] == ['2026-12-25']
     # 凍結判決照讀得到
     sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'shared_wong_choi'))
     import frozen_verdict, frozen_specs

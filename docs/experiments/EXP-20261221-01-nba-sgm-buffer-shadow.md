@@ -25,3 +25,5 @@
 ## 2027-01-01 更改
 
 Kelvin 2027-01-01 批准決定 D33：2026-12-26 斷網令 21:00 班提早跑，冇合格快照，forward 評估准許跳過呢一日。[forward_eval.py](patches/nba_sgm_buffer/forward_eval.py) 用具名常數 `EXCLUDED_DAYS = {'2026-12-26'}` 逐日寫死；嗰日缺就跳過，將來補到資料都唔計入（shadow 注同同期現行 SGM 對照都唔計）。狀態同結果檔會寫 `excluded_days`（結果檔另加 `excluded_days_source: "D33"`），報告同 tracker 睇得到少咗一日。其他任何缺日照舊 `missing_day` 停；100 張判決線、bootstrap、其他凍結規則完全不變。OU_SGM_BUFFER 等同類測試唔受影響。
+
+Kelvin 同日再批准決定 D34：覆核 D33 時發現 2026-12-28 亦冇快照（當晚三場未開盤，部分快照分支唔會開紙上 SGM）。之後任何一晚完全冇合格快照都跳過，唔再停；狀態同結果檔寫 `missing_days`（結果檔另加 `missing_days_source: "D34"`），同期現行 SGM 對照亦唔計嗰日（同 D33 一致）。呢段取代上面「其他任何缺日照舊 `missing_day` 停」。當晚有快照但個別場次資料唔齊（`snapshot_incomplete`）或者仲有注未結算，照舊停；100 張判決線同其他凍結規則不變。限制：缺日太多會令樣本偏向開盤齊全嘅晚上，判決時要連缺日數一齊報。
