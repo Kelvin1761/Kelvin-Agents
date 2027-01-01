@@ -21,7 +21,9 @@ def upgrade(monkeypatch):
     monkeypatch.setitem(sys.modules, 'services.model_prob_display', module)
     ns = {'datetime': datetime, 'ZoneInfo': ZoneInfo, 'math': math, 'copy': copy, 'Path': Path,
           'discover_meetings': lambda: []}
-    exec(compile(ast.Module(body=[func], type_ignores=[]), str(path), 'exec'), ns)
+    fields = next(n for n in tree.body if isinstance(n, ast.Assign)
+                  and isinstance(n.targets[0], ast.Name) and n.targets[0].id == "L200C_FIELDS")
+    exec(compile(ast.Module(body=[fields, func], type_ignores=[]), str(path), 'exec'), ns)
     return ns
 
 
@@ -149,3 +151,19 @@ def test_discovery_failure_does_not_abort_publication(upgrade, capsys):
     upgrade['_upgrade_open_projections'](data, now=0)
     assert 'ticket_preview' not in race
     assert '⚠️' in capsys.readouterr().out
+
+
+def test_retry_replaces_the_whole_l200c_record_in_an_open_projection(upgrade):
+    data, race = sample()
+    horse = race["horses"][0]
+    horse.update(l200c_delta=3, l200c_c=2, l200c_d=1)
+    upgrade["discover_meetings"] = lambda: [types.SimpleNamespace(date="2099-01-01", venue="Example",
+                                                                  region=types.SimpleNamespace(value="hkjc"))]
+    def attach(m, meta, payload, **kwargs):
+        fresh = payload["races_by_analyst"]["a"][0]["horses"][0]
+        fresh.pop("l200c_c")
+        fresh.pop("l200c_d")
+        fresh["l200c_delta"] = 0
+    upgrade["_attach_meeting_context"] = attach
+    upgrade["_upgrade_open_projections"](data, now=999)
+    assert horse == {"horse_number": 1, "rank": 1, "l200c_delta": 0}

@@ -47,7 +47,7 @@ def meeting_dir(tmp_path):
 def _run(state_path, meeting, meeting_dir, scan_results, prerace_code=0,
          verify_reason=""):
     state = {"meetings": {}, "notifications": {}}
-    calls = {"notify": [], "prerace": 0}
+    calls = {"notify": [], "prerace": 0, "outcome": {}}
 
     def fake_scan(_card_url, logic_path, formguide_url=""):
         return scan_results[int(Path(logic_path).stem.split("_")[1])]
@@ -61,7 +61,7 @@ def _run(state_path, meeting, meeting_dir, scan_results, prerace_code=0,
         mock.patch.object(sched, "notify", side_effect=lambda m, **k: calls["notify"].append(m)),
         mock.patch.object(sched, "run_prerace", side_effect=fake_prerace),
         mock.patch.object(sched, "save_state"),
-        mock.patch.object(sched, "set_control_outcome"),
+        mock.patch.object(sched, "_CONTROL_OUTCOME", calls["outcome"]),
         mock.patch.object(scan_lineup, "scan_race", side_effect=fake_scan),
         mock.patch.object(scan_lineup, "verify_applied", return_value=verify_reason),
     ):
@@ -286,3 +286,81 @@ def test_discovery_dns_error_survives_in_control_outcome(tmp_path, monkeypatch):
     monkeypatch.setattr(sched, "log", lambda message: None)
     assert sched.run_lineup({}, tmp_path / "state.json") == sched.EXIT_TEMPORARY
     assert sched._CONTROL_OUTCOME == {"status": "partial", "reason": "lineup_discovery_failed", "error": str(error)}
+
+
+@pytest.mark.parametrize("crash_after_scoring", [False, True])
+def test_interrupted_lineup_retries_from_disk_even_after_logic_changed(
+    tmp_path, meeting, meeting_dir, monkeypatch, crash_after_scoring
+):
+    state_path = tmp_path / "state.json"
+    monkeypatch.setattr(sched, "meeting_dir_for", lambda _: meeting_dir)
+    notify = mock.Mock(return_value=True)
+    monkeypatch.setattr(sched, "notify", notify)
+    monkeypatch.setattr(sched, "set_control_outcome", mock.Mock())
+    logic = meeting_dir / "Race_1_Logic.json"
+    current_logic = logic.read_text()
+    logic.write_text('{"horses":{"1":{"horse_name":"A"},"3":{"horse_name":"錶之星河"}}}')
+
+    def scan(_url, path, **kwargs):
+        return {**scan_lineup.diff_lineup({1: "A"}, scan_lineup.logic_lineup(path)), "error": ""}
+
+    def rerun(*args, **kwargs):
+        if crash_after_scoring or prerace.call_count == 2:
+            logic.write_text(current_logic)
+        if prerace.call_count == 1:
+            raise TimeoutError("publish lock")
+        return sched.EXIT_OK
+
+    monkeypatch.setattr(scan_lineup, "scan_race", scan)
+    prerace = mock.Mock(side_effect=rerun)
+    monkeypatch.setattr(sched, "run_prerace", prerace)
+    with pytest.raises(TimeoutError):
+        sched.run_lineup({}, state_path, meeting=meeting)
+    for _ in range(2):
+        assert sched.run_lineup(sched.load_state(state_path), state_path, meeting=meeting) == sched.EXIT_OK
+    assert prerace.call_count == 2
+    assert sum("出賽名單有變" in call.args[0] for call in notify.call_args_list) == 1
+    assert sum("已反映" in call.args[0] for call in notify.call_args_list) == 1
+
+
+def test_legacy_signature_does_not_hide_a_change_still_in_logic(tmp_path, meeting, meeting_dir, monkeypatch):
+    key = f"{meeting['date']}|ShaTin"
+    state = {"meetings": {key: {"last_lineup_signature": scan_lineup.describe({1: SCRATCHED})}}}
+    (meeting_dir / "Race_1_Logic.json").write_text('{"horses":{"3":{"horse_name":"錶之星河"}}}')
+    monkeypatch.setattr(sched, "meeting_dir_for", lambda _: meeting_dir)
+    monkeypatch.setattr(sched, "notify", mock.Mock())
+    monkeypatch.setattr(scan_lineup, "scan_race", mock.Mock(side_effect=[dict(SCRATCHED), CLEAN]))
+    prerace = mock.Mock(return_value=sched.EXIT_TEMPORARY)
+    monkeypatch.setattr(sched, "run_prerace", prerace)
+    assert sched.run_lineup(state, tmp_path / "state.json", meeting=meeting) == sched.EXIT_TEMPORARY
+    prerace.assert_called_once()
+
+
+@pytest.mark.parametrize("first,failed", [(FETCH_FAILED, [1, 2]), (CLEAN, [2]), (SCRATCHED, [2])])
+def test_incomplete_scan_reports_which_races_were_unreadable(tmp_path, meeting, meeting_dir, first, failed):
+    code, calls, state = _run(tmp_path / "s.json", meeting, meeting_dir, {1: first, 2: FETCH_FAILED})
+    assert code == sched.EXIT_OK
+    assert calls["outcome"]["status"] == "partial"
+    assert calls["outcome"]["failed_races"] == failed
+    assert calls["prerace"] == int(first["changed"])
+    key = f"{meeting['date']}|ShaTin"
+    assert state["meetings"][key]["last_lineup_scan_failed_races"] == failed
+
+
+def test_lineup_does_not_acknowledge_prerace_that_became_not_due(tmp_path, meeting, meeting_dir, monkeypatch):
+    state_path = tmp_path / "state.json"
+    monkeypatch.setattr(sched, "meeting_dir_for", lambda _: meeting_dir)
+    monkeypatch.setattr(sched, "_CONTROL_OUTCOME", {})
+    monkeypatch.setattr(scan_lineup, "scan_race", mock.Mock(side_effect=[dict(SCRATCHED), CLEAN]))
+    notify = mock.Mock(return_value=True)
+    monkeypatch.setattr(sched, "notify", notify)
+
+    def expired(*args, **kwargs):
+        sched.set_control_outcome("dormant", reason="meeting_not_due", meeting=meeting["date"])
+        return sched.EXIT_OK
+
+    monkeypatch.setattr(sched, "run_prerace", expired)
+    assert sched.run_lineup({}, state_path, meeting=meeting) == sched.EXIT_OK
+    record = sched.load_state(state_path)["meetings"][f"{meeting['date']}|ShaTin"]
+    assert "last_lineup_signature" not in record
+    assert not any("已反映" in call.args[0] for call in notify.call_args_list)

@@ -2785,3 +2785,19 @@ def test_d27_empty_allowlist_matches_origin_main(tmp_path, monkeypatch):
     for content in cases:
         path.write_text(content)
         assert result(cq) == result(origin)
+
+
+@pytest.mark.parametrize('kind', ['input', 'input_dir'])
+def test_queue_date_preflight_before_persist(env, tmp_path, kind):
+    q, _, script, _ = env
+    root = tmp_path / 'events'
+    root.mkdir()
+    source = root / 'events.csv'
+    spec = {'script': str(script), kind: [str(root if kind == 'input_dir' else source)]}
+    source.write_text('datetime,FinishTimeSec\n2024-07-31 23:59,62\ninvalid,61\n')
+    with pytest.raises(ValueError, match='日期'):
+        q.add(spec, 'study', 0, 1, 1, 'example')
+    assert not q.items('pending')
+    source.write_text('datetime,FinishTimeSec\n2024-07-31 23:59,62\n')
+    q.add(spec, 'study', 0, 1, 1, 'example')
+    assert len(q.items('pending')) == 1

@@ -1448,7 +1448,7 @@ class HKJCAutoOrchestrator:
         if isinstance(_joint_on, dict):
             j1_horses = _joint_on
         logic_data = deepcopy(logic_data)
-        race_context = logic_data.get("race_analysis", {})
+        race_context = logic_data.setdefault("race_analysis", {})
         horses = logic_data.get("horses", {})
         if isinstance(race_context, dict):
             _align_runner_headers(race_file, race_context, horses)
@@ -1601,7 +1601,8 @@ class HKJCAutoOrchestrator:
         # 試閘名次＋時間（EXP-20261223-10）：外隊馬身份定咗之後先計，初出／普通馬比重同研究一樣
         barrier_trial.apply(horses, race_context)
         if foreign_ok:
-            barrier_trial.apply(neutral_horses, race_context)
+            neutral_context = dict(race_context)
+            barrier_trial.apply(neutral_horses, neutral_context)
         pre_rank_snapshot = copy.deepcopy(logic_data) if foreign_ok else None
         neutral_snapshot = copy.deepcopy(neutral_horses) if foreign_ok else None
         if j1_horses is not None:
@@ -1643,6 +1644,8 @@ class HKJCAutoOrchestrator:
             horses = logic_data.get("horses", {})
             horses.clear()
             horses.update(neutral_snapshot)
+            if "python_auto_barrier_trial" in neutral_context:
+                logic_data["race_analysis"]["python_auto_barrier_trial"] = neutral_context["python_auto_barrier_trial"]
             logic_data.pop("foreign_scored", None)
             if j1_horses is not None:
                 joint_lock2.apply_lock2(horses, j1_horses)

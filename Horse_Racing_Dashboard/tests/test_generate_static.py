@@ -624,7 +624,7 @@ def test_l200c_export_matches_verified_snapshot(tmp_path, monkeypatch):
     target.parent.mkdir(parents=True)
     payload = {'snapshot': 'one', 'manifest_sha256': hashlib.sha256(b'{}').hexdigest(),
                'races': {'1': {'1': {'has_value': True, 'l200c_delta': 0.25,
-                                     'last200': {'sub200': [12.4, 12.1], 'd': 0.7}},
+                                     'last200': {'sub200': [12.4, 12.1], 'd': 0.7, 'c': 1.2}},
                                '2': {'has_value': False, 'l200c_delta': 0}}}}
     target.write_text(json.dumps(payload))
     def outgoing_snapshot(_, *, prefer_deployed):
@@ -642,10 +642,11 @@ def test_l200c_export_matches_verified_snapshot(tmp_path, monkeypatch):
     assert 'l200c_d' not in horses[1]
     payload['manifest_sha256'] = 'bad'
     target.write_text(json.dumps(payload))
-    horses[0].clear()
-    horses[0]['horse_number'] = 1
     generate_static._attach_meeting_context(SimpleNamespace(folder_paths={'Kelvin': tmp_path}), {'region': 'hkjc'}, races)
-    assert 'l200c_delta' not in horses[0]
+    assert not any(k.startswith('l200c_') for h in horses for k in h)
+    target.unlink()
+    generate_static._attach_meeting_context(SimpleNamespace(folder_paths={'Kelvin': tmp_path}), {'region': 'hkjc'}, races)
+    assert not any(k.startswith('l200c_') for h in horses for k in h)
 
 
 def test_serialize_au_run_style():
@@ -1026,3 +1027,40 @@ def test_publication_projection_preserves_normal_and_refreshed_probabilities():
     shown = generate_static._publication_scratch_projection(data)['races'][key]['races_by_analyst']['Kelvin'][0]
     assert shown['horses'][0]['model_probability']['win'] == 1.0
     assert not shown.get('probabilities_unupdated')
+
+
+@pytest.mark.parametrize("region,relative", [
+    (generate_static.Region.AU, "AU_Prob_Calibration.json"),
+    (generate_static.Region.HKJC, "HKJC_Sections/rating_history.json"),
+    (generate_static.Region.HKJC, "meeting/HKJC_Scratched_Starts_Shadow.json"),
+])
+def test_parser_dependency_create_change_remove(tmp_path, monkeypatch, region, relative):
+    import wongchoi_paths
+    monkeypatch.setattr(wongchoi_paths, "AU_RACING", tmp_path)
+    monkeypatch.setattr(wongchoi_paths, "HK_RACING", tmp_path)
+    folder = tmp_path / "meeting"
+    folder.mkdir()
+    meeting = SimpleNamespace(region=region, folder_paths={"Kelvin": folder})
+    signature = lambda: generate_static._source_fingerprint(meeting)
+    before = signature()
+    path = tmp_path / relative
+    path.parent.mkdir(exist_ok=True)
+    path.write_text("{}")
+    created = signature()
+    assert created != before
+    path.write_text('{"updated": true}')
+    assert signature() != created
+    path.unlink()
+    assert signature() == before
+
+
+def test_au_missing_then_restored_clock_only_retains_first_refresh():
+    def merge(old, now):
+        data = {"races": {"M": {"races_by_analyst": {"Kelvin": [old]}}}}
+        fresh = {"races_by_analyst": {"Kelvin": [{"race_number": 1, "start_time": 2000, "tag": "new"}]}}
+        generate_static._retain_published_au_races(data, "M", fresh, {}, now)
+        return fresh["races_by_analyst"]["Kelvin"][0]
+    first = merge({"race_number": 1, "tag": "old"}, 1000)
+    assert first == {"race_number": 1, "tag": "old", "start_time": 2000}
+    assert merge(first, 1001)["tag"] == "new"
+    assert merge(first, 2000)["tag"] == "old"

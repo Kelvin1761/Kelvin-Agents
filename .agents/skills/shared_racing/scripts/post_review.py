@@ -128,7 +128,7 @@ def reason_text(row: dict) -> str:
         return '全場快照遲過截止（最早 ' + row.get('earliest_snapshot', '時間未知') + '）'
     if reason == 'excluded':
         return '刻意剔走（' + row.get('exclusion_reason', '原因未知') + '）'
-    return {'per_race_only': '只有逐場快照', 'no_snapshot': '完全冇快照', 'snapshot_read_error': '快照讀取失敗',
+    return {'no_results': '冇賽果，原因未能核實', 'void': '已取消，冇賽果', 'per_race_only': '只有逐場快照', 'no_snapshot': '完全冇快照', 'snapshot_read_error': '快照讀取失敗',
             'snapshot_unusable': '快照資料不完整'}.get(reason, reason or ('預測唔齊' if row.get('missing') else ''))
 
 
@@ -356,10 +356,21 @@ def _meeting_detail(platform: str, meeting_dir: Path, core, *, snapshot_out=None
     recon = {"meeting": meeting_dir.name, "results_races": 0, "detail_races": 0, "reason": None}
     results_file = (sorted(meeting_dir.glob("*全日賽果.json")) or [None])[0] if platform == "hkjc" \
         else core.find_existing_results_file(platform, meeting_dir)
-    if not results_file:
+    results = core.load_structured_results(platform, Path(results_file)) if results_file else {}
+    if not results:
         recon["reason"] = "no_results"
+        if platform == "au":
+            daily = str(SHARED.parent / "au_racing" / "au_daily_auto")
+            if daily not in sys.path:
+                sys.path.insert(0, daily)
+            from au_research_evidence import resolve_settlement_evidence
+            try:
+                proof = resolve_settlement_evidence(meeting_dir, event_id=meeting_dir.name)
+                if proof["settlement_state"] == "void" and proof["summary"]["races_with_results"] == []:
+                    recon["reason"] = "void"
+            except (OSError, ValueError, AttributeError):
+                pass  # Missing or conflicting evidence cannot establish cancellation.
         return {}, recon
-    results = core.load_structured_results(platform, Path(results_file))
     recon["results_races"] = len(results)
     try:
         snapshot, _created, _cut = core.select_prerace_snapshot(meeting_dir, platform)
@@ -494,7 +505,7 @@ def _build(platform: str, day: str, root: Path | None = None, trail_days: int | 
     root = Path(root) if root else M.default_root(platform)
     trail_days = trail_days or TRAIL_DAYS[platform]
     core = _core()
-    races, sources = M.collect(platform, root, until=_next_day(day))
+    races, sources = M.collect(platform, root, until=_next_day(day), shared_au=True)
     # 機率、校準、組別偏差一律用純引擎分（引擎檔永遠純引擎；engine_races 只確認冇混合欄位）；
     # `rank` 係已發佈（正式）排名，即係用戶見到嗰個（meeting_detail 讀收據）。
     races = M.engine_races(races)
@@ -803,11 +814,18 @@ def _reading(e: dict) -> str:
 
 # ---------------------------------------------------------------- 輸出
 
+def result_coverage(rc):
+    return [f"{m['meeting']}（{reason_text(m)}）" for m in rc.get("meetings", [])
+            if m.get("reason") in ("no_results", "void")]
+
+
 def render_md(rv: dict) -> str:
     s = rv["summary"]
     plat = {"au": "AU", "hkjc": "HKJC"}[rv["platform"]]
     L = [f"# {plat} 自動覆盤 {rv['date']}", ""]
     rc = rv["reconciliation"]
+    if coverage := result_coverage(rc):
+        L += ["> 賽果覆蓋：" + "、".join(coverage), ""]
     if rc.get("unjoined_horses"):
         L += [f"> ⚠️ 核數：{rc['unjoined_horses']} 匹馬有機率但配唔到排名／tags（唔入低估／高估表）", ""]
     if rc["missing_races"]:
@@ -922,6 +940,31 @@ def _atomic(path: Path, text: str) -> None:
     os.replace(tmp, path)
 
 
+def review_file(out: Path, name: str) -> Path:
+    """覆盤檔位置：原目錄優先；冇就跟 `reviews/_archive/<domain>/<YYYY-MM>/` 搵（14 日後歸檔，重跑／補審仍要讀到）。"""
+    p = Path(out) / name
+    if p.exists():
+        return p
+    arch = Path(out).parent / "_archive" / Path(out).name / name[:7] / name
+    return arch if arch.exists() else p
+
+
+def write_review(out, day, review, markdown):
+    from wongchoi_roi import _locked
+    with _locked(out / ".review-publication"):
+        serialized = json.dumps(review, ensure_ascii=False, indent=1, default=str)
+        _atomic(out / f"{day}.json", serialized)
+        ai_path = review_file(out, f"{day}.ai.json")
+        if ai_path.exists():
+            try:
+                from review_ai import _with_ai_section
+                result = json.loads(ai_path.read_text(encoding="utf-8"))
+                markdown = _with_ai_section(markdown, json.loads(serialized), result)
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+                print(f"{ai_path.name} 解讀讀取失敗：{exc}", file=sys.stderr)
+        _atomic(out / f"{day}.md", markdown)
+
+
 def health(today: str | None = None, *, now: datetime | None = None) -> tuple[bool, list[str]]:
     """健康.sh 用：最近一個已完賽賽日（尋日或之前）有冇覆盤；最新覆盤核數有冇缺。未開始過 = 提示唔當錯。"""
     explicit_today = today is not None
@@ -978,6 +1021,7 @@ def health(today: str | None = None, *, now: datetime | None = None) -> tuple[bo
             lines.append(f"{plat}：最近完賽 {want} 未有覆盤（最新 {last}）{note}")
             continue
         rc = json.loads(files[-1].read_text(encoding="utf-8")).get("reconciliation") or {}
+        coverage = result_coverage(rc)
         if rc.get("ok") is False and plat in ("nba", "tennis"):
             ok = False
             lines.append(f"{plat}：{last} 覆盤核數未通過，請查看覆盤詳情")
@@ -992,7 +1036,10 @@ def health(today: str | None = None, *, now: datetime | None = None) -> tuple[bo
                 parts.append(f"{rc['unjoined_horses']} 匹馬配唔到排名／tags")
             lines.append(f"{plat}：{last} 覆盤核數有 " + "、".join(parts))
         else:
-            lines.append(f"{plat}：最新覆盤 {last}，核數 OK")
+            scope = "有賽果場次" if coverage else ""
+            lines.append(f"{plat}：最新覆盤 {last}，{scope}核數 OK")
+        if coverage:
+            lines[-1] += "；賽果覆蓋：" + "、".join(coverage)
     return ok, lines
 
 
@@ -1014,15 +1061,18 @@ def main(argv=None) -> int:
         ap.error("要 --platform 同 --date")
     rv = build(a.platform, a.date, Path(a.data_root) if a.data_root else None, a.trail_days)
     out = Path(a.output_dir) if a.output_dir else output_dir(a.platform)
-    _atomic(out / f"{a.date}.json", json.dumps(rv, ensure_ascii=False, indent=1, default=str))
-    _atomic(out / f"{a.date}.md", render_md(rv))
-    print(f"{out / (a.date + '.md')}：{rv['summary']['races']} 場；核數 {'OK' if rv['reconciliation']['ok'] else '有缺'}")
+    write_review(out, a.date, rv, render_md(rv))
+    rc = rv["reconciliation"]
+    coverage = result_coverage(rc)
+    note = "；賽果覆蓋：" + "、".join(coverage) if coverage else ""
+    scope = "有賽果場次" if coverage else ""
+    print(f"{out / (a.date + '.md')}：{rv['summary']['races']} 場；{scope}核數 {'OK' if rc['ok'] else '有缺'}{note}")
     marker = out / f".{a.date}.telegram-sent"
     if a.telegram and rv["summary"]["races"] and not marker.exists():   # 同一日只發一次（重跑唔重發）
         sys.path.insert(0, str(SHARED / "scripts"))
         import racing_telegram as T
         res = T.send_message(telegram_text(rv), audience="content")
-        if isinstance(res, dict) and res.get("ok"):
+        if T.delivered(res):
             _atomic(marker, datetime.now(timezone.utc).isoformat())
     if a.telegram and rv["summary"]["races"]:   # 排程先開 AI 解讀（L2，背景；人手跑唔開）
         sys.path.insert(0, str(REPO / ".agents" / "skills" / "shared_wong_choi"))

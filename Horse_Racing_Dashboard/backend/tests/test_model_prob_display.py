@@ -23,8 +23,6 @@ def _setup(tmp_path, **override):
     csv = tmp_path / "Race_1_Auto_Scoring.csv"
     csv.write_text("race_number,horse_number,horse_name,ability_score,rank\n"
                    "1,1,A,62.0,1\n1,2,B,58.5,3\n1,3,C,60.0,2\n1,4,D,50.0,4\n", encoding="utf-8")
-    D.load_params.cache_clear()
-    D.load_document.cache_clear()
     return M, params, csv
 
 
@@ -47,7 +45,6 @@ def test_not_shown_unless_current_and_ok(tmp_path, override):
 
 
 def test_missing_files_mean_no_probability(tmp_path):
-    D.load_params.cache_clear()
     assert D.race_probabilities(tmp_path / "nope.csv", "au", str(tmp_path)) == {}
 
 
@@ -199,3 +196,10 @@ def test_blended_probabilities_read_one_csv_version(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, 'open', once)
     assert D.race_probabilities(csv, 'au', str(tmp_path), '2026-11-26')[1]['basis'] == 'frozen_weights'
     assert len(reads) == 1
+
+
+def test_reparse_same_process_after_calibration_removed(tmp_path):
+    _, _, csv = _setup(tmp_path)
+    assert D.race_probabilities(csv, "au", str(tmp_path), race_date="2026-11-26")
+    (tmp_path / "AU_Prob_Calibration.json").unlink()
+    assert D.race_probabilities(csv, "au", str(tmp_path), race_date="2026-11-26") == {}

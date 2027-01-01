@@ -1084,8 +1084,7 @@ def main(argv=None) -> int:
     rv = build(a.domain, a.date, a.trail_days)
     out = Path(a.output_dir) if a.output_dir else PR.output_dir(a.domain)
     learning = {k: v for k, v in rv.items() if k != "official_featured"}
-    PR._atomic(out / f"{a.date}.json", json.dumps(learning, ensure_ascii=False, indent=1, default=str))
-    PR._atomic(out / f"{a.date}.md", render_md(rv))
+    PR.write_review(out, a.date, learning, render_md(rv))
     n = rv["summary"].get("legs", rv["summary"].get("props"))
     print(f"{out / (a.date + '.md')}：{n} 條")
     marker = out / f".{a.date}.telegram-sent"

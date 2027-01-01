@@ -345,7 +345,7 @@ def test_build_joins_and_window(monkeypatch, tmp_path):
                 "rows": [{"n": i, "ability": 70 - i, "pos": i, "sp": 2.0 + i} for i in (1, 2, 3, 4, 5)]}
     races = [race("2026-11-24", "2026-11-24 Old"), race(day, "2026-11-25 Today"), race(day, "2026-11-25 Post", snap=False)]
     params = {"a": 0.0, "alpha": 0.08, "gamma": 1.1, "beta_win": 0.08}
-    monkeypatch.setattr(P.M, "collect", lambda plat, root, until: (races, {}))
+    monkeypatch.setattr(P.M, "collect", lambda plat, root, until, shared_au: (races, {}))
     def walk_forward(rs, plat, *, output_days):
         assert output_days == 6 and plat == "au"
         assert len(rs) == 2 and all(r["published_at"] for r in rs)
@@ -397,7 +397,7 @@ def test_ineligible_race_same_sample_as_calibration_and_reconciled(monkeypatch, 
     races, day = _au_mixed_fixture()
     for name in {r["meeting"] for r in races}:
         (tmp_path / name).mkdir(exist_ok=True)
-    monkeypatch.setattr(P.M, "collect", lambda plat, root, until: (races, {}))
+    monkeypatch.setattr(P.M, "collect", lambda plat, root, until, shared_au: (races, {}))
     monkeypatch.setattr(P.M, "meeting_list", lambda plat, root: sorted(tmp_path.iterdir()))
     real = P.M._core()
     core = type("Core", (), {"au_prerace_cutoff": staticmethod(lambda m: True),
@@ -819,3 +819,63 @@ def test_au_update_refuses_conflicting_numbers_and_unknown_published_rank():
     entries["2"] = {"horse_number": 1, "horse_name": "One"}
     with pytest.raises(ValueError, match="馬號"):
         P._comparison_field(seal, 1, rows)
+
+
+def test_result_coverage_distinguishes_absent_void_and_conflicting_marker(tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+    day = "2026-12-18"
+    folder = tmp_path / (day + " Example Race 1-2")
+    folder.mkdir()
+    core = SimpleNamespace(find_existing_results_file=lambda *a: None)
+    marker = folder / "AU_Settlement_Status.json"
+    for status, identity, expected in [(None, None, "未能核實"), ("void", "wrong", "未能核實"),
+                                       ("void", folder.name, "已取消")]:
+        if status:
+            marker.write_text(json.dumps({"schema_version": "wong-choi-au-settlement-status/v1",
+                "event_id": identity, "settlement_state": status, "reason": "weather",
+                "recorded_at": day, "expected_races": [1, 2], "races_with_results": []}))
+        _, row = P.meeting_detail("au", folder, core)
+        rc = P._reconcile([row], [], day)
+        assert rc["ok"] and rc["missing_races"] == 0  # frozen forward reads these
+        review = {"platform": "au", "date": day, "summary": {"races": 0},
+                  "reconciliation": rc, "meetings": [], "cohorts": []}
+        md = P.render_md(review)
+        assert folder.name in md and expected in md
+
+
+@pytest.mark.parametrize("delivery", ["disabled", "dry_run"])
+def test_racing_review_marker_only_on_delivery(tmp_path, monkeypatch, delivery):
+    import racing_telegram as T
+    import review_ai
+    day = "2026-12-18"
+    monkeypatch.setattr(P, "build", lambda *a: {"summary": {"races": 1}, "reconciliation": {"ok": True}})
+    monkeypatch.setattr(P, "render_md", lambda *a: "day")
+    monkeypatch.setattr(P, "telegram_text", lambda *a: "message")
+    monkeypatch.setattr(review_ai, "spawn_daily", lambda *a: None)
+    statuses = iter([delivery, "sent"])
+    def send(text, *, audience):
+        assert audience == "content"
+        return {"ok": True, "status": next(statuses)}
+    monkeypatch.setattr(T, "send_message", send)
+    for delivered in [False, True, True]:
+        assert P.main(["--platform", "au", "--date", day, "--telegram", "--output-dir", str(tmp_path)]) == 0
+        assert (tmp_path / f".{day}.telegram-sent").exists() is delivered
+
+
+def test_unverified_meeting_is_visible_in_manual_and_health_summary(tmp_path, monkeypatch, capsys):
+    import post_review_sports as sports
+    day = "2026-12-18"
+    row = {"meeting": "Example", "reason": "no_results", "results_races": 0}
+    review = {"summary": {"races": 0}, "reconciliation": P._reconcile([row], [], day)}
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
+    monkeypatch.setattr(P, "build", lambda *a: review)
+    monkeypatch.setattr(P, "render_md", lambda *a: "report")
+    monkeypatch.setattr(P.M, "default_root", lambda plat: tmp_path)
+    monkeypatch.setattr(P.M, "meeting_list", lambda *a: [])
+    monkeypatch.setattr(sports, "latest_settled", lambda *a: None)
+    assert P.main(["--platform", "au", "--date", day]) == 0
+    ok, lines = P.health("2026-12-19")
+    assert ok
+    for text in [capsys.readouterr().out, lines[0]]:
+        assert "Example" in text and "原因未能核實" in text and "有賽果場次核數 OK" in text

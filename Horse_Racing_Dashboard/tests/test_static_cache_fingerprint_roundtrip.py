@@ -79,3 +79,33 @@ def test_hkjc_csv_change_invalidates_fingerprint(tmp_path):
     before = G._source_fingerprint(meeting)
     csv.write_text('horse_number,horse_name\n1,新星\n')
     assert G._source_fingerprint(meeting) != before
+
+
+def test_full_build_cache_contains_only_parser_output(tmp_path, monkeypatch):
+    folder = tmp_path / '2026-08-05 Fixture Race 1-1'
+    folder.mkdir()
+    meeting = G._au_meeting_from_directory(folder)
+    cache = tmp_path / 'cache.json'
+    cache.write_text('{"version":18,"entries":{"old":{"fingerprint":[]}}}')
+    assert not G._load_cache(cache)["entries"]
+    monkeypatch.setattr(G, 'discover_meetings', lambda: [meeting])
+    meta = {'date': meeting.date, 'venue': meeting.venue, 'region': meeting.region.value}
+    key = G._cache_key(meeting)
+    race = {'race_number': 1}
+    calls = []
+    def collect(m):
+        calls.append(m)
+        return meta, key, {'meeting': meta, 'races_by_analyst': {'Kelvin': [race]}}, {}
+    def attach(m, metadata, races):
+        metadata['first_start'] = 100
+        races['races_by_analyst']['Kelvin'][0]['start_time'] = 100
+    monkeypatch.setattr(G, '_collect_meeting', collect)
+    monkeypatch.setattr(G, '_attach_meeting_context', attach)
+    for _ in range(2):
+        built = G.collect_all_data(cache)
+        assert built['races'][key]['races_by_analyst']['Kelvin'][0]['start_time'] == 100
+        assert built['races'][key]['meeting']['first_start'] == 100
+        entry = G._load_cache(cache)['entries'][key]
+        assert 'first_start' not in entry['meeting']
+        assert 'start_time' not in entry['races_data']['races_by_analyst']['Kelvin'][0]
+    assert calls == [meeting]

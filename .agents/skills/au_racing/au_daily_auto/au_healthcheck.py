@@ -1376,6 +1376,16 @@ def check(day: str, *, review_withdrawals=False) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Exit 1 is reserved for a completed check that found an issue.
+    try:
+        return _main(argv)
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        return 2
+
+
+def _main(argv):
     args = list(sys.argv[1:] if argv is None else argv)
     known = lambda a: a == "--recover-killed-evening-only" or re.fullmatch(r"\d{4}-\d{2}-\d{2}", a)
     if not all(map(known, args)):      # 打錯參數唔好當成正式體檢照跑照發訊息
@@ -1415,6 +1425,17 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:  # noqa: BLE001
         print("欄位健康週報失敗（唔影響體檢）:", exc)
 
+    try:
+        return _handle_result(day, decision_at, res, notify)
+    except Exception:
+        affected = res.get("unanalysed") or res.get("missing") or []
+        details = [*affected, *(res.get("issues") or [])]
+        notify(f"⚠️ AU 體檢 {day}（{res['state']}）後續處理中斷" +
+               ("\n" + "\n".join(details) if details else ""))
+        raise
+
+
+def _handle_result(day, decision_at, res, notify):
     def advisory_text() -> str:
         notice = res.get("withdrawal_notice")
         extra = "\n⚠️ " + notice if notice else ""

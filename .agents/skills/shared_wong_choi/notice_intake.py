@@ -68,6 +68,16 @@ def is_error(text):
     return '⚠' in text and not re.search(r'(?:release|發佈|發布|研究|進度).*(?:成功|完成)', text, re.I)
 
 
+def rejection_reason(sender, message):
+    if not isinstance(sender, str) or not sender or not isinstance(message, str) or not message:
+        return '通知缺少寄件人或內容'
+    if any(name in sender.lower() for name in EXCLUDED_SENDERS):
+        return '寄件人不屬自動維修範圍'
+    if not is_error(message):
+        return '通知不符合現行錯誤篩選'
+    return None
+
+
 def fingerprint(sender, text):
     text = re.sub(r'\b[0-9a-f]{7,64}\b', '#', str(text), flags=re.I)
     text = re.sub(r'\d+', '#', text)
@@ -105,8 +115,7 @@ def _rows(control, now):
             except (ValueError, KeyError, TypeError, AttributeError):
                 complete = False
                 continue
-            if (now - timedelta(days=2) <= at <= now and is_error(message)
-                    and not any(name in sender.lower() for name in EXCLUDED_SENDERS)):
+            if now - timedelta(days=2) <= at <= now and not rejection_reason(sender, message):
                 rows.append((at, sender, message, fingerprint(sender, message)))
     return sorted(rows, key=lambda row: row[0]), complete
 
@@ -168,6 +177,11 @@ def intake(control, now):
                 continue
             pending[fp] = {'at': at.isoformat(), 'sender': sender, 'text': message}
         # 超額嘅留喺 pending 順延，唔會因為過咗掃描窗而消失。
+        for fp, item in list(pending.items()):
+            reason = rejection_reason(item.get('sender'), item.get('text'))
+            if reason:
+                state.setdefault('rejected', {})[fp] = {'at': now.isoformat(), 'reason': reason}
+                del pending[fp]
         for fp in sorted(pending, key=lambda key: pending[key]['at'])[:max(0, DAILY_LIMIT - daily.get(day, 0))]:
             item = pending.pop(fp)
             path = root / day / ('notice-' + fp[:12] + '.json')

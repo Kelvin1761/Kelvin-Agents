@@ -120,7 +120,8 @@ def load_table(path=None):
         import wongchoi_paths
         path = Path(wongchoi_paths.HK_RACING) / 'HKJC_Sections' / 'barrier_trials.json'
     try:
-        trials = json.loads(Path(path).read_text(encoding='utf-8'))['trials']
+        payload = json.loads(Path(path).read_text(encoding='utf-8'))
+        trials = payload['trials']
         items = [(code, rows) for code, rows in trials.items() if isinstance(rows, list)]
         table = {'trials': {code: [r for r in rows if isinstance(r, list) and _clean(r)] for code, rows in items}}
     except FileNotFoundError:
@@ -131,6 +132,8 @@ def load_table(path=None):
     dropped = sum(isinstance(r, list) and len(r) >= 6 and not _clean(r) for _, rows in items for r in rows)
     if dropped or len(items) != len(trials):
         print(f'⚠️ 試閘表有 {dropped} 筆壞紀錄已略過')
+    table['checked_days'] = {day for key in ('scraped', 'empty') if isinstance(payload.get(key), list)
+                             for day in payload[key] if isinstance(day, str)}
     return table
 
 
@@ -250,16 +253,35 @@ def evaluate(horse, race_date, table):
 def apply(horses, race_context=None):
     race_date = str((race_context or {}).get('race_date') or '')[:10]
     if not ENABLED or not race_date:
+        if isinstance(race_context, dict):
+            race_context.pop('python_auto_barrier_trial', None)
         return 0
     from .scoring import compute_grade, to_display_scale
     table = load_table()
     if table is None:
+        race_context['python_auto_barrier_trial'] = {'status': 'unavailable'}
+        print('⚠️ 試閘表缺失或讀唔到，今場試閘唔加減')
         return 0
     scored = [h for h in horses.values() if isinstance(h, dict) and isinstance(h.get('python_auto'), dict)
               and h['python_auto'].get('ability_score_raw') is not None]
     try:      # 全場先計齊先套用，唔會半場加咗半場冇
+        day = date.fromisoformat(race_date)
+        required = [(day - timedelta(days=n)).isoformat() for n in range(MAX_DAYS, MIN_DAYS - 1, -1)]
+        checked = table.get('checked_days') or set()
+        missing = [d for d in required if d not in checked]
+        status = 'covered'
+        if missing:
+            if not checked:
+                status = 'unknown_coverage'
+            elif max(checked) < required[-1]:
+                status = 'stale'
+            else:
+                status = 'incomplete'
+            print(f'⚠️ 試閘表未能核實 {len(missing)} 日（{missing[0]} 至 {missing[-1]}），沿用已有紀錄')
+        race_context['python_auto_barrier_trial'] = {'status': status, 'missing_days': missing}
         found = [(h['python_auto'], evaluate(h, race_date, table)) for h in scored]
     except Exception as exc:
+        race_context['python_auto_barrier_trial'] = {'status': 'calculation_failed'}
         print(f'⚠️ 試閘計算失敗，今場試閘唔加減：{type(exc).__name__}: {exc}')
         return 0
     changed = 0

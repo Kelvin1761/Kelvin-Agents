@@ -1232,3 +1232,191 @@ def test_upload_diagnostics_hide_proxy_and_auth_before_clipping(tmp_path, monkey
     assert 'fixture_private' not in (tmp_path / 'colab_jobs.jsonl').read_text()
     assert 'fixture_private' not in capsys.readouterr().out
     assert 'upload failed' in request.result_record['error']
+
+
+@pytest.mark.parametrize('column', ['datetime', 'timestamp', 'start_time', 'commence_time', 'race_datetime', 'startUTC'])
+@pytest.mark.parametrize('ext', ['csv', 'json', 'jsonl'])
+def test_queue_date_alias_cutoff_and_conflict(tmp_path, column, ext):
+    source = tmp_path / ('events.' + ext)
+    for stamp, late in [('2024-07-31T23:59:59Z', False), ('2024-08-01 00:00', True)]:
+        row = {'date': '2024-07-31', column: stamp}
+        source.write_text(','.join(row) + '\n' + ','.join(row.values()) if ext == 'csv' else json.dumps(row))
+        if late:
+            with pytest.raises(ValueError, match='超出日期'):
+                job.validate_queue_member(source, job.DEFAULT_HOLDOUT_AFTER)
+        else:
+            job.validate_queue_member(source, job.DEFAULT_HOLDOUT_AFTER)
+
+
+@pytest.mark.parametrize('name,body', [
+    ('events.csv', 'event_marker,horse\n2024-07-31,a'),
+    ('events.csv', 'date,horse\n2024-07-31,a\n01-02-2025,b'),
+    ('events.csv', 'horse,date\na,2024-07-31\nb'),
+    ('events.csv', 'date,start_time\n2024-07-31,2024-07-31Tbad'),
+    ('events.json', '{"rows":[{"date":"2024-07-31"},{"horse":"b"}]}'),
+    ('events.json', '[{"date":"2024-07-31"},{"date":[]}]'),
+    ('events.jsonl', '{"date":"2024-07-31"}\n{"horse":"b"}'),
+    ('events.jsonl', '{"date":"2024-07-31"}\n{"date":null}'),
+    ('events.json', '{"event_marker":"unknown"}'),
+    ('events.json', '{"date":"2024-07-31","start_time":{"value":"unknown"}}'),
+    ('events.json', '{"rows":[{"event_marker":"2024-07-31"}]}'),
+    ('events.json', '{"rows":[{"date":"2024-07-31"},null]}'),
+    ('events.jsonl', '{"meta":{"date":"2024-07-31"},"rows":[{"tag":"a"},{"tag":"b"}]}'),
+    ('events.jsonl', '["2024-07-31","bad"]'),
+    ('events.json', '{"race_dates":["2024-07-30","unknown"]}'),
+    ('events.json', '{"unidentified":["2024-07-30","unknown"]}'),
+    ('events.csv', 'date,other\n2024-07-31,2024-08-01T00:00:00'),
+    ('events.csv', 'date,id\n2024-07-31,1,2025-01-01'),
+    ('events.csv', 'date,horse\n2024-07-31,"a\n2024-08-01,b'),
+    *(('events.json', json.dumps({'date': '2024-07-31', field: 'unknown'}))
+      for field in ('as_of', 'first_seen', 'race_start_time')),
+])
+@pytest.mark.parametrize('all_values', [False, True])
+def test_queue_date_incomplete_input(tmp_path, name, body, all_values):
+    source = tmp_path / name
+    source.write_text(body)
+    with pytest.raises(ValueError, match='日期'):
+        job.validate_queue_member(source, job.DEFAULT_HOLDOUT_AFTER, scan_all_values=all_values)
+
+
+@pytest.mark.parametrize('kind', ['input', 'input_dir', 'tar'])
+def test_queue_date_rechecks_staged_bytes_on_retry(tmp_path, kind):
+    import gzip
+    import tarfile
+    script = tmp_path / 'main.py'
+    script.write_text('pass')
+    directory = tmp_path / 'corpus'
+    directory.mkdir()
+    source = directory / 'rows.jsonl.gz'
+    archive = tmp_path / 'data.tar.gz'
+    for tail, expected in [('2024-07-31', 0), ('unknown', 2), ('unknown', 2), ('2024-07-30', 0)]:
+        with gzip.open(source, 'wt') as stream:
+            for stamp in ['2024-07-31', tail]:
+                stream.write(json.dumps({'timestamp': stamp}) + '\n')
+        if kind == 'tar':
+            with tarfile.open(archive, 'w:gz') as bundle:
+                bundle.add(source, arcname=source.name)
+        if kind == 'input_dir':
+            member = {**job.inspect_file(source), 'relative_path': source.name, 'input_dir': str(directory)}
+            inputs = dict(input_dir=[str(directory)], expected_hashes=[job.inspect_file(script), member])
+        else:
+            inputs = dict(input=[str(archive if kind == 'tar' else source)])
+        assert job.run_job(args(script, queue_strict=True, dry_run=True, **inputs)) == expected
+
+
+@pytest.mark.parametrize('name,data', [
+    ('hkjc_reference_sectionals.json', b'{"event_marker":"unknown"}'),
+    ('hkjc_standard_times.json', b'[{"date":"2024-07-31","meta":{"update_date":"2024-08-01"}}]'),
+])
+def test_queue_date_static_resources_bind_bytes_and_exact_metadata_paths(tmp_path, name, data):
+    import io
+    import tarfile
+    archive = tmp_path / 'repo.tar.gz'
+    with tarfile.open(archive, 'w:gz') as bundle:
+        member = tarfile.TarInfo('.agents/scripts/' + name)
+        member.size = len(data)
+        bundle.addfile(member, io.BytesIO(data))
+    with pytest.raises(ValueError, match='日期'):
+        job.check_tar(archive, job.BUNDLE_MAX, job.DEFAULT_HOLDOUT_AFTER, strict_formats=True,
+                      hkjc_static_metadata=True, scan_all_values=True)
+
+
+def test_queue_date_replay_table_date_keys(tmp_path):
+    path = tmp_path / 'sections.json'
+    for dates, valid in [(['2024-07-30', '2024-07-31'], True),
+                         (['2024-07-31', 'unknown'], False),
+                         (['2024-07-31', '2024-08-01'], False)]:
+        path.write_text(json.dumps({'variant': {day + '|ST': {'speed': 1} for day in dates}}))
+        if valid:
+            job.validate_queue_member(path, job.DEFAULT_HOLDOUT_AFTER, scan_all_values=True)
+        else:
+            with pytest.raises(ValueError, match='日期'):
+                job.validate_queue_member(path, job.DEFAULT_HOLDOUT_AFTER, scan_all_values=True)
+
+
+def test_queue_date_replay_positional_rows(tmp_path):
+    path = tmp_path / 'trials.json'
+    for stamp in ['2024-07-31', '01-02-2025']:
+        path.write_text(json.dumps({'horses': {'A': [['2024-07-01', 1], [stamp, 2]]}}))
+        if stamp == '2024-07-31':
+            job.validate_queue_member(path, job.DEFAULT_HOLDOUT_AFTER, scan_all_values=True)
+        else:
+            with pytest.raises(ValueError, match='日期'):
+                job.validate_queue_member(path, job.DEFAULT_HOLDOUT_AFTER, scan_all_values=True)
+
+
+def test_queue_date_replay_formline_and_boolean_diagnostic(tmp_path):
+    path = tmp_path / 'base.jsonl'
+    def write(day, **extra):
+        path.write_text(json.dumps({'formline_table': [{'date': day}], **extra}))
+    write('05/07/20', date='2024-07-31', race_date_mismatch=False)
+    job.validate_queue_member(path, job.DEFAULT_HOLDOUT_AFTER, scan_all_values=True)
+    for day, extra in [('01/08/24', {'date': '2024-07-31'}), ('?', {'date': '2024-07-31'}),
+                       ('05/07/20', {}), ('05/07/20', {'date': '2024-07-31', 'race_date_mismatch': 'late'})]:
+        write(day, **extra)
+        with pytest.raises(ValueError, match='日期'):
+            job.validate_queue_member(path, job.DEFAULT_HOLDOUT_AFTER, scan_all_values=True)
+
+
+def test_queue_date_empty_replay_table_preserves_previous_gate(tmp_path):
+    path = tmp_path / 'rail.csv'
+    path.write_text('Date,RaceNo,HorseNo\n')
+    job.validate_queue_member(path, job.DEFAULT_HOLDOUT_AFTER, scan_all_values=True)
+    with pytest.raises(ValueError, match='日期'):
+        job.validate_queue_member(path, job.DEFAULT_HOLDOUT_AFTER)
+
+
+@pytest.mark.parametrize('body', ['datetime,horse\n2024-08-01 00:00,a',
+                                  'date,horse\n2024-07-31,a\n01-02-2025,b'])
+def test_queue_date_cannot_admit_incomplete_scan_report(tmp_path, body):
+    path = tmp_path / 'races.csv'
+    path.write_text(body)
+    with pytest.raises(ValueError, match='日期'):
+        job.reject_queue_unscanned(path, job.check_dates(path, job.DEFAULT_HOLDOUT_AFTER))
+
+
+def test_queue_date_supported_timestamp_precision_and_zone(tmp_path):
+    path = tmp_path / 'races.csv'
+    path.write_text('timestamp\n2024-07-31T23:59:59.1Z\n2024-07-31T23:59:59.123456789+0800\n')
+    job.validate_queue_member(path, job.DEFAULT_HOLDOUT_AFTER)
+
+
+def test_queue_date_alias_checks_forbidden_day_before_cutoff(tmp_path):
+    from datetime import date
+    path = tmp_path / 'race.csv'
+    path.write_text('start_time\n2024-07-30T12:00:00+08:00\n')
+    with pytest.raises(ValueError, match='禁止日期'):
+        job.validate_queue_member(path, job.DEFAULT_HOLDOUT_AFTER, forbidden_dates={date(2024, 7, 30)})
+
+
+def test_queue_date_sealed_replay_uses_its_meeting_day(tmp_path, monkeypatch):
+    from datetime import date
+    script = tmp_path / 'main.py'
+    script.write_text('pass')
+    name = 'replay/2024-07-31_ShaTin/Race_1_Logic.json'
+    source = tmp_path / name
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b'{"race_analysis":{"race_number":1}}')
+    digest = job.inspect_file(source)['sha256']
+    monkeypatch.setattr(job, 'HKJC_UNDATED_REPLAY', {name: {digest}}, raising=False)
+    cutoff = date(2024, 7, 31)
+    job.validate_queue_member(source, cutoff, scan_all_values=True)
+    assert job.run_job(args(script, input=[str(source)], hkjc_static_metadata=True,
+                            queue_strict=True, dry_run=True)) == 0
+    for day, blocked in [(date(2024, 7, 30), set()), (cutoff, {cutoff})]:
+        with pytest.raises(ValueError, match='日期'):
+            job.validate_queue_member(source, day, scan_all_values=True, forbidden_dates=blocked)
+    renamed = tmp_path / source.name
+    renamed.write_bytes(source.read_bytes())
+    with pytest.raises(ValueError, match='日期'):
+        job.validate_queue_member(renamed, cutoff, scan_all_values=True)
+    source.write_bytes(source.read_bytes() + b' ')
+    with pytest.raises(ValueError, match='日期'):
+        job.validate_queue_member(source, cutoff, scan_all_values=True)
+
+
+def test_queue_date_list_of_days_on_cutoff(tmp_path):
+    path = tmp_path / 'days.json'
+    for data in (['2024-07-30', '2024-07-31'], {'race_dates': ['2024-07-30', '2024-07-31']}):
+        path.write_text(json.dumps(data))
+        job.validate_queue_member(path, job.DEFAULT_HOLDOUT_AFTER)

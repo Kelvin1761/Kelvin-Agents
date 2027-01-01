@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import csv
 from datetime import date, datetime, timedelta
+from functools import lru_cache
 from zoneinfo import ZoneInfo
 import os
 import tarfile
@@ -40,6 +41,7 @@ UPLOAD_CHUNK_DEFAULT = 1024 ** 2
 UPLOAD_ATTEMPTS = 6
 DATE_FIELDS = ("date", "meeting_date", "race_date", "Date")
 DATE_KEYS = frozenset(k.lower() for k in DATE_FIELDS)
+REPLAY_DATE_KEYS = frozenset({'first_seen', 'as_of', 'target_date', 'run_date', 'racedate'})
 STRUCTURED_SUFFIXES = frozenset({'.csv', '.jsonl', '.json'})
 SAFE_TEXT_SUFFIXES = frozenset({'.py', '.md', '.sh', '.js', '.ts', '.css', '.html'})
 UNSCANNED_TEXT_SUFFIXES = frozenset({'.txt', '.yaml', '.yml', '.toml'})
@@ -50,6 +52,7 @@ NEW_TIMEOUT_MAX = 600
 _DATE_ISO_RE = re.compile(r'^(\d{4})-(\d{2})-(\d{2})(?:$|[T\s].*)')
 _DATE_YMD_SLASH_RE = re.compile(r'^(\d{4})/(\d{1,2})/(\d{1,2})(?:$|[T\s].*)')
 _DATE_DMY_SLASH_RE = re.compile(r'^(\d{1,2})/(\d{1,2})/(\d{4})(?:$|[T\s].*)')
+_CLOCK_RE = re.compile(r'(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?')
 _DATE_COMPACT_RE = re.compile(r'^(\d{4})(\d{2})(\d{2})$')
 _UNPARSED_TOKENS = frozenset({'', 'n/a', 'na', 'null', 'none', '-'})
 _METADATA_DATE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?$')
@@ -61,6 +64,35 @@ _KEY_TOKEN_RE = re.compile(r'[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+')
 HKJC_STATIC_METADATA = {
     '.agents/scripts/hkjc_standard_times.json': {('meta', 'update_date'), ('meta', 'scraped_at')},
     '.agents/skills/hkjc_racing/hkjc_wong_choi_auto/resources/hkjc_draw_style.json': {('last_date',)},
+}
+# These repo tables have no race date. Bind the existing sanitized bytes as well as the
+# archive path; a different version must establish its date provenance again.
+_HKJC_RESOURCES = '.agents/skills/hkjc_racing/hkjc_wong_choi_auto/resources/'
+HKJC_UNDATED_RESOURCES = {
+    '.agents/scripts/hkjc_reference_sectionals.json': 'd5a070e452e4e6f79aea93d5b4f2aba71b272cc888e8876309b15df3fa16420c',
+    '.agents/scripts/hkjc_standard_times.json': '1298d1b70a4431da55b2cd0e9ec1439f49face24494337f62fef7d910c5d40af',
+    _HKJC_RESOURCES + '05_jockey_trainer_tiers.json': 'cbc454c4751ab9e73010f2d3d50fe6d911f8e7a7872d6eaa0bb43b9c6cd0945a',
+    _HKJC_RESOURCES + 'hkjc_draw_style.json': '63ee7edd59bc22f4851aee4b160afb486ca877b73176e065ade990d6ef01aa34',
+    _HKJC_RESOURCES + 'hkjc_model_blend.json': 'a282d5558fc8d6548f88605e96bacc030deb1f6bc2bd6099fc3f645c125e413d',
+    _HKJC_RESOURCES + 'hkjc_trainer_patterns.json': 'a8760ec3273ae6eb6099c7b814be8ac4130bc0d9f91a91a499a5a68970567b59',
+}
+# EXP-20261229-08 dev corpus. These race files contain no calendar fields; the
+# original and nonce-stripped copies both belong to the sealed meeting below.
+HKJC_UNDATED_REPLAY = {
+    'replay/2021-04-11_ShaTin/Race_1_Logic.json': {
+        '2aad493fff6a25ec91d076e4b7111d5c046cb6a09d12066c0e1354e99b1eaf7c',
+        '0ce2d068bdfe218c5a3868e033af9ffbb8f789828094be4e3fef3052394cdc94',
+    },
+    'replay/2022-05-01_ShaTin/Race_1_Logic.json': {
+        'e90d0485035c18724c127b4b7ab7ea96cb71f34b0beb6da63f92f6e5d6c3812a',
+        'a8501bcb0c31ebb789dd71b4aba3407078e8f38d12aceb3d7367047198a0842c',
+    },
+    'replay/2023-04-09_ShaTin/Race_1_Logic.json': {
+        '729cb84830292b9cce2db5055b5b9d2ea8bd49ce7642503c963b2e82503a0ece',
+    },
+    'replay/2024-04-14_ShaTin/Race_1_Logic.json': {
+        '24cb67c75f2cd5834a9f55ab8ccd7a0fb84b7d3d1be51d061b0d0ab0b429d964',
+    },
 }
 _SECRET_RE = re.compile(
     r"(?i)(?:-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:sk|ghp|gho|github_pat|xox[baprs])[-_][A-Za-z0-9_-]{12,}|\bAKIA[A-Z0-9]{16}\b|\bBearer\s+[A-Za-z0-9._~+/-]+|\b(?:[A-Z0-9]+(?:_[A-Z0-9]+)*_)?(?:PASSWORD|TOKEN|SECRET|KEY)['\"]?\s*[=:]\s*(?:['\"][^'\"\r\n]+['\"]|[^\s,}\]#]+)|(?:/Users/[^/\s'\"]+/WongChoiData|~/WongChoiData|WongChoiControl))"
@@ -433,6 +465,9 @@ def scan_sensitive_content(path, stream):
 
 def reject_queue_unscanned(path, result):
     name = Path(path).name.lower()
+    suffix = Path(name.removesuffix('.gz')).suffix
+    if suffix in STRUCTURED_SUFFIXES and (result.get('unscanned') or result.get('unparsed')):
+        raise ValueError(f'隊列不接受未完整掃描日期嘅資料：{path}')
     if (result.get('unscanned') and Path(name).suffix in UNSCANNED_TEXT_SUFFIXES
             and not re.fullmatch(r'requirements[^/]*\.txt', name)):
         raise ValueError(f'隊列不接受未掃日期格式：{path}')
@@ -453,7 +488,7 @@ def validate_queue_member(path, cutoff, *, scan_all_values=False, forbidden_date
         else:
             with Path(path).open('rb') as stream:
                 scan_sensitive_content(path, stream)
-    result = check_dates(path, cutoff, False, scan_all_values=scan_all_values, forbidden_dates=forbidden_dates)
+    result = check_dates(path, cutoff, False, scan_all_values=scan_all_values, forbidden_dates=forbidden_dates, strict_dates=True)
     reject_queue_unscanned(path, result)
 
 
@@ -478,12 +513,20 @@ def inspect_result(path, attempt_dir=None):
     return {'path': str(p), 'bytes': info.st_size, 'sha256': digest.hexdigest()}
 
 
-def is_date_key(key) -> bool:
+def is_date_key(key, *, timestamps=False) -> bool:
     """按詞認日期欄：`Race Date`、`raceDate`、`meeting_date`、`日期` 都算；`updated` 唔算。"""
     text = str(key).strip()
     if text.lower() in DATE_KEYS or '日期' in text:
         return True
-    return any(tok.lower() in ('date', 'dt') for tok in _KEY_TOKEN_RE.findall(text))
+    tokens = tuple(tok.lower() for tok in _KEY_TOKEN_RE.findall(text))
+    if 'date' in tokens or 'dt' in tokens:
+        return True
+    if not timestamps:
+        return False
+    return (any(tok in ('dates', 'datetime', 'timestamp', 'utc') for tok in tokens)
+            or tokens[-2:] in (('start', 'time'), ('commence', 'time'))
+            or '_'.join(tokens) in REPLAY_DATE_KEYS
+            or tokens in (('time',), ('dev', 'start'), ('dev', 'end'), ('since',), ('until',)))
 
 
 def validate_file(path):
@@ -556,13 +599,17 @@ def split_upload(item, temp, chunk_size, index):
     return parts
 
 
-def _parse_date(value) -> date | None:
+def _parse_date(value, *, full=False) -> date | None:
     if value is None or isinstance(value, bool):
         return None
     text = str(value).strip()
     if text.lower() in _UNPARSED_TOKENS:
         return None
     try:
+        if full:
+            parts = re.split(r'[T\s]', text, maxsplit=1)
+            if len(parts) == 2 and not _CLOCK_RE.fullmatch(parts[1]):
+                return None
         if m := _DATE_ISO_RE.match(text):
             return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
         if m := _DATE_YMD_SLASH_RE.match(text):
@@ -595,8 +642,9 @@ def unique_pairs(pairs):
     return result
 
 
-def check_dates(path, cutoff, allow_unscanned=False, content=None, allow_post_holdout=False, metadata_fields=frozenset(), scan_all_values=False, forbidden_dates=frozenset()):
-    """Scan structured data recursively; unsupported formats require explicit override."""
+def check_dates(path, cutoff, allow_unscanned=False, content=None, allow_post_holdout=False,
+                metadata_fields=frozenset(), scan_all_values=False, forbidden_dates=frozenset(), *, strict_dates=False):
+    """Run the existing format/cutoff checks, additionally requiring dated queue records in strict mode."""
     path = Path(path)
     compressed = path.suffix.lower() == '.gz' and not str(path).lower().endswith('.tar.gz')
     suffix = Path(path.stem).suffix.lower() if compressed else path.suffix.lower()
@@ -609,9 +657,27 @@ def check_dates(path, cutoff, allow_unscanned=False, content=None, allow_post_ho
             raise ValueError(f'未支援掃描格式：{path}；需要 --allow-unscanned 同 --title 解釋')
         return {'path': str(path), 'has_date_field': False, 'parsed': 0, 'unparsed': 0, 'unscanned': True}
 
+    # Reuse field classifications across rows without retaining uploaded keys across files.
+    date_key = lru_cache(maxsize=512)(is_date_key)
     has_date_field = False
-    parsed = 0
-    unparsed = 0
+    parsed = unparsed = confirmed = 0
+    header_only = False
+    meeting_day = None
+    if strict_dates and scan_all_values:
+        hashes = HKJC_UNDATED_REPLAY.get('/'.join(path.parts[-3:]))
+        if hashes:
+            if content is None:
+                content = path.read_bytes()
+            elif hasattr(content, 'read'):
+                content = content.read()
+            if isinstance(content, (bytes, bytearray)) and hashlib.sha256(content).hexdigest() in hashes:
+                meeting_day = path.parent.name[:10]
+
+    def check_day(key, day):
+        if day in forbidden_dates:
+            raise ValueError(f'禁止日期：{path} {key}={day}')
+        if not allow_post_holdout and cutoff is not None and day > cutoff:
+            raise ValueError(f'超出日期限制：{path} {key}={day}')
 
     def record_date(key, item):
         nonlocal has_date_field, parsed, unparsed
@@ -619,15 +685,37 @@ def check_dates(path, cutoff, allow_unscanned=False, content=None, allow_post_ho
         day = _parse_date(item)
         if day is None:
             unparsed += 1
-            return
-        parsed += 1
-        if day in forbidden_dates:
-            raise ValueError(f'禁止日期：{path} {key}={item}')
-        if not allow_post_holdout and cutoff is not None and day > cutoff:
-            raise ValueError(f'超出日期限制：{path} {key}={item}')
+        else:
+            parsed += 1
+            check_day(key, day)
 
-    def scan(value, field_path=(), date_context=False):
+    def confirm_date(value, field_path, required=False, positional=False):
+        """Only a dated field, positional day or calendar key can establish a record's date."""
+        nonlocal confirmed
+        if isinstance(value, str):
+            value = value.strip()
+        if not required and not (isinstance(value, str) and value[:1].isdigit()
+                                 and (positional or '-' in value or '/' in value)):
+            return
+        day = _parse_date(value, full=True)
+        if (day is None and required and scan_all_values and len(field_path) >= 3
+                and field_path[-3] == 'formline_table' and field_path[-1] == 'date'):
+            # HKJC formline_table uses DD/MM/YY. Use its own parser only for this field.
+            from hkjc_formline_dedupe import _date as formline_date
+            parsed_form = formline_date(value)
+            if parsed_form != datetime.min:
+                day = parsed_form.date()
+        if day is None:
+            if required:
+                raise ValueError(f'日期欄無法解析：{path} {".".join(field_path)}')
+            return
+        check_day('.'.join(field_path), day)
+        if required or positional:
+            confirmed += 1
+
+    def scan(value, field_path=(), date_context=False, required=False, positional=False, record_rows=False):
         if isinstance(value, dict):
+            dated_keys = 0
             for key, item in value.items():
                 current = field_path + (str(key),)
                 # Only a scalar metadata value is exempt; arrays and nested data are scanned.
@@ -640,48 +728,109 @@ def check_dates(path, cutoff, allow_unscanned=False, content=None, allow_post_ho
                         record_date('key', match)
                 elif _parse_date(key) is not None:
                     record_date('key', key)
-                if is_date_key(key) and not isinstance(item, (dict, list)) and not scan_all_values:
-                    record_date(key, item)
-                else:
-                    scan(item, current, is_date_key(key))
+                is_field = date_key(key)
+                needs_day = False
+                if strict_dates:
+                    # Replay variant keys are YYYY-MM-DD|venue.
+                    key_day = str(key).partition('|')[0]
+                    if key_day[:1].isdigit() and _parse_date(key_day, full=True) is not None:
+                        confirm_date(key_day, current, required=True)
+                        dated_keys += 1
+                    needs_day = is_field or date_key(key, timestamps=True)
+                    if key == 'race_date_mismatch' and isinstance(item, bool):
+                        needs_day = False  # HKJC replay diagnostic
+                # In a table envelope each row supplies its date. Subrows of a dated
+                # event can inherit the event day (e.g. one race with several runners).
+                table = (strict_dates and isinstance(item, list) and key in ('rows', 'records', 'events', 'races')
+                         and not any(date_key(k, timestamps=True) and _parse_date(v, full=True) is not None
+                                     for k, v in value.items() if isinstance(v, (str, int))))
+                scan(item, current, is_field, needs_day, record_rows=table)
+            if strict_dates and (required or dated_keys) and (not value or dated_keys != len(value)):
+                raise ValueError(f'記錄嘅日期鍵無法解析：{path} {".".join(field_path)}')
         elif isinstance(value, list):
+            if required and not value:
+                raise ValueError(f'日期欄係空：{path} {".".join(field_path)}')
+            dated_rows = missing = False
             for index, item in enumerate(value):
-                scan(item, field_path + (str(index),), date_context)
-        elif scan_all_values and isinstance(value, str):
-            matches = _EMBEDDED_DATE_RE.findall(value)
-            for match in matches:
-                record_date('.'.join(field_path), match)
-            if not matches and (date_context or _parse_date(value) is not None):
+                before = confirmed
+                # A positional table row is nested in an array of rows.
+                position = isinstance(item, list) or (positional and index == 0)
+                scan(item, field_path + (str(index),), date_context, required, positional=position)
+                if confirmed == before:
+                    missing = True
+                elif isinstance(item, (dict, list)):
+                    dated_rows = True
+            if strict_dates and missing and (dated_rows or record_rows):
+                raise ValueError(f'部分記錄缺少日期：{path} {".".join(field_path)}')
+        else:
+            if strict_dates:
+                confirm_date(value, field_path, required, positional)
+            if scan_all_values and isinstance(value, str):
+                matches = _EMBEDDED_DATE_RE.findall(value)
+                for match in matches:
+                    record_date('.'.join(field_path), match)
+                if not matches and (date_context or _parse_date(value) is not None):
+                    record_date('.'.join(field_path), value)
+            elif date_context:
                 record_date('.'.join(field_path), value)
-        elif date_context:
-            record_date('.'.join(field_path), value)
+
+    def scan_document(value):
+        if strict_dates and isinstance(value, list):
+            if not value:
+                raise ValueError(f'空記錄缺少日期：{path}')
+            records = enumerate(value)
+        else:
+            records = [(None, value)]
+        for index, record in records:
+            before = confirmed
+            location = () if index is None else (str(index),)
+            # Scalar rows are used by the frozen dev-day list.
+            scan(record, location, required=strict_dates and not isinstance(record, (dict, list)),
+                 positional=isinstance(record, list))
+            if meeting_day is not None:
+                confirm_date(meeting_day, ('meeting',), required=True)
+            if strict_dates and confirmed == before:
+                raise ValueError(f'記錄缺少可識別日期：{path}')
 
     if compressed:
         content = gzip.open(path, 'rb') if content is None else gzip.GzipFile(fileobj=content)
     stream, close_stream = _open_text_stream(path, content)
     try:
         if suffix == '.csv':
-            reader = csv.DictReader(stream)
+            reader = csv.DictReader(stream, strict=strict_dates)
             fields = reader.fieldnames or []
             if len(fields) != len(set(fields)):
                 raise ValueError('重複 CSV 欄名')
             if any(_CREDENTIAL_COLUMN.search(col or '') for col in fields):
                 raise ValueError('CSV 含帳密欄名，拒絕上傳')
-            date_cols = [col for col in fields if col is not None and is_date_key(col)]
-            if scan_all_values:
-                for row in reader:
+            date_cols = [col for col in fields if date_key(col)]
+            required_cols = {col for col in fields if date_key(col, timestamps=True)} if strict_dates else set()
+            if strict_dates and not required_cols:
+                raise ValueError(f'缺少可識別日期欄：{path}')
+            if not scan_all_values:
+                has_date_field = bool(date_cols)
+            header_only = scan_all_values and bool(required_cols)
+            rows = reader if (strict_dates or scan_all_values or date_cols) else ()
+            for row in rows:
+                header_only = False
+                if strict_dates and None in row:
+                    raise ValueError(f'第 {reader.line_num} 行有無欄名資料，無法核實日期：{path}')
+                if scan_all_values:
                     scan(row)
-            elif date_cols:
-                has_date_field = True
-                for row in reader:
+                else:
                     for col in date_cols:
                         record_date(col, row.get(col))
+                    if strict_dates:
+                        for col, item in row.items():
+                            confirm_date(item, (col,), required=col in required_cols)
         elif suffix == '.jsonl':
             for line in stream:
                 if line.strip():
-                    scan(json.loads(line, object_pairs_hook=unique_pairs))
+                    scan_document(json.loads(line, object_pairs_hook=unique_pairs))
         else:
-            scan(json.load(stream, object_pairs_hook=unique_pairs))
+            scan_document(json.load(stream, object_pairs_hook=unique_pairs))
+    except csv.Error as exc:
+        raise ValueError(f'CSV 無法逐行核實日期：{path} ({exc})') from exc
     finally:
         if close_stream:
             stream.close()
@@ -692,6 +841,10 @@ def check_dates(path, cutoff, allow_unscanned=False, content=None, allow_post_ho
         if not allow_post_holdout:
             raise ValueError(f'日期欄未掃描（解析 0 筆，未解析 {unparsed} 筆）：{path}；需要 --allow-post-holdout 同 --title 解釋')
         return {'path': str(path), 'has_date_field': True, 'parsed': 0, 'unparsed': unparsed, 'unscanned': True}
+    if strict_dates:
+        if not confirmed and not header_only:
+            raise ValueError(f'缺少可識別日期：{path}')
+        return {'path': str(path), 'has_date_field': True, 'parsed': confirmed, 'unparsed': 0, 'unscanned': False}
     return {'path': str(path), 'has_date_field': has_date_field, 'parsed': parsed, 'unparsed': unparsed, 'unscanned': not has_date_field}
 
 
@@ -726,18 +879,22 @@ def check_tar(path, limit, cutoff=None, allow_unscanned=False, allow_post_holdou
                 finally:
                     source.close()
             if cutoff is not None and member.isfile():
+                static_resource = False
                 if (Path(member.name).suffix.lower() in STRUCTURED_SUFFIXES or (str(name).lower().endswith('.gz') and Path(name.stem).suffix.lower() in STRUCTURED_SUFFIXES)):
+                    static_resource = (hkjc_static_metadata and data is not None and member.name in HKJC_UNDATED_RESOURCES
+                                       and hashlib.sha256(data).hexdigest() == HKJC_UNDATED_RESOURCES[member.name])
                     extracted = archive.extractfile(member) if data is None else io.BytesIO(data)
                     try:
                         res = check_dates(member.name, cutoff, allow_unscanned, extracted, allow_post_holdout=allow_post_holdout,
-                                          metadata_fields=HKJC_STATIC_METADATA.get(member.name, frozenset()) if hkjc_static_metadata else frozenset(), scan_all_values=scan_all_values, forbidden_dates=forbidden_dates)
+                                          metadata_fields=HKJC_STATIC_METADATA.get(member.name, frozenset()) if hkjc_static_metadata else frozenset(), scan_all_values=scan_all_values, forbidden_dates=forbidden_dates,
+                                          strict_dates=strict_formats and not static_resource)
                     finally:
                         if extracted is not None:
                             extracted.close()
                 else:
                     res = check_dates(member.name, cutoff, allow_unscanned, allow_post_holdout=allow_post_holdout, forbidden_dates=forbidden_dates)
                 if res.get('unscanned'):
-                    if strict_formats:
+                    if strict_formats and not static_resource:
                         reject_queue_unscanned(member.name, res)
                     unscanned.append(member.name)
     if Path(path).stat().st_size > limit:
@@ -752,7 +909,6 @@ def git(repo, *args):
     return proc.stdout
 
 
-_HKJC_RESOURCES = '.agents/skills/hkjc_racing/hkjc_wong_choi_auto/resources/'
 # 純註解欄（實驗編號會被當成日期）。只清理上載副本，日期檢查本身唔變；'*' = list 每一格。
 SANITIZE_FIELDS = {
     _HKJC_RESOURCES + 'hkjc_draw_style.json': (('experiment',),),
@@ -953,7 +1109,10 @@ def _run_job(args, temp, runner):
                 unscanned_files.extend(check_tar(snapshot, MAX_BYTES, cutoff, allow_unscanned, args.allow_post_holdout, scan_all_values=scan_all_values, forbidden_dates=forbidden_dates, strict_formats=strict))
                 scan_res = {'unscanned': False}
             else:
-                scan_res = check_dates(snapshot, cutoff, allow_unscanned, allow_post_holdout=args.allow_post_holdout, scan_all_values=scan_all_values, forbidden_dates=forbidden_dates)
+                # The staged bytes must also match any path-bound replay receipt.
+                with snapshot.open('rb') as staged:
+                    scan_res = check_dates(source, cutoff, allow_unscanned, staged, allow_post_holdout=args.allow_post_holdout,
+                                           scan_all_values=scan_all_values, forbidden_dates=forbidden_dates, strict_dates=strict)
             if scan_res.get('unscanned'):
                 if strict:
                     reject_queue_unscanned(source, scan_res)

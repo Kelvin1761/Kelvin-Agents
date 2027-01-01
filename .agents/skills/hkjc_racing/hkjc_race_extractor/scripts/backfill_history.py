@@ -32,6 +32,7 @@ import sys
 import time
 from pathlib import Path
 
+
 VOLUME = Path("/Volumes/Kelvin Hardisk 1")
 BASE = VOLUME / "WongChoi-Archive" / "hkjc-history"
 RAW = BASE / "raw"
@@ -146,8 +147,17 @@ def vet_path(h: str) -> Path:
     return RAW / "vet" / f"{h}.html.gz"
 
 
+def sectional_pending(html: str, parsed=None) -> bool:
+    if "稍後公佈" not in html or "分段時間及位置" not in html:
+        return False
+    if parsed is None:
+        parsed = parse_sectional(html)
+    return not any(section.get("time") for horse in (parsed or {}).get("horses", [])
+                   for section in horse["sections"])
+
+
 def looks_valid(kind: str, html: str) -> str | None:
-    """返回 'ok' / 'empty'（頁面話未有資料）/ None（唔似預期 → 當失敗）。"""
+    """返回 ok、empty（永久空）、pending（下次補抓）或 None（抓取失敗）。"""
     if kind == "vet":
         # 退役馬轉去 otherhorse 頁；現役馬冇紀錄嘅頁冇表格，淨係 CSS 提到 oveHorse_details（2026-11-20 解析 351 頁先發現）
         if 'class="oveHorse_details"' in html:
@@ -165,10 +175,10 @@ def looks_valid(kind: str, html: str) -> str | None:
         rows = extract_trackwork.parse_trackwork_rows(html, {"horseid": "", "horse_name": "", "trainer": ""}, None, 99999)
         return "ok" if rows else "empty"
     if kind == "sectional":
+        if sectional_pending(html):
+            return "pending"
         if "race_table" in html and "分段時間" in html:
             return "ok"
-        if "稍後公佈" in html and "分段時間及位置" in html:
-            return "empty"
         return None
     if kind == "horse_all" and "所有往績紀錄" not in html:
         return None
@@ -184,16 +194,24 @@ def fetch(url: str) -> tuple[int, str]:
 
 
 def cmd_run(args) -> None:
+    from batch_extract import _atomic_write_json
+
     races = json.loads((STATE / "races.json").read_text(encoding="utf-8"))
     empty_file = STATE / "empty.json"
     empty = set(json.loads(empty_file.read_text())) if empty_file.exists() else set()
-    count = consec = 0
+    # 舊版唯一會標成 empty 嘅分段頁係「稍後公佈」。其他種類嘅永久空頁照保留。
+    if "sectional" in args.kinds.split(","):
+        legacy = {p for p in empty if (RAW / "sectional") in Path(p).parents}
+        if legacy:
+            empty -= legacy
+            _atomic_write_json(empty_file, sorted(empty))
+    count = consec = pending = 0
     started = time.time()
 
     def jobs():
         for r in races:
             p = sect_path(r)
-            if not p.exists() and str(p) not in empty:
+            if not p.exists() or p.with_suffix(".pending").exists():
                 d = f"{r['date'][8:10]}/{r['date'][5:7]}/{r['date'][:4]}"
                 yield "sectional", SECT_URL.format(d=d, n=r["race_no"]), p
         if "horse" in args.kinds:
@@ -252,15 +270,20 @@ def cmd_run(args) -> None:
             time.sleep(FAIL_WAIT)
             continue
         consec = 0
-        if verdict == "empty":
+        if verdict == "pending":
+            pending += 1
+            log(f"分段時間稍後公佈，下次補抓：{path.name}")
+        elif verdict == "empty":
             empty.add(str(path))
-            empty_file.write_text(json.dumps(sorted(empty)))
+            _atomic_write_json(empty_file, sorted(empty))
         else:
             path.parent.mkdir(parents=True, exist_ok=True)
             tmp = path.with_suffix(".tmp")
             with gzip.open(tmp, "wt", encoding="utf-8") as fh:
                 fh.write(html)
             tmp.rename(path)
+            if kind == "sectional":
+                path.with_suffix(".pending").unlink(missing_ok=True)
         count += 1
         if count % 25 == 0:
             log(f"已抓 {count} 頁（{kind}），{(time.time() - started) / count:.1f} 秒／頁")
@@ -268,6 +291,8 @@ def cmd_run(args) -> None:
         if count % LONG_PAUSE_EVERY == 0:
             time.sleep(random.uniform(*LONG_PAUSE))
     msg = f"✅ HKJC 歷史補抓完成（{sorted(kinds)}）：今次抓咗 {count} 頁。"
+    if pending:
+        msg += f" 當中 {pending} 頁等分段公佈，下次再抓。"
     log(msg)
     if not getattr(args, "quiet", False):   # 每日段速表更新用 --quiet：完成唔推 Telegram（失敗照推）
         notify(msg)
@@ -378,7 +403,14 @@ def cmd_parse(_args) -> None:
     with gzip.open(tmp_sectionals, "wt", encoding="utf-8") as out:
         for p in sorted((RAW / "sectional").rglob("*.html.gz")):
             m = re.match(r"(\d{4}-\d{2}-\d{2})_R(\d+)", p.name)
-            d = parse_sectional(gzip.open(p, "rt", encoding="utf-8", errors="ignore").read())
+            with gzip.open(p, "rt", encoding="utf-8", errors="ignore") as fh:
+                html = fh.read()
+            d = parse_sectional(html)
+            if sectional_pending(html, d or {}):
+                # 舊版可能將只有 race_table 樣式嘅「稍後公佈」存成正式頁。
+                p.with_suffix(".pending").touch()
+                n_bad += 1
+                continue
             if not d or not d["horses"]:
                 n_bad += 1
                 continue
@@ -444,9 +476,8 @@ def cmd_parse_vet(_args) -> None:
 
 def cmd_status(_args) -> None:
     races = json.loads((STATE / "races.json").read_text(encoding="utf-8")) if (STATE / "races.json").exists() else []
-    got = sum(1 for _ in (RAW / "sectional").rglob("*.html.gz"))
-    empty = len(json.loads((STATE / "empty.json").read_text())) if (STATE / "empty.json").exists() else 0
-    print(f"sectional {got}+{empty} 空 / {len(races)}；horse {sum(1 for _ in (RAW / 'horse').glob('*.html.gz'))}")
+    got = sum(not p.with_suffix(".pending").exists() for p in (RAW / "sectional").rglob("*.html.gz"))
+    print(f"sectional {got} / {len(races)}；horse {sum(1 for _ in (RAW / 'horse').glob('*.html.gz'))}")
 
 
 def main() -> None:

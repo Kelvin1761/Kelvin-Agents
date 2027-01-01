@@ -223,10 +223,17 @@ for f in "$HOME"/Library/LaunchAgents/com.antigravity.*.plist; do
     st=$(echo "$detail" | sed -n 's/^[[:space:]]*last exit code = //p' | head -1)
     # 系統升級第 4 項（2026-11-25）：有登記輸出嘅 job 睇「輸出新唔新鮮、最新 run 有冇寫住失敗」，
     # 唔信退出碼 —— 舊退出碼自癒咗都照嗌，而靜靜冇輸出嘅 job 退出碼可以係 0。
-    fresh_line=$("$PY" .agents/scripts/job_freshness.py --classify "$short" "${st:-0}" 2>/dev/null || true)
+    if ! fresh_line=$("$PY" .agents/scripts/job_freshness.py --classify "$short" "${st:-0}"); then
+      note_bad "$short 輸出新鮮度檢查中斷"
+      continue
+    fi
+    case "$fresh_line" in
+      ok$'\t'?*|warn$'\t'?*|bad$'\t'?*) ;;
+      *) note_bad "$short 輸出新鮮度檢查冇有效結果"; continue ;;
+    esac
     fresh_level=${fresh_line%%$'\t'*}
     fresh_msg=${fresh_line#*$'\t'}
-    if [ -n "$fresh_line" ] && [ "$fresh_msg" != "$short" ]; then
+    if [ "$fresh_level" != ok ] || [ "$fresh_msg" != "$short" ]; then
       case "$fresh_level" in
         ok) ok "$fresh_msg" ;;
         bad) note_bad "$fresh_msg" ;;

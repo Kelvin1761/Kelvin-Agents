@@ -74,7 +74,7 @@ from models.race import AnalystName, Meeting, Region
 # report bytes must not reuse a cache made before the parser carried the spec.
 # 7: AU modern panorama class is parsed from its third component; invalidate
 # unchanged-report cache entries carrying the old "Race N" class value.
-CACHE_VERSION = 18  # 每場加評分版本標記，舊快取冇（17 由身份核對用咗）
+CACHE_VERSION = 19  # Cache parser output only. Older entries include mutable projections.
 DEFAULT_CACHE_PATH = Path(__file__).resolve().parent / ".cache" / "meeting-snapshot-cache.json"
 AU_MEETING_DIR_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})\s+(.+?)(?:\s+Race\s+\d+-\d+)?$")
 
@@ -289,6 +289,11 @@ def _cache_key(meeting):
 def _analysis_files(meeting):
     """Return the output files whose changes require a meeting re-parse."""
     files = []
+    from services.hkjc_rating_manage import history_path
+    from services.model_prob_display import calibration_path
+    shared_input = history_path() if meeting.region == Region.HKJC else calibration_path("au")
+    if shared_input.is_file():
+        files.append(shared_input)
     for folder_path in meeting.folder_paths.values():
         folder = Path(folder_path)
         if meeting.region == Region.HKJC:
@@ -306,6 +311,7 @@ def _analysis_files(meeting):
             files.extend(folder.glob("Race_*_Auto_Scoring.csv"))
             files.extend(folder.glob("*Race * 排位表.md"))
             files.extend(folder.glob("*全日出賽馬匹資料*.md"))
+            files.extend(folder.glob("HKJC_Scratched_Starts_Shadow.json"))
             files.extend(folder.glob("HKJC_Odds_History.json"))      # 獨贏／位置價
         else:
             files.extend(folder.glob("*Racecard.md"))
@@ -538,6 +544,9 @@ def _read_race_watch(meeting):
     return {}
 
 
+L200C_FIELDS = ("l200c_delta", "l200c_d", "l200c_c")
+
+
 def _attach_meeting_context(meeting, meeting_data, races_data, *, snapshot_retry=False):
     """`start_time` (epoch) on each race, both regions; state / tier for AU."""
     hk_doc, hk_snapshots, sealed_starts = None, {}, {}
@@ -556,6 +565,12 @@ def _attach_meeting_context(meeting, meeting_data, races_data, *, snapshot_retry
                 attach_au_exotic(race, meeting_dir, race.get("race_number"), board=board)
     if str(meeting_data.get("region") or "").lower() == "hkjc":
         from services.hkjc_exotic_display import attach_exotic, sealed_ticket_starts, ticket_snapshot
+        # Cached horses may carry fields from a different or now unavailable seal.
+        for races in (races_data.get("races_by_analyst") or {}).values():
+            for race in races:
+                for horse in race.get("horses") or []:
+                    for field in L200C_FIELDS:
+                        horse.pop(field, None)
         hk_doc = attach_exotic(meeting, races_data)
         # Build the outgoing card from its own seal, before this upload has a deployment receipt.
         scripts = Path(__file__).resolve().parent.parent / ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts"
@@ -779,8 +794,12 @@ def _upgrade_open_projections(data, *, now=None):
                     for before, after in zip(original["horses"], new["horses"]):
                         if after.get("model_probability"):
                             before["model_probability"] = after["model_probability"]
-                        if "l200c_c" in after:
-                            before["l200c_c"] = after["l200c_c"]
+                        if region == "hkjc":
+                            for field in L200C_FIELDS:
+                                if field in after:
+                                    before[field] = after[field]
+                                else:
+                                    before.pop(field, None)
         except (OSError, ValueError, KeyError, TypeError, RuntimeError, ImportError, AttributeError) as exc:
             print(f"   ⚠️ {day} {venue} 未能核對舊版顯示 ({type(exc).__name__})")
 
@@ -1216,13 +1235,18 @@ def collect_all_data(cache_path=DEFAULT_CACHE_PATH):
                 "consensus": consensus,
             }
         updated_entries[key] = entry
+
+    _write_cache(cache_path, updated_entries)
+    for m in meetings:
+        entry = updated_entries[_cache_key(m)]
+        # JSON round-tripping separates the two references to the same meeting.
+        entry["races_data"]["meeting"] = entry["meeting"]
         _attach_meeting_context(m, entry["meeting"], entry["races_data"])
         result["meetings"].append(_attach_track_geometry(entry["meeting"]))
         result["races"][entry["meeting_key"]] = entry["races_data"]
         result["consensus"].update(entry["consensus"])
 
     result["meta"] = _build_snapshot_meta(result)
-    _write_cache(cache_path, updated_entries)
     print(f"   Meeting cache: {cache_hits} reused, {len(meetings) - cache_hits} refreshed")
     return result
 

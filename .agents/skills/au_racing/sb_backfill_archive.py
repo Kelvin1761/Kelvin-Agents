@@ -39,7 +39,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from claw_sportsbet_form import (  # noqa: E402
-    BASE, SportsbetFormFetcher, parse_race, parse_runner_blocks, write_meeting)
+    BASE, SportsbetFormFetcher, _date_cached_odds, parse_race, parse_runner_blocks, write_meeting)
 
 PDF_BASE = "https://puntcdn.com/form-guides-sportsbet"
 # archive 目錄名 → Sportsbet 檔名用嘅 slug
@@ -180,6 +180,8 @@ def backfill(mapping, out_root, delay=12.0, max_meetings=3, verbose=True,
                 missing += 1
                 continue
             pr = parse_race(html)
+            if pr["meta"].get("odds"):
+                _date_cached_odds(pr["meta"], f._cache_path(url))
             blk = parse_runner_blocks(html)
             # ⚠️ 場次一定要由頁面攞。raceId 唔跟場次遞增，用 enumerate 會洗牌。
             rno = pr["meta"].get("race_number")

@@ -1016,3 +1016,11 @@ def test_paper_hk_standard_record_and_full_field_arms(monkeypatch):
     assert row['hk_standard'] is True and row['shadow_old'] and row['shadow_neutral']
     assert all(set(out['arm_scores'][arm]) == {'1', '2'} for arm in ('new', 'old', 'neutral'))
     assert 'foreign_live' not in pp['python_auto']
+
+
+def test_paper_trial_diagnostics_stay_on_the_comparison_copy(monkeypatch):
+    from hkjc_racing_engine import barrier_trial
+    context = {'race_date': '2026-12-13', 'python_auto_barrier_trial': {'status': 'covered'}}
+    monkeypatch.setattr(barrier_trial, 'load_table', lambda: None)
+    foreign_scored.paper({}, context)
+    assert context['python_auto_barrier_trial'] == {'status': 'covered'}

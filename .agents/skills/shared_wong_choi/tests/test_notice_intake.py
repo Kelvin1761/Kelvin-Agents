@@ -392,3 +392,25 @@ def test_digest_does_not_hide_interrupted_save(tmp_path, monkeypatch):
     monkeypatch.setattr(job_freshness, 'check', lambda label: {'registered': True, 'current_run_evidence': True, 'state': 'success', 'started_at': (at + timedelta(minutes=1)).isoformat(), 'completed_at': (NOW - timedelta(minutes=1)).isoformat()})
     assert n.daily_digest(tmp_path, NOW)
     assert '自動修唔到 1 件' in sent[-1]
+
+
+def test_old_pending_is_rechecked_before_opening(tmp_path):
+    root = tmp_path / 'self_repair'
+    root.mkdir()
+    items = [ ('self_repair_worker', '❌ 自修'), ('job', '❌ 唔使你跟進'), ('job', '❌ 真故障') ]
+    pending = {n.fingerprint(sender, text): {'at': NOW.isoformat(), 'sender': sender, 'text': text}
+               for sender, text in items}
+    (root / 'notice-state.json').write_text(json.dumps({'pending': pending}))
+    opened = n.intake(tmp_path, NOW)
+    assert len(opened) == 1
+    assert json.loads(Path(opened[0]).read_text())['notice_text'] == '❌ 真故障'
+    rejected = json.loads((root / 'notice-state.json').read_text())['rejected']
+    assert len(rejected) == 2 and all(item['reason'] for item in rejected.values())
+    assert n.intake(tmp_path, NOW) == []
+
+
+def test_current_notice_filter_handles_missing_and_conflicting_text():
+    assert n.rejection_reason('', '❌ 故障')
+    assert n.rejection_reason('job', '')
+    assert n.rejection_reason('job', '❌ 故障但唔使你跟進')
+    assert n.rejection_reason('job', '❌ 故障') is None

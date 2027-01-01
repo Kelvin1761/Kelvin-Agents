@@ -467,12 +467,19 @@ def export_learning_board(root: Path | None = None) -> dict:
                 if rv is None:
                     raise ValueError("覆盤檔讀取失敗")
                 day = _day(key, rv, None)
+                if key in ("au", "hkjc") and (coverage := review_ai.PR.result_coverage(rv.get("reconciliation") or {})):
+                    day["result_coverage"] = coverage
             except Exception:  # noqa: BLE001
+                rv = None
                 day = {"date": p.stem, "summary": {}}
                 errors.append("覆盤檔格式唔啱或讀取失敗")
             ai = None
             try:
                 ai = _optional_dict(_sibling(root, key, p, ".ai.json"))
+                if ai and ai.get("review_sha256") and (rv is None or
+                        ai["review_sha256"] != review_ai.review_digest(rv)):
+                    errors.append("覆盤資料已改，AI 解讀待更新")
+                    ai = None
                 if ai is not None:
                     # Reuse the existing projection to validate nested AI fields.
                     projected = _day(key, {"date": p.stem}, ai)

@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import ast
 import errno
+import hashlib
 import unicodedata
 import json
 import os
@@ -44,6 +45,7 @@ for _p in (str(RACING), str(HERE), str(DELEGATE.parent)):
         sys.path.insert(0, _p)
 
 import post_review as PR  # noqa: E402
+from post_review import review_file  # noqa: E402
 import codex_delegate  # noqa: E402
 
 VERSION = "review-ai-v2"
@@ -781,7 +783,11 @@ def _daily_locked(domain: str, day: str, telegram: bool, out: Path, force: bool)
             try:
                 prev = json.loads(done.read_text(encoding="utf-8"))
                 if prev.get("status") == "ok" or (prev.get("status") == "partial" and prev.get("hypotheses")):
-                    return dict(prev, skipped="已完成或待補審")
+                    review = json.loads(review_file(out, f"{day}.json").read_text(encoding="utf-8"))
+                    legacy_empty = not any(prev.get(k) for k in ("review_sha256", "narrative", "hypotheses"))
+                    if legacy_empty or prev.get("review_sha256") == review_digest(review):
+                        _publish_ai(out, day, prev, telegram)
+                        return dict(prev, skipped="已完成或待補審")
             except ValueError:
                 pass
         return _daily(domain, day, telegram, out)
@@ -852,12 +858,12 @@ def retry_pending(days: int = 14, today: str | None = None, root: Path | None = 
                         if not rpath.is_file():
                             continue
                         counts["retried"] += 1
+                        review_obj = json.loads(rpath.read_text(encoding="utf-8"))
                         wdata, werr = run_gemini(domain, rpath)
                         if not wdata:
                             data.update(writer_error=werr)
                             PR._atomic(path, json.dumps(data, ensure_ascii=False, indent=1))
                             continue
-                        review_obj = json.loads(rpath.read_text(encoding="utf-8"))
                         writer = str(wdata.get("_writer") or "hydrogen")
                         narrative, dropped = fact_check(str(wdata.get("narrative") or ""), review_obj)
                         ok_h, bad_h = check_hypotheses(wdata.get("hypotheses") or [], review_obj, domain)
@@ -865,7 +871,7 @@ def retry_pending(days: int = 14, today: str | None = None, root: Path | None = 
                         registered = register(domain, day, reviewed, reviewer=reviewer,
                                               writer="gemini" if writer == "hydrogen" else writer) if reviewed else 0
                         data.update(
-                            version=VERSION, domain=domain, date=day,
+                            version=VERSION, domain=domain, date=day, review_sha256=review_digest(review_obj),
                             status="partial" if (ok_h and serr) else "ok",
                             writer=writer, writer_pending=False, writer_error=None, error=None,
                             narrative=narrative, dropped_sentences=dropped,
@@ -874,16 +880,20 @@ def retry_pending(days: int = 14, today: str | None = None, root: Path | None = 
                             review_pending=bool(ok_h and serr), registered=registered,
                         )
                         PR._atomic(path, json.dumps(data, ensure_ascii=False, indent=1))
-                        md = directory / f"{day}.md"
-                        if md.exists():
-                            text = md.read_text(encoding="utf-8").split("\n## 🤖 AI 解讀")[0].rstrip("\n")
-                            PR._atomic(md, text + "\n\n" + render_md(data))
+                        _publish_ai(directory, day, data)
                         counts["writer_healed"] += 1
                         counts["healed"] += 1
                         continue
                     hyps = data.get("hypotheses") or []
                     if not hyps or not (data.get("review_pending") or data.get("status") == "partial"):
                         continue
+                    if data.get("review_sha256"):
+                        review = json.loads(review_file(directory, f"{day}.json").read_text(encoding="utf-8"))
+                        if data["review_sha256"] != review_digest(review):
+                            counts["retried"] += 1
+                            refreshed = _daily(domain, day, False, directory)
+                            counts["healed"] += int(refreshed.get("status") == "ok")
+                            continue
                     legacy = data.get("version") != VERSION
                     rejected = [h for h in hyps if legacy and any(
                         (domain == "tennis" and c.startswith(("fav:", "gap:"))) or
@@ -907,6 +917,8 @@ def retry_pending(days: int = 14, today: str | None = None, root: Path | None = 
                                     review_error=None, sonnet_error=None, registered=registered)
                         counts["healed"] += 1
                     PR._atomic(path, json.dumps(data, ensure_ascii=False, indent=1))
+                    if review_file(directory, f"{day}.json").is_file():
+                        _publish_ai(directory, day, data)
                 finally:
                     lock_path.unlink(missing_ok=True)
             except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -941,19 +953,49 @@ def time_since(path: Path) -> float:
         return 1e9
 
 
-def review_file(out: Path, name: str) -> Path:
-    """覆盤檔位置：原目錄優先；冇就跟 `reviews/_archive/<domain>/<YYYY-MM>/` 搵（14 日後歸檔，重跑／補審仍要讀到）。"""
-    p = Path(out) / name
-    if p.exists():
-        return p
-    arch = Path(out).parent / "_archive" / Path(out).name / name[:7] / name
-    return arch if arch.exists() else p
+def review_digest(review):
+    # The creation time changes even when a rerun produces exactly the same facts.
+    facts = {k: v for k, v in review.items() if k != "generated_at"}
+    return hashlib.sha256(json.dumps(facts, sort_keys=True, ensure_ascii=False,
+                                     default=str, separators=(",", ":")).encode()).hexdigest()
+
+
+def _with_ai_section(text, review, result):
+    base = text.split("\n## 🤖 AI 解讀", 1)[0].rstrip("\n")
+    if not result or not (result.get("narrative") or result.get("hypotheses")):
+        return text
+    digest = result.get("review_sha256")
+    if digest and digest != review_digest(review):
+        section = "## 🤖 AI 解讀待更新\n\n覆盤資料已改，等重新核對。\n"
+    else:
+        section = render_md(result)
+        if not digest:
+            section += "\n舊解讀未有記錄對應嘅覆盤版本，數字待核對。\n"
+    return base + "\n\n" + section
+
+
+def _publish_ai(out, day, result, telegram=False):
+    from wongchoi_roi import _locked
+    with _locked(out / ".review-publication"):
+        review = json.loads(review_file(out, f"{day}.json").read_text(encoding="utf-8"))
+        md = review_file(out, f"{day}.md")
+        if md.is_file():
+            old = md.read_text(encoding="utf-8")
+            text = _with_ai_section(old, review, result)
+            if old != text:
+                PR._atomic(md, text)
+    marker = out / f".{day}.ai-telegram-sent"
+    if (telegram and result.get("narrative") and not marker.exists()
+            and result.get("review_sha256") == review_digest(review)):
+        import racing_telegram as T
+        if T.delivered(T.send_message(telegram_text(result), audience="content")):
+            PR._atomic(marker, result["generated_at"])
 
 
 def _daily(domain: str, day: str, telegram: bool, out: Path) -> dict:
     review_path = review_file(out, f"{day}.json")
     review = json.loads(review_path.read_text(encoding="utf-8"))
-    result = {"version": VERSION, "domain": domain, "date": day,
+    result = {"version": VERSION, "domain": domain, "date": day, "review_sha256": review_digest(review),
               "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
     data, err = run_gemini(domain, review_path)
     if not data:
@@ -961,7 +1003,9 @@ def _daily(domain: str, day: str, telegram: bool, out: Path) -> dict:
         if existing.exists():
             try:
                 previous = json.loads(existing.read_text(encoding="utf-8"))
-                if previous.get("status") in ("ok", "partial"):
+                if (previous.get("status") in ("ok", "partial")
+                        and previous.get("review_sha256") == result["review_sha256"]):
+                    _publish_ai(out, day, previous, telegram)
                     return previous
             except ValueError:
                 pass
@@ -970,16 +1014,7 @@ def _daily(domain: str, day: str, telegram: bool, out: Path) -> dict:
                       narrative=fb["narrative"], dropped_sentences=[], hypotheses=[],
                       rejected_hypotheses=[], registered=0, error=err)
         PR._atomic(existing, json.dumps(result, ensure_ascii=False, indent=1))
-        md = out / f"{day}.md"
-        if md.exists():
-            text = md.read_text(encoding="utf-8").split("\n## 🤖 AI 解讀")[0].rstrip("\n")
-            PR._atomic(md, text + "\n\n" + render_md(result))
-        marker = out / f".{day}.ai-telegram-sent"
-        if telegram and result["narrative"] and not marker.exists():
-            import racing_telegram as T
-            res = T.send_message(telegram_text(result), audience="content")
-            if isinstance(res, dict) and res.get("ok"):
-                PR._atomic(marker, result["generated_at"])
+        _publish_ai(out, day, result, telegram)
         return result
     writer = str(data.get("_writer") or "hydrogen")
     narrative, dropped = fact_check(str(data.get("narrative") or ""), review)
@@ -996,16 +1031,7 @@ def _daily(domain: str, day: str, telegram: bool, out: Path) -> dict:
                   rejected_hypotheses=bad_h, reviewer=reviewer, review_error=serr or None,
                   review_pending=bool(ok_h and serr), registered=registered)
     PR._atomic(out / f"{day}.ai.json", json.dumps(result, ensure_ascii=False, indent=1))
-    md = out / f"{day}.md"
-    if md.exists():
-        text = md.read_text(encoding="utf-8").split("\n## 🤖 AI 解讀")[0].rstrip("\n")
-        PR._atomic(md, text + "\n\n" + render_md(result))
-    marker = out / f".{day}.ai-telegram-sent"
-    if telegram and narrative and not marker.exists():
-        import racing_telegram as T
-        res = T.send_message(telegram_text(result), audience="content")
-        if isinstance(res, dict) and res.get("ok"):
-            PR._atomic(marker, result["generated_at"])
+    _publish_ai(out, day, result, telegram)
     return result
 
 

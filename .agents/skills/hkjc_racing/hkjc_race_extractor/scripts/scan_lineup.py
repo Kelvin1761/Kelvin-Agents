@@ -261,7 +261,7 @@ def main() -> int:
     else:
         if result["changes"]:
             print(describe({int(k): v for k, v in result["changes"].items()}))
-        else:
+        elif not result["errors"]:
             print("名單冇變動")
         for race, err in sorted(result["errors"].items()):
             print(f"⚠️ R{race} 掃唔到：{err}")

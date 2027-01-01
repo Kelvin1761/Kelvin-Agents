@@ -235,7 +235,7 @@ def build_board(domains, *, refit=(), roots=None, write_params=True) -> dict:
         try:
             if d in ("au", "hkjc"):
                 root = (roots or {}).get(d) or MP.default_root(d)
-                races, sources = MP.collect(d, root)
+                races, sources = MP.collect(d, root, shared_au=True)
                 # 淨係校準純引擎：混合排名嘅表現由撤回監察盲測，夠數判決之前呢塊板唔准露出嚟
                 board["domains"][d] = {**racing_domain(d, MP.engine_races(races)), "sources": sources}
                 params_path = root / MP.OUTPUT_NAMES[d]

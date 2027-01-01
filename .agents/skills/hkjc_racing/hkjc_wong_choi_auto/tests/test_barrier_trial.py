@@ -194,3 +194,31 @@ def test_observation_cutoff_applies_to_trial_and_time_pool():
     rows = {f'B{i:03}': [['2026-01-01', 0, '草地', 1000, '', 60.0, 1, 1, '好', '2026-02-10T12:00:00+08:00', '第1組', '2026-02-10T12:00:00+08:00']] for i in range(30)}
     rows['A123'] = [original]
     assert ('A123', '2026-02-01') not in bt.trial_figures({'trials': rows}, '2026-02-10')
+
+
+def test_table_coverage_warns_without_changing_available_trial_scores(tmp_path, monkeypatch, capsys):
+    import wongchoi_paths
+    monkeypatch.setattr(wongchoi_paths, 'HK_RACING', tmp_path)
+    path = tmp_path / 'HKJC_Sections/barrier_trials.json'
+    path.parent.mkdir()
+    race = date(2026, 2, 10)
+    context = {'race_date': race.isoformat()}
+    days = [(race - timedelta(days=n)).isoformat() for n in range(bt.MAX_DAYS, bt.MIN_DAYS - 1, -1)]
+    raw = {'A123': [row(order=1)]}
+    for payload, status, scored in [
+        (None, 'unavailable', False), ('{', 'unavailable', False),
+        ({'trials': raw}, 'unknown_coverage', True),
+        ({'trials': raw, 'scraped': 'not a date list', 'empty': []}, 'unknown_coverage', True),
+        ({'trials': raw, 'scraped': days[:-7], 'empty': []}, 'stale', True),  # 課已入表，日期簿落後
+        ({'trials': raw, 'scraped': days[:-1], 'empty': []}, 'stale', True),
+        ({'trials': raw, 'scraped': days[1:], 'empty': []}, 'incomplete', True),
+        ({'trials': raw, 'scraped': days[:-1], 'empty': days[-1:]}, 'covered', True),
+        ({'trials': {}, 'scraped': [], 'empty': days}, 'covered', False),
+    ]:
+        if payload is not None:
+            path.write_text(payload if isinstance(payload, str) else json.dumps(payload))
+        horse = _runner(days=60)
+        assert bt.apply({'1': horse}, context) == int(scored)
+        assert context['python_auto_barrier_trial']['status'] == status
+        assert ('⚠️' in capsys.readouterr().out) == (status != 'covered')
+        assert horse['python_auto']['ability_score_raw'] == (62.4433 if scored else 60.0)

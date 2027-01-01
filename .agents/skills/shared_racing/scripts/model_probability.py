@@ -420,26 +420,135 @@ def _source_state(meeting_dir: Path, names) -> tuple | None:
     return tuple(state)
 
 
+def _au_history_version(core) -> str:
+    from au_betting_strategy_backtest import source_fingerprint
+    from live_record_exclusions import EXCLUSIONS_PATH
+    import wongchoi_paths
+
+    # Scope this memo to one Sydney night and the actual collector/reader code
+    # (including uncommitted changes in a worktree).
+    files = [Path(__file__), Path(core.__file__), Path(wongchoi_paths.__file__),
+             HERE / "sealed_snapshot.py", HERE / "engine_score.py",
+             SHARED / "live_record_exclusions.py", EXCLUSIONS_PATH]
+    return f"{default_target('au')}:{sys.version}:{source_fingerprint(files)['combined_sha256']}"
+
+
+def _au_history_key(meeting, core, version):
+    """Bind the chosen result and all flat candidate snapshot files, including losing manifests/scopes."""
+    from live_record_exclusions import is_excluded
+    from wongchoi_paths import is_snapshot_staging_dir, prediction_snapshot_dir, snapshot_offload_marker
+
+    if is_excluded("au", meeting.name):
+        return None
+
+    def stamp(path, st):
+        return (str(path), st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino)
+
+    result = core.find_existing_results_file("au", meeting)
+    if not result:
+        return None
+    state = [stamp(result, result.stat())]
+    for name in core.SNAPSHOT_DIRS:
+        tree = prediction_snapshot_dir(meeting, name)
+        marker = snapshot_offload_marker(meeting, name)
+        if marker.is_file():
+            state.append(stamp(marker, marker.stat()))
+        try:
+            snapshots = os.scandir(tree)
+        except FileNotFoundError:
+            continue
+        with snapshots:
+            for snap in snapshots:
+                if is_snapshot_staging_dir(snap.name) or not snap.is_dir():
+                    continue
+                directory = Path(snap.path)
+                state.append((str(directory), str(directory.resolve())))
+                with os.scandir(directory) as entries:
+                    state.extend(stamp(e.path, e.stat()) for e in entries)
+    return hashlib.sha256(json.dumps([version, sorted(state)]).encode()).hexdigest()
+
+
+def _read_au_history(path):
+    try:
+        checksum, payload = path.read_bytes().split(b"\n", 1)
+        if hashlib.sha256(payload).hexdigest().encode() != checksum:
+            raise ValueError("checksum mismatch")
+        key, races = json.loads(payload)
+        for race in races:
+            race["model_ids"] = set(race["model_ids"])
+        return key, races
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        print(f"⚠️ AU 歷史快取 {path} 讀唔到，重新收集：{exc}", file=sys.stderr)
+    return None
+
+
+def _shared_au_meeting(meeting, core, path, version, cache):
+    from ledger_io import atomic_write_text, locked
+
+    try:
+        with locked(path):
+            memory = cache.get(str(meeting)) if cache is not None else None
+            if memory and memory[0] and _au_history_key(meeting, core, version) == memory[0]:
+                return copy.deepcopy(memory[1]), "snapshot"
+            saved = _read_au_history(path)
+            for _ in range(2):
+                before = _au_history_key(meeting, core, version)
+                if before and saved and before == saved[0]:
+                    got = saved[1]
+                    break
+                got, src = collect_meeting("au", meeting, core)
+                if not before or src != "snapshot" or not got:
+                    return got, src
+                if before != _au_history_key(meeting, core, version):
+                    continue
+                payload = json.dumps([before, got], default=list, separators=(",", ":"))
+                checksum = hashlib.sha256(payload.encode()).hexdigest()
+                try:
+                    atomic_write_text(path, checksum + "\n" + payload)
+                except OSError as exc:
+                    print(f"⚠️ {path} 歷史快取寫唔到：{exc}", file=sys.stderr)
+                break
+            else:
+                raise RuntimeError(f"{meeting} 歷史輸入持續改動，無法核實")
+            if cache is not None:
+                cache[str(meeting)] = (before, copy.deepcopy(got))
+            return got, "snapshot"
+    except (OSError, SnapshotArchiveOffline) as exc:
+        print(f"⚠️ {meeting} 無法核實歷史快取 {path}，重新收集：{exc}", file=sys.stderr)
+        return collect_meeting("au", meeting, core)
+
+
 def collect(platform: str, root: Path, until: str | None = None, *, fail_offline: bool = False,
-            cache: dict | None = None) -> tuple[list[dict], dict]:
-    """`cache`（只限 AU）：同一個 run 連續收集幾日時由呼叫者傳入，來源檔冇變就唔使重讀（K303）。"""
-    if platform != "au":
-        cache = None      # HKJC 賽果同部署紀錄喺場次夾以外，`_source_state` 睇唔到
+            cache: dict | None = None, shared_au: bool = False) -> tuple[list[dict], dict]:
+    """AU 夜間程式共用逐場次磁碟快取；其他 caller 可以沿用單一 run 嘅記憶體 cache（K303）。"""
+    run_cache = cache if platform == "au" and not shared_au else None
     core = _core()
+    version = None
+    if platform == "au" and shared_au:
+        from wongchoi_paths import control_state_root
+        cache_dir = control_state_root() / "au_history" / hashlib.sha256(os.fsencode(Path(root).resolve())).hexdigest()
+        try:
+            version = _au_history_version(core)
+        except OSError as exc:
+            print(f"⚠️ AU 歷史快取版本讀唔到，重新收集：{exc}", file=sys.stderr)
     races, sources = [], defaultdict(int)
     for m in meeting_list(platform, root):
         if until and m.name[:10] >= until:
             continue
-        before = _source_state(m, core.SNAPSHOT_DIRS) if cache is not None else None
-        saved = cache.pop(str(m), None) if cache is not None else None
-        if saved and before is not None and saved[0] == before:
+        before = _source_state(m, core.SNAPSHOT_DIRS) if run_cache is not None else None
+        saved = run_cache.pop(str(m), None) if run_cache is not None else None
+        if version is not None:
+            got, src = _shared_au_meeting(m, core, cache_dir / (m.name + ".cache"), version, cache)
+        elif saved and before is not None and saved[0] == before:
             got, src = copy.deepcopy(saved[1]), "snapshot"
-            cache[str(m)] = saved
+            run_cache[str(m)] = saved
         else:
             got, src = collect_meeting(platform, m, core)
             # 讀之前同讀之後一樣先記住：途中有人改過就下次再讀
             if src == "snapshot" and got and before is not None and _source_state(m, core.SNAPSHOT_DIRS) == before:
-                cache[str(m)] = (before, copy.deepcopy(got))
+                run_cache[str(m)] = (before, copy.deepcopy(got))
         if platform == "hkjc" and src == "no_results" and m.name[:10] < default_target(platform):
             print(f"❌ missing HKJC results: {m.name}", file=sys.stderr)
             sources["missing_results"] += 1

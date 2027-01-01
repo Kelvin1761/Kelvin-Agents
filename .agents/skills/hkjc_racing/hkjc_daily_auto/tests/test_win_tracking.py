@@ -5,6 +5,8 @@ import sys
 from datetime import date
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import hkjc_win_tracking as tracking  # noqa: E402
 
@@ -63,4 +65,35 @@ def test_reused_number_rejected(tmp_path):
 def test_missing_winner_does_not_count(tmp_path):
     meeting = _meeting(tmp_path, '2026-11-12_ShaTin', {n: n for n in range(1, 6)},
                        [(1, '2 平頭馬', 2), (2, '2 平頭馬', 3), (3, 4, 4), (4, 5, 5), (5, 6, 6)])
+    assert tracking.race_rows(meeting) == []
+
+
+@pytest.mark.parametrize('status,top,expected', [
+    ('PU', 1, (False, False, True)), ('ur', 2, (True, False, False)), ('DISQ', 2, (True, False, False)),
+    ('WV', 1, None), ('unknown', 1, None), ('---', 1, None),
+])
+def test_unplaced_starter_keeps_its_market_price(tmp_path, status, top, expected):
+    ranks = {1: 1 if top == 1 else 2, 2: 2 if top == 1 else 1, 3: 3, 4: 4, 5: 5}
+    meeting = _meeting(tmp_path, '2026-11-12_ShaTin', ranks,
+                       [(1, status, 1.5), (2, 1, 2), (3, 2, 4), (4, 3, 5), (5, 4, 6)])
+    rows = tracking.race_rows(meeting)
+    if expected is None:
+        assert not rows
+    else:
+        row, = rows
+        assert (row['top_won'], row['fav_placed'], row['same_pick']) == expected
+        assert row['top_placed'] == row['top_won'] and not row['fav_won']
+        assert tracking.race_rows(meeting) == rows
+
+
+def test_nonfinisher_does_not_replace_one_of_four_required_finishers(tmp_path):
+    meeting = _meeting(tmp_path, '2026-11-12_ShaTin', {n: n for n in range(1, 5)},
+                       [(1, 1, 2), (2, 2, 3), (3, 3, 4), (4, 'PU', 1.5)])
+    assert tracking.race_rows(meeting) == []
+
+
+@pytest.mark.parametrize('odds', [None, '---', 'NaN', 'Infinity', 0, -1])
+def test_nonfinishing_top_without_a_usable_price_is_not_newly_counted(tmp_path, odds):
+    meeting = _meeting(tmp_path, '2026-11-12_ShaTin', {n: n for n in range(1, 6)},
+                       [(1, 'PU', odds), (2, 1, 2), (3, 2, 4), (4, 3, 5), (5, 4, 6)])
     assert tracking.race_rows(meeting) == []

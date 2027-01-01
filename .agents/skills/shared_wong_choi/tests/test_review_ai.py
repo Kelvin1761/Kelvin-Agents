@@ -671,3 +671,78 @@ def test_forward_dedup_keeps_ledger_and_appends_evidence_once(tmp_path, monkeypa
     evidence = [json.loads(x) for x in (tmp_path / 'hypothesis_evidence.jsonl').read_text().splitlines()]
     assert len(evidence) == 1 and evidence[0]['hypothesis_id'] == 'H-1'
     assert R.register('au', '2026-12-20', [dict(h, direction='model_under')], today='2026-12-20') == 1
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+def test_ai_retry_delivery_after_disabled(tmp_path, monkeypatch, fallback):
+    import racing_telegram as T
+    day = "2026-11-25"
+    _write_review(tmp_path, day)
+    monkeypatch.setattr(R, "retry_pending", lambda **k: {})
+    monkeypatch.setattr(R, "review_hypotheses", lambda *a: ([], None, ""))
+    response = (None, "unavailable") if fallback else ({"narrative": "解讀。", "hypotheses": []}, "")
+    monkeypatch.setattr(R, "run_gemini", lambda *a: response)
+    statuses = iter(["disabled", "sent"])
+    def send(text, *, audience):
+        assert audience == "content"
+        return {"ok": True, "status": next(statuses)}
+    monkeypatch.setattr(T, "send_message", send)
+    for delivered in [False, True, True]:
+        R.daily("hkjc", day, telegram=True, out_dir=tmp_path)
+        assert (tmp_path / f".{day}.ai-telegram-sent").exists() is delivered
+
+
+def test_regenerated_review_markdown_tracks_confirmed_input(tmp_path, monkeypatch):
+    day = "2026-11-25"
+    path = _write_review(tmp_path, day)
+    md = path.with_suffix(".md")
+    md.write_text("# 日報")
+    monkeypatch.setattr(R, "retry_pending", lambda **k: {})
+    calls = []
+    def writer(*args):
+        calls.append(1)
+        return {"narrative": "解讀。" + "新" * len(calls), "hypotheses": []}, ""
+    monkeypatch.setattr(R, "run_gemini", writer)
+    monkeypatch.setattr(R, "review_hypotheses", lambda *a: ([], None, ""))
+    R.daily("hkjc", day, out_dir=tmp_path)
+    for i in range(2):
+        path.write_text(json.dumps(dict(REVIEW, generated_at=str(i))))
+        md.write_text("# 重建")
+        R.daily("hkjc", day, out_dir=tmp_path)
+        assert len(calls) == 1 and md.read_text().count("## 🤖 AI 解讀") == 1
+        assert "解讀。新" in md.read_text()
+    path.write_text(json.dumps(dict(REVIEW, cohorts=[])))
+    R.daily("hkjc", day, out_dir=tmp_path)
+    assert len(calls) == 2 and "解讀。新新" in md.read_text()
+
+
+@pytest.mark.parametrize("domain", ["au", "nba", "tennis"])
+def test_manual_report_rebuild_keeps_ai_without_starting_writer(tmp_path, monkeypatch, domain):
+    import post_review_sports as sports
+    day = "2026-11-25"
+    report = {"date": day, "summary": {"races": 1, "legs": 2}, "reconciliation": {"ok": True}}
+    module, flag = (R.PR, "--platform") if domain == "au" else (sports, "--domain")
+    monkeypatch.setattr(module, "build", lambda *args: report)
+    monkeypatch.setattr(module, "render_md", lambda *args: "# 日報\n")
+    args = [flag, domain, "--date", day, "--output-dir", str(tmp_path)]
+    assert module.main(args) == 0
+    monkeypatch.setattr(R, "run_gemini", lambda *a: ({"narrative": "上次解讀。", "hypotheses": []}, ""))
+    monkeypatch.setattr(R, "review_hypotheses", lambda *a: ([], None, ""))
+    R._daily_locked(domain, day, False, tmp_path, False)
+    assert module.main(args) == 0
+    md = tmp_path / f"{day}.md"
+    assert "上次解讀。" in md.read_text()
+    report["summary"]["legs"] += 1
+    assert module.main(args) == 0
+    assert "上次解讀。" not in md.read_text() and "待更新" in md.read_text()
+
+
+def test_manual_review_projection_uses_json_keys_and_keeps_reviewed_hypotheses(tmp_path):
+    day = "2026-11-25"
+    report = {"race_updates": {"M": {1: {}, "status": "partial"}}}
+    stored = json.loads(json.dumps(report))
+    result = {"review_sha256": R.review_digest(stored), "status": "ok", "narrative": "",
+              "hypotheses": [{"title": "測試假設", "cohort": [], "direction": "model_under"}]}
+    (tmp_path / f"{day}.ai.json").write_text(json.dumps(result))
+    R.PR.write_review(tmp_path, day, report, "# 日報")
+    assert "測試假設" in (tmp_path / f"{day}.md").read_text()

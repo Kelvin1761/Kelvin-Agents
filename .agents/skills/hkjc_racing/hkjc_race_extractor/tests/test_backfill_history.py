@@ -1,5 +1,10 @@
 """backfill_history 解析器：用真頁面 fixture（2019、2025 分段頁；2016 年入口退役馬資料頁）。"""
 import gzip
+import json
+from argparse import Namespace
+from unittest.mock import Mock
+
+import pytest
 import sys
 from pathlib import Path
 
@@ -113,3 +118,65 @@ def test_vet_retired_redirect_is_empty_and_block_page_fails():
     assert b.looks_valid("vet", retired) == "empty"
     assert b.parse_vet(retired) is None
     assert b.looks_valid("vet", "<html>Access denied</html>") is None
+
+
+@pytest.mark.parametrize('legacy', [False, True])
+def test_pending_sectional_retries_then_caches_published_page(tmp_path, monkeypatch, legacy):
+    monkeypatch.setattr(b, 'STATE', tmp_path)
+    monkeypatch.setattr(b, 'RAW', tmp_path / 'raw')
+    monkeypatch.setattr(b, 'in_race_hours', lambda now: False)
+    monkeypatch.setattr(b.time, 'sleep', lambda _: None)
+    monkeypatch.setattr(b, 'notify', Mock(side_effect=AssertionError))
+    race = {'date': '2019-11-03', 'race_no': 1}
+    page = b.sect_path(race)
+    other = str(b.vet_path('HK_2016_A277'))
+    empty = tmp_path / 'empty.json'
+    empty.write_text(json.dumps([str(page), other] if legacy else [other]))
+    (tmp_path / 'races.json').write_text(json.dumps([race]))
+    real = _read('sectional_2019-11-03_R1.html.gz')
+    fetch = Mock(side_effect=[(200, '<p>分段時間及位置 稍後公佈</p>'), (200, real)])
+    monkeypatch.setattr(b, 'fetch', fetch)
+    for n in (1, 2, 2):
+        b.cmd_run(Namespace(kinds='sectional', quiet=True))
+        assert fetch.call_count == n
+        assert json.loads(empty.read_text()) == [other]
+        assert page.exists() == (n == 2)
+    with gzip.open(page, 'rt', encoding='utf-8') as f:
+        assert f.read() == real
+
+
+def test_pending_marker_in_page_with_table_style():
+    html = '<style>.race_table {color: red}</style><p>分段時間及位置 稍後公佈</p>'
+    assert b.looks_valid('sectional', html) == 'pending'
+    listed = ('<table class="race_table"><tr><td></td><td>1</td>'
+              '<td><a href="?horseid=HK_2016_A277">印印腳</a></td><td></td><td></td></tr></table>')
+    assert b.looks_valid('sectional', html + listed) == 'pending'
+    real = _read('sectional_2019-11-03_R1.html.gz')
+    assert b.looks_valid('sectional', real + '<footer>其他資料稍後公佈</footer>') == 'ok'
+
+
+def test_parse_makes_a_legacy_cached_pending_page_retryable(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(b, 'STATE', tmp_path)
+    monkeypatch.setattr(b, 'RAW', tmp_path / 'raw')
+    monkeypatch.setattr(b, 'PARSED', tmp_path)
+    monkeypatch.setattr(b, 'in_race_hours', lambda now: False)
+    monkeypatch.setattr(b.time, 'sleep', lambda _: None)
+    race = {'date': '2019-11-03', 'race_no': 1}
+    page = b.sect_path(race)
+    page.parent.mkdir(parents=True)
+    (tmp_path / 'races.json').write_text(json.dumps([race]))
+    with gzip.open(page, 'wt', encoding='utf-8') as f:
+        f.write('<style>.race_table{}</style><p>分段時間及位置 稍後公佈</p>')
+    fetch = Mock(return_value=(200, _read('sectional_2019-11-03_R1.html.gz')))
+    monkeypatch.setattr(b, 'fetch', fetch)
+    args = Namespace(kinds='sectional', quiet=True)
+    b.cmd_parse(args)
+    b.cmd_status(args)
+    assert "sectional 0 / 1" in capsys.readouterr().out
+    b.cmd_run(args)
+    b.cmd_run(args)
+    fetch.assert_called_once()
+    b.cmd_parse(args)
+    with gzip.open(tmp_path / 'sectionals.jsonl.gz', 'rt', encoding='utf-8') as f:
+        result = json.loads(f.read())
+    assert result['date'] == race['date'] and len(result['horses']) == 12

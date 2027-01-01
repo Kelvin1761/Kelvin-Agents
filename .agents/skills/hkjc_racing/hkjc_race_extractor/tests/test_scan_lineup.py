@@ -276,3 +276,12 @@ def test_verify_applied_treats_an_unreadable_logic_as_unapplied(tmp_path):
     reason = scan.verify_applied(tmp_path / "nope.json",
                                  {"scratched": [{"no": 3, "horse": "X"}]})
     assert reason
+
+
+def test_manual_scan_does_not_report_unchanged_when_sources_fail(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(sys, 'argv', ['scan_lineup', '--base_url', 'https://x?RaceNo=1',
+                                     '--races', '1', '--meeting_dir', str(tmp_path)])
+    monkeypatch.setattr(scan, 'scan_race', lambda *a, **k: {'error': 'timeout'})
+    assert scan.main() == 0
+    output = capsys.readouterr().out
+    assert 'R1 掃唔到' in output and '名單冇變動' not in output

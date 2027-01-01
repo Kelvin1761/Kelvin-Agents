@@ -26,6 +26,11 @@ def _history_for_day(path, mtime_ns, size, inode, day):
     return profiles, trainer_drop_rates(histories, day)
 
 
+def history_path() -> Path:
+    from wongchoi_paths import HK_RACING
+    return Path(HK_RACING) / "HKJC_Sections" / "rating_history.json"
+
+
 def load_rating_manage(analysis_path: Path) -> dict[int, dict]:
     """Use aligned engine history only; missing values stay unknown."""
     scripts = Path(__file__).resolve().parents[3] / ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts"
@@ -33,7 +38,6 @@ def load_rating_manage(analysis_path: Path) -> dict[int, dict]:
         sys.path.insert(0, str(scripts))
     from hkjc_racing_engine.rating_manage import observations, _date, _number, valid_profile_id, recent_rating_rows
     from hkjc_racing_engine.starts import is_valid_start
-    import wongchoi_paths
     path = analysis_path.with_name(analysis_path.name.replace("_Auto_Analysis.md", "_Logic.json"))
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
@@ -44,9 +48,9 @@ def load_rating_manage(analysis_path: Path) -> dict[int, dict]:
     except (OSError, ValueError, TypeError):
         return {}
     try:
-        history_path = Path(wongchoi_paths.HK_RACING) / "HKJC_Sections" / "rating_history.json"
-        stat = history_path.stat()
-        profiles, trainer_rates = _history_for_day(str(history_path), stat.st_mtime_ns, stat.st_size, stat.st_ino, str(race_date))
+        history = history_path()
+        stat = history.stat()
+        profiles, trainer_rates = _history_for_day(str(history), stat.st_mtime_ns, stat.st_size, stat.st_ino, str(race_date))
     except (OSError, ValueError, TypeError, AttributeError):
         profiles, trainer_rates = {}, {}
     out = {}

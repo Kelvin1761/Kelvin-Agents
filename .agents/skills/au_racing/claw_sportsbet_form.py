@@ -36,6 +36,8 @@ import json
 import re
 import time
 from pathlib import Path
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from wongchoi_paths import cold_file, cold_glob  # noqa: E402
@@ -1354,6 +1356,8 @@ def write_meeting(races, out_dir, date_str, venue, verbose=True,
                 f.write(f"{hdr}\n")
                 f.write(f"Track: {cond} | Weather: {meta.get('weather','Unknown')} "
                         f"| Rail: {meta.get('rail','')}\n{'='*60}\n")
+            if meta.get("quote_epoch") is not None:
+                f_fg.write(f"{QUOTE_TIME_HEADER}{meta['quote_epoch']}\n")
             for num in sorted(p["overview"]):
                 ov = p["overview"][num]
                 name = ov.get("name", "?")
@@ -1509,7 +1513,15 @@ def write_meeting(races, out_dir, date_str, venue, verbose=True,
         f"Point-in-time mode: {meeting_mode}; races with page stats recomputed "
         f"from as-of rows and LY from pre-{date_str} snapshots: {pit_races}\n",
         encoding="utf-8")
-    snap = _write_odds_snapshot(updated, out, date_str, venue)
+    # Each batch describes prices observed on the same Sydney date. A retry
+    # crossing midnight must not record yesterday's prices as today's.
+    batches = {}
+    for row in updated:
+        quote_time = row[1]["meta"].get("quote_epoch")
+        day = (datetime.fromtimestamp(quote_time, ZoneInfo("Australia/Sydney")).date().isoformat()
+               if quote_time is not None else "undated")
+        batches.setdefault(day, []).append(row)
+    snap = sum(_write_odds_snapshot(batches[day], out, date_str, venue) for day in sorted(batches))
     if verbose:
         print(f"   往績行：保留 {kept}，因為喺 {date_str} 當日或之後而丟棄 {dropped}")
         if snap:
@@ -1571,8 +1583,13 @@ def _write_odds_snapshot(races, out, date_str, venue, captured_at=None, oldest_p
         if captured_at is not None and not isinstance(exc, FileNotFoundError):
             raise
         doc = {"venue": venue, "date": date_str, "snapshots": []}
+    observed = [p["meta"].get("quote_epoch") for _, p, _ in races if p["meta"].get("odds")]
+    observed_at = None
+    if captured_at is None and observed and all(t is not None for t in observed):
+        observed_at = datetime.datetime.fromtimestamp(max(observed)).astimezone().isoformat(timespec="seconds")
+        oldest_page_at = datetime.datetime.fromtimestamp(min(observed)).astimezone().isoformat(timespec="seconds")
     snapshot = {
-        "captured_at": captured_at or datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+        "captured_at": captured_at or observed_at or datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
         "races": snap,
     }
     if field:
@@ -1592,6 +1609,8 @@ def _write_odds_snapshot(races, out, date_str, venue, captured_at=None, oldest_p
             return 0
         if olds and not set(olds[-1].get("races") or {}) <= set(snap):
             raise ValueError("今次場次少過上一張快照，唔寫入")
+    if observed_at and snapshot in doc["snapshots"]:
+        return 0
     doc["snapshots"].append(snapshot)
     import tempfile
     temp_name = None
@@ -1884,11 +1903,35 @@ def _api_odds_and_status(doc):
         return {}, None
 
 
+QUOTE_TIME_HEADER = "Sportsbet quote epoch: "
+
+
+def cached_quote_epoch(cache_file, sidecar=None):
+    if sidecar is None:
+        return cache_file.stat().st_mtime
+    if sidecar.get("captured_at"):
+        value = sidecar["captured_at"]
+        if not isinstance(value, str):
+            raise ValueError("invalid sidecar quote time")
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+    return cold_file(cache_file.with_suffix(".odds.json"), "sportsbetform").stat().st_mtime
+
+
+def _date_cached_odds(meta, cache_file, sidecar=None):
+    try:
+        meta["quote_epoch"] = cached_quote_epoch(cache_file, sidecar)
+    except (OSError, ValueError) as exc:
+        print(f"   ⚠️ {cache_file.name} 賠率時間無法核實，略過報價：{exc}")
+        meta["odds"] = {}
+        meta.pop("paper_source", None)
+
+
 def _attach_cached_markets(meta, cache_file):
     """The quote, scratch list and capture proof must belong to the same response."""
     sidecar = _odds_sidecar(cache_file)
     # parse_race already filled any browser prices from this exact HTML.
-    if not meta.get("odds"):
+    browser_odds = bool(meta.get("odds"))
+    if not browser_odds:
         odds, status = _api_odds_and_status(sidecar)
         meta["odds"] = odds
         if status is not None:
@@ -1897,6 +1940,8 @@ def _attach_cached_markets(meta, cache_file):
                 and isinstance(sidecar.get("paper_source"), dict)
                 and {str(k): v for k, v in odds.items()} == sidecar.get("odds")):
             meta["paper_source"] = sidecar["paper_source"]
+    if meta.get("odds"):
+        _date_cached_odds(meta, cache_file, None if browser_odds else sidecar)
     if sidecar.get("topn") and sidecar.get("captured_at"):
         meta["topn"] = sidecar["topn"]
         meta["topn_captured_at"] = sidecar["captured_at"]

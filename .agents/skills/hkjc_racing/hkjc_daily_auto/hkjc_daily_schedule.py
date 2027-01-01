@@ -1640,6 +1640,7 @@ def run_lineup(
 
     changes: dict[int, dict] = {}
     errors: dict[int, str] = {}
+    scanned = {}
     for path in logic_files:
         try:
             race = int(path.stem.split("_")[1])
@@ -1650,6 +1651,7 @@ def run_lineup(
         if scan["error"]:
             errors[race] = scan["error"]
             continue
+        scanned[race] = path
         if scan.get("source_disagreement"):
             log(f"HKJC lineup R{race} 兩個來源唔一致：{scan['source_disagreement']}")
         if scan["changed"]:
@@ -1659,25 +1661,45 @@ def run_lineup(
     key = f"{meeting['date']}|{meeting['venue']}"
     record = state.setdefault("meetings", {}).setdefault(key, {})
     record["last_lineup_scan"] = stamp()
+    record["last_lineup_scan_changes"] = len(changes)
+    record["last_lineup_scan_failed_races"] = sorted(errors)
+    pending = record.setdefault("pending_lineup_changes", {})
+    # 發佈中斷時，本地 Logic 可能已經更新。重讀先前嘅變動，只補當前來源仍然確認嗰啲。
+    resumed = {race for race in scanned if str(race) in pending}
+    for race in resumed - changes.keys():
+        previous = pending[str(race)]
+        if not scan_lineup.verify_applied(scanned[race], previous):
+            changes[race] = {**previous, "logic_path": scanned[race]}
+
+    def finish_scan(reason=None):
+        if errors:
+            detail = dict(_CONTROL_OUTCOME) if reason is None else {}
+            detail.update(status="partial", reason="lineup_scan_failed", meeting=meeting["date"],
+                          failed_races=sorted(errors))
+            set_control_outcome(**detail)
+        elif reason:
+            set_control_outcome("ok", reason=reason, meeting=meeting["date"])
+        return EXIT_OK
+
     if errors:
         log(f"HKJC lineup 掃唔到 {len(errors)} 場：{sorted(errors)}")
-    if not changes:
-        record["last_lineup_scan_changes"] = 0
+    if not changes and not resumed:
         save_state(state_path, state)
-        log(f"HKJC lineup: {meeting_dir.name} 名單冇變（{len(logic_files)} 場）")
+        if not errors:
+            log(f"HKJC lineup: {meeting_dir.name} 名單冇變（{len(scanned)} 場）")
         observe_jackpots_after_lineup(meeting_dir)
-        set_control_outcome("ok", reason="lineup_unchanged", meeting=meeting["date"])
-        return EXIT_OK
+        return finish_scan("lineup_unchanged")
 
-    summary = scan_lineup.describe(changes)
-    # 同一批變動唔好重複通知同重複重跑 —— 重跑要 7 分鐘，賽日唔可以打圈。
-    if record.get("last_lineup_signature") == summary:
+    summary = scan_lineup.describe(changes) or "按最新核對名單補回上次中斷嘅更新"
+    # 舊版會喺發佈前寫 signature，重讀 Logic 先可以沿用。
+    if not resumed and record.get("last_lineup_signature") == summary and all(
+        not scan_lineup.verify_applied(scan["logic_path"], scan) for scan in changes.values()
+    ):
         log(f"HKJC lineup: 同一批變動已經處理過，唔重複重跑\n{summary}")
+        save_state(state_path, state)
         observe_jackpots_after_lineup(meeting_dir)
-        set_control_outcome("ok", reason="lineup_already_applied", meeting=meeting["date"])
-        return EXIT_OK
+        return finish_scan("lineup_already_applied")
 
-    # 重跑失敗會清 last_lineup_signature 等下次再試；通知另外記，同一批變動只發一次。
     if record.get("last_lineup_notified") != summary and notify(
         f"🔄 HKJC 出賽名單有變｜{meeting['date']} {meeting['venue']}\n"
         f"{summary}\n"
@@ -1685,17 +1707,19 @@ def run_lineup(
         require_complete=True,
     ):
         record["last_lineup_notified"] = summary
-    record["last_lineup_signature"] = summary
-    record["last_lineup_scan_changes"] = len(changes)
+    record.pop("last_lineup_signature", None)
+    for race, scan in changes.items():
+        pending[str(race)] = {key: scan[key] for key in ("scratched", "added", "replaced")}
     save_state(state_path, state)
 
     # 名單變動嘅重跑要收窄嘅閘：PDF 只需 `valid`，排位表／賽績照樣要 fresh。
     # 唔咁做嘅話，一次 PDF 失敗就可以令一隻已退出嘅馬留喺板上。
     code = run_prerace(state, state_path, meeting=meeting, force=True,
                        gate_mode="field_change", collect_speedpro=False)
+    if code == EXIT_OK and _CONTROL_OUTCOME.get("status") == "dormant":
+        return code
     if code != EXIT_OK:
         # 重跑失敗就唔可以當處理咗，下次掃描要再試。
-        record.pop("last_lineup_signature", None)
         if record.get("last_lineup_pending_notified") != summary and notify(
             f"⏳ HKJC 名單變動未更新到板面｜{meeting['date']} {meeting['venue']}\n"
             f"{summary}\n"
@@ -1713,7 +1737,6 @@ def run_lineup(
     unapplied = {race: reason for race, scan in changes.items()
                  if (reason := scan_lineup.verify_applied(scan["logic_path"], scan))}
     if unapplied:
-        record.pop("last_lineup_signature", None)
         record["lineup_unapplied_streak"] = int(record.get("lineup_unapplied_streak") or 0) + 1
         save_state(state_path, state)
         detail = "\n".join(f"R{race}：{reason}" for race, reason in sorted(unapplied.items()))
@@ -1726,12 +1749,15 @@ def run_lineup(
                             meeting=meeting["date"])
         return EXIT_FAILED
 
+    for race in resumed | changes.keys():
+        pending.pop(str(race), None)
+    record["last_lineup_signature"] = summary
     record["lineup_unapplied_streak"] = 0
     save_state(state_path, state)
     # 更新咗嘅分析係內容 —— Kelvin + Heison（2026-11-05 Kelvin 定）。
     notify(f"✅ HKJC 名單變動已反映｜{meeting['date']} {meeting['venue']}\n{summary}",
            audience="content")
-    return code
+    return finish_scan()
 
 
 def _record_prerace_failure(state, state_path, meeting, meeting_dir, code, output):
@@ -2167,7 +2193,7 @@ def _intraday_must_be_dormant(at: datetime, wait_seconds: float) -> bool:
 
 
 def live_results_prefix(meeting_date: date) -> dict:
-    """The contiguous R1..Rn already captured by hkjc_live_results.py, in fast_extract_results shape."""
+    """Read official results up to the first unresolved race, skipping expired gaps."""
     path = HK_RACING / "HKJC_Race_Results_Database" / "_live" / f"{meeting_date.isoformat()}.json"
     try:
         captured = json.loads(path.read_text(encoding="utf-8"))
@@ -2187,8 +2213,11 @@ def live_results_prefix(meeting_date: date) -> dict:
         row = captured.get(str(race))
         if is_official(row):
             prefix[str(race)] = row
-        elif not (row is None and (progress.get(str(race)) or {}).get("gave_up")):
-            break
+        else:
+            provisional = isinstance(row, dict) and row.get("provisional") is True
+            record = progress.get(str(race)) if isinstance(progress, dict) else None
+            if not (row is None or provisional) or not isinstance(record, dict) or not record.get("gave_up"):
+                break
         race += 1
     return prefix
 
@@ -2229,7 +2258,7 @@ def run_intraday(
         live = live_results_prefix(meeting_date)
         if live:
             results_path.write_text(json.dumps(live, ensure_ascii=False), encoding="utf-8")
-            code, output = 0, f"live capture R1-R{len(live)}"
+            code, output = 0, f"live capture: {sorted(map(int, live))}"
         else:
             code, output = run_cmd(
                 [

@@ -632,6 +632,15 @@ class Worker:
         triage_path, bundle_path = Path(triage_path), Path(bundle_path)
         triage = json.loads(triage_path.read_text(encoding='utf-8'))
         bundle = json.loads(bundle_path.read_text(encoding='utf-8'))
+        if triage_path.name.startswith('notice-') and not triage_path.name.startswith('notice-zboard-'):
+            from shared_wong_choi import notice_intake
+            label = bundle.get('label', '')
+            sender = label[len('notice.'):] if isinstance(label, str) and label.startswith('notice.') else None
+            reason = notice_intake.rejection_reason(sender, bundle.get('notice_text'))
+            if reason:
+                outcome = {'status': 'excluded', 'reason': reason, 'triage': str(triage_path)}
+                atomic_json(notice_intake.done_marker(triage_path), outcome)
+                return outcome
         if triage.get('decision') not in ('opus_handle', 'unknown') and not (
                 triage.get('decision') == 'opus_review'
                 and (mentions_scoring(triage, bundle) or self.scoring_seen(fingerprint(bundle)))):
@@ -934,7 +943,7 @@ class Worker:
             if record is None:
                 continue
             outcome = self.process(record['triage'], record['bundle'], rescue_path=path)
-            if outcome['status'] in ('skipped_rescue', 'duplicate'):      # 冇真正試過，唔好霸住今日嗰單
+            if outcome['status'] in ('skipped_rescue', 'duplicate', 'excluded'):      # 冇真正試過，唔好霸住今日嗰單
                 continue
             from shared_wong_choi import notice_intake
             if notice_intake.retryable(outcome):      # 中途冇額度唔當用咗嗰次機會，聽日再嚟
@@ -1056,7 +1065,7 @@ class Worker:
                 results.append(outcome)
                 # 有結果先銷單；冇額度／到每日上限／工具失蹤就留低下次再做。
                 if (path.name.startswith('notice-')
-                        and outcome['status'] not in ('no_quota', 'daily_limit', 'retry_tomorrow', 'error')
+                        and outcome['status'] not in ('no_quota', 'daily_limit', 'retry_tomorrow', 'error', 'excluded')
                         and not notice_intake.retryable(outcome)):
                     atomic_json(notice_intake.done_marker(path), {'status': outcome['status'],
                                                                  'incident_id': outcome.get('incident_id')})

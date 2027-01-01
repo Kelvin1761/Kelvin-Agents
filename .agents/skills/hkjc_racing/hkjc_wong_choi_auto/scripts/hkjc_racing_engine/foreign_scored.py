@@ -962,7 +962,7 @@ def paper(horses, race_context):
     autos = {str(n): h['python_auto'] for n, h in trial.items() if '_foreign_neutral_raw' in (h.get('python_auto') or {})}
     neutral = _ranks({n: a['_foreign_neutral_raw'] for n, a in autos.items()})
     scored = _ranks({n: a['ability_score_raw'] for n, a in autos.items()})
-    barrier_trial.apply(trial, race_context)
+    barrier_trial.apply(trial, dict(race_context or {}))
     result = build({'horses': trial})
     for n, entry in result['horses'].items():
         entry.update(neutral_rank=neutral.get(n), paper_rank=scored.get(n))

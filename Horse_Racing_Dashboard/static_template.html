@@ -3066,7 +3066,8 @@ async function loadRoiLedger() {
       ...(record || {}),
       _ledger_key: key,
     }));
-  } catch (e) {}
+    return true;
+  } catch (e) { return false; }
 }
 
 function meetingStorageKey(meeting) {
@@ -3269,6 +3270,7 @@ async function pushBettingStateToCloud() {
     });
     const payload = await res.json().catch(() => ({}));
     if (!res.ok || !payload.success) throw new Error(payload.error || `HTTP ${res.status}`);
+    if (pushedVersion !== syncMutationVersion) return true;  // finally queues the newer local state
     if (payload.state && typeof payload.state === 'object') {
       syncedBettingState = payload.state;
       otherMeetingBetStates.clear();
@@ -3279,7 +3281,7 @@ async function pushBettingStateToCloud() {
       }
     }
     lastSyncedSerialized = JSON.stringify(syncedBettingState);
-    if (pushedVersion === syncMutationVersion) hasPendingCommittedChanges = false;
+    hasPendingCommittedChanges = false;
     updateSyncStatus('saved');
     return true;
   } catch(e) {
@@ -3294,10 +3296,12 @@ async function pushBettingStateToCloud() {
 
 async function pullBettingStateFromCloud(renderAfterSync = true) {
   if (!BET_SYNC_ENDPOINT || syncInFlight || hasPendingCommittedChanges || isOddsInputActive()) return;
+  const version = syncMutationVersion;
   try {
     const res = await authorizedFetch(BET_SYNC_ENDPOINT, { cache: 'no-store' });
     if (!res.ok) return;
     const remote = await res.json();
+    if (version !== syncMutationVersion || syncInFlight || hasPendingCommittedChanges) return;
     if (!remote || typeof remote !== 'object') return;
     const serialized = JSON.stringify(remote);
     lastSyncedSerialized = serialized;
@@ -3481,17 +3485,26 @@ async function commitBetsToDatabase() {
       }
     });
   });
-  if (records.length === 0) { alert('呢場暫時冇已確認嘅投注記錄可寫入。'); return; }
   try {
-    const res = await authorizedFetch(ROI_LEDGER_ENDPOINT, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(records),
-    });
-    const j = await res.json().catch(() => ({}));
-    if (!res.ok || !j.success) throw new Error(j.error || 'failed');
-    await loadRoiLedger();
+    if (records.length) {
+      const res = await authorizedFetch(ROI_LEDGER_ENDPOINT, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(records),
+      });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok || !j.success) throw new Error(j.error || 'failed');
+    }
+    const loaded = await loadRoiLedger();
     if (currentView === 'roi') render();
-    alert(`✅ 已將 ${m.venue}（${m.region}）${records.length} 條投注記錄永久寫入 ROI 資料庫（即使清空投注面板亦會保留）。ROI 已即時更新並同步到所有裝置。`);
+    const committed = new Set(records.map(roiRecordKey));
+    const omitted = roiLedger.filter(b => !b._deleted && b.date === m.date &&
+      (!b.region || b.region === m.region) && roiVenueKey(b.venue) === roiVenueKey(m.venue) &&
+      !committed.has(b._ledger_key || roiRecordKey(b)));
+    let message = records.length ? `✅ 已將 ${m.venue}（${m.region}）${records.length} 條投注記錄寫入 ROI 資料庫。`
+      : '呢場暫時冇已確認嘅投注記錄可寫入。';
+    if (!loaded) message += ' 未能核對帳本入面嘅舊記錄。';
+    else if (omitted.length) message += ` 有 ${omitted.length} 條舊記錄今次冇更新（${omitted.map(b => `R${b.race_number} #${b.horse_number}`).join('、')}）。請去 ROI 每日明細核對，退出或唔投嘅可以刪除。`;
+    alert(message);
   } catch (e) {
     alert('寫入 ROI 資料庫失敗，請稍後再試。');
   }
@@ -5561,6 +5574,7 @@ function lbDayHtml(key, d, open) {
     `<li>${esc(h.title)} <span class="lb-tag ${h.verdict === '值得驗證' ? 'lb-tag--good' : h.verdict === '洩漏' ? 'lb-tag--bad' : ''}">${esc(h.verdict)}</span></li>`).join('')}</ul>` : '';
   return `<details class="lb-day"${open ? ' open' : ''}><summary>${esc(d.date)}${d.error ? ` <span class="lb-tag lb-tag--bad">${esc(d.error)}</span>` : ''}${d.reconciliation_ok === false ? ' <span class="lb-tag lb-tag--bad">核數有缺</span>' : ''}</summary>
     <div class="lb-kpis">${kpis}</div>${ai}
+    ${(d.result_coverage || []).map(text => `<p class="calib-card__meta">賽果覆蓋：${esc(text)}</p>`).join('')}
     ${(d.reconciliation_meetings || []).map(m => `<p class="calib-card__meta">${esc(m.meeting)} 缺 ${esc(m.missing)}（${esc(m.reason_text || '原因未知（舊覆盤未細分）')}）</p>`).join('')}
     ${misses ? `<h4 class="pf-h2" style="font-size:var(--text-sm);margin:10px 0 2px">失手場（每場一匹高估／低估）</h4><ul class="lb-list">${misses}</ul>` : ''}
     ${favSecond ? `<h4 class="pf-h2" style="font-size:var(--text-sm);margin:10px 0 2px">🔬 大熱贏、我哋排第二：點解冇揀佢（逐項拆分差；只係解釋，唔改模型）</h4>${favSecond}` : ''}
@@ -11329,6 +11343,10 @@ function toggleSession(key) {
   render();
 }
 
+function roiRecordKey(b) {
+  return `${b.date}|${b.venue}|${b.race_number}|${b.horse_number}`;
+}
+
 function getFilteredROI(season = null) {
   const roi = DASHBOARD_DATA.roi || {};
   // The permanent ROI ledger is authoritative.  Tombstones suppress matching
@@ -11337,11 +11355,11 @@ function getFilteredROI(season = null) {
   const baseMap = {};
   const fromLedger = new Set();
   (roi.bets || []).forEach(b => {
-    const key = `${b.date}|${b.venue}|${b.race_number}|${b.horse_number}`;
+    const key = roiRecordKey(b);
     baseMap[key] = { ...b, _ledger_key: key };
   });
   roiLedger.forEach(b => {
-    const key = b._ledger_key || `${b.date}|${b.venue}|${b.race_number}|${b.horse_number}`;
+    const key = b._ledger_key || roiRecordKey(b);
     if (b._deleted) { delete baseMap[key]; fromLedger.delete(key); }
     else { baseMap[key] = b; fromLedger.add(key); }
   });
@@ -11355,15 +11373,10 @@ function getFilteredROI(season = null) {
     : regionBets;
 
   // Recompute totals
-  const totalStake = bets.reduce((s,b) => s + (b.stake||0), 0);
-  const totalPayout = bets.reduce((s,b) => s + (b.payout||0), 0);
-  const totalProfit = bets.reduce((s,b) => s + (b.net_profit||0), 0);
-  const wins = bets.filter(b => b.status === 'won').length;
-  const losses = bets.filter(b => b.status === 'lost').length;
-  const winRate = (wins + losses) > 0 ? Math.round(wins/(wins+losses)*1000)/10 : 0;
-  const roiPct = totalStake > 0 ? Math.round(totalProfit/totalStake*1000)/10 : 0;
+  const {stake: totalStake, payout: totalPayout, profit: totalProfit, wins, losses,
+    roi: roiPct, win_rate: winRate} = roiGroupStats(bets);
   let cum = 0;
-  const settled = bets.filter(b => b.status !== 'pending');
+  const settled = bets.filter(roiSettled);
   const rp = settled.map(b => { cum += (b.net_profit||0); return {date:b.date,venue:b.venue,race_number:b.race_number,horse_name:b.horse_name,profit:b.net_profit||0,cumulative:Math.round(cum*100)/100}; });
   // Daily breakdown
   const dm = {};
@@ -11371,7 +11384,9 @@ function getFilteredROI(season = null) {
     // 「HappyValley」（App）同「Happy Valley」（舊匯入）係同一個賽日，唔好分開兩行。
     const k = `${b.date}-${roiVenueKey(b.venue)}`;
     if (!dm[k]) dm[k] = {date:b.date,venue:b.venue,venue_key:roiVenueKey(b.venue),region:b.region,bets:0,stake:0,payout:0,profit:0,wins:0};
-    dm[k].bets++; dm[k].stake += b.stake||0; dm[k].payout += b.payout||0; dm[k].profit += b.net_profit||0;
+    dm[k].bets++;
+    if (!roiSettled(b)) return;
+    dm[k].stake += b.stake||0; dm[k].payout += b.payout||0; dm[k].profit += b.net_profit||0;
     if (b.status==='won') dm[k].wins++;
   });
   const db = Object.values(dm).map(d => ({...d, profit:Math.round(d.profit*100)/100}));
@@ -11379,9 +11394,9 @@ function getFilteredROI(season = null) {
   // Where the rows came from, so the page can say what this ROI actually covers.
   // Without it the ROI tab (snapshot + ledger) and the Portfolio tab (ledger only)
   // silently disagree about how many bets you have made.
-  const ledgerCount = bets.filter(b => fromLedger.has(b._ledger_key || `${b.date}|${b.venue}|${b.race_number}|${b.horse_number}`)).length;
+  const ledgerCount = bets.filter(b => fromLedger.has(b._ledger_key || roiRecordKey(b))).length;
   const sources = {ledger: ledgerCount, snapshot: bets.length - ledgerCount};
-  return {total_bets:bets.length,total_stake:Math.round(totalStake*100)/100,total_payout:Math.round(totalPayout*100)/100,total_profit:Math.round(totalProfit*100)/100,roi_pct:roiPct,win_rate:winRate,wins,losses,running_profit:rp,daily_breakdown:db,side_roi:roi.side_roi,bets,sources,season:season||'all',region_bets:regionBets};
+  return {total_bets:bets.length,total_stake:Math.round(totalStake*100)/100,total_payout:Math.round(totalPayout*100)/100,total_profit:Math.round(totalProfit*100)/100,roi_pct:roiPct,win_rate:winRate ?? 0,wins,losses,running_profit:rp,daily_breakdown:db,side_roi:roi.side_roi,bets,sources,season:season||'all',region_bets:regionBets};
 }
 
 // ═══════════════════════════════════════════════
@@ -11465,9 +11480,13 @@ const ROI_DIMS = [
   { key: 'trainer', title: '練馬師', icon: '🏠', people: true },
 ];
 const ROI_PEOPLE_MIN = 3;
+function roiSettled(b) { return b.status !== 'pending'; }
+
 function roiGroupStats(bets) {
-  const s = { n: bets.length, wins: 0, losses: 0, stake: 0, profit: 0 };
+  const s = { n: bets.length, wins: 0, losses: 0, stake: 0, profit: 0, payout: 0 };
   bets.forEach(b => {
+    if (!roiSettled(b)) return;
+    s.payout += b.payout || 0;
     if (b.status === 'won') s.wins++; else if (b.status === 'lost') s.losses++;
     s.stake += b.stake || 0; s.profit += b.net_profit || 0;
   });
@@ -11477,7 +11496,7 @@ function roiGroupStats(bets) {
   return s;
 }
 function roiBreakdowns(bets) {
-  const metas = bets.map(b => [b, roiBetMeta(b)]);
+  const metas = bets.filter(roiSettled).map(b => [b, roiBetMeta(b)]);
   return ROI_DIMS.map(dim => {
     const groups = new Map();
     let covered = 0;
@@ -11493,7 +11512,7 @@ function roiBreakdowns(bets) {
     const ranked = rows.filter(r => r.n >= (dim.people ? ROI_PEOPLE_MIN : 3) && r.roi != null);
     const best = ranked.length ? ranked.reduce((a, b) => (b.roi > a.roi ? b : a)) : null;
     const worst = ranked.length > 1 ? ranked.reduce((a, b) => (b.roi < a.roi ? b : a)) : null;
-    return { ...dim, rows, covered, total: bets.length, best, worst: worst && worst !== best ? worst : null };
+    return { ...dim, rows, covered, total: metas.length, best, worst: worst && worst !== best ? worst : null };
   });
 }
 function roiMoney(v) { const n = Number(v || 0); return `${n >= 0 ? '+' : '−'}$${Math.abs(n).toFixed(2)}`; }
@@ -11530,8 +11549,8 @@ function renderRoiKpis(roi, scopeLabel, prev = null) {
     <div class="roi-hero ${roiTone(roi.total_profit)}">
       <div class="roi-hero__label">${esc(scopeLabel)} · 回報率</div>
       <div class="roi-hero__value">${roiPctText(roi.roi_pct)}</div>
-      <div class="roi-hero__sub"><b>${roiMoney(roi.total_profit)}</b> 淨利 · 投入 $${roi.total_stake.toFixed(2)} → 回報 $${roi.total_payout.toFixed(2)}</div>
-      ${prev && prev.total_bets ? `<div class="roi-hero__vs"><span>${esc(prev.label)}</span><b class="${roiTone(prev.roi_pct)}">${roiPctText(prev.roi_pct)}</b><em class="${roiTone(roi.roi_pct - prev.roi_pct)}">${roi.roi_pct - prev.roi_pct >= 0 ? '▲' : '▼'} ${Math.abs(Math.round((roi.roi_pct - prev.roi_pct) * 10) / 10)} 個百分點</em></div>` : ''}
+      <div class="roi-hero__sub"><b>${roiMoney(roi.total_profit)}</b> 淨利 · 已結算投入 $${roi.total_stake.toFixed(2)} → 回報 $${roi.total_payout.toFixed(2)}</div>
+      ${prev && prev.roi_pct != null && roi.roi_pct != null ? `<div class="roi-hero__vs"><span>${esc(prev.label)}</span><b class="${roiTone(prev.roi_pct)}">${roiPctText(prev.roi_pct)}</b><em class="${roiTone(roi.roi_pct - prev.roi_pct)}">${roi.roi_pct - prev.roi_pct >= 0 ? '▲' : '▼'} ${Math.abs(Math.round((roi.roi_pct - prev.roi_pct) * 10) / 10)} 個百分點</em></div>` : ''}
     </div>
     <div class="roi-kpi"><span>投注</span><strong>${roi.total_bets}</strong><small>${settled} 已結算</small></div>
     <div class="roi-kpi"><span>命中率</span><strong>${roi.win_rate}%</strong><small>${roi.wins} 中 · ${roi.losses} 唔中</small></div>

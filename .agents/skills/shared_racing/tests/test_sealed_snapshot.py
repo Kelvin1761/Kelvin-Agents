@@ -155,7 +155,7 @@ def test_strict_collection_rejects_corrupt_even_with_valid_meetings(tmp_path, mo
 def test_unusable_snapshot_reports_kept_previous_truthfully(tmp_path, monkeypatch, reason, previous):
     """覆核情境：首次安裝／舊參數遺失或壞咗，唔可以聲稱已保留上一份。"""
     import calibration_board as CB
-    monkeypatch.setattr(MP, 'collect', lambda *args: ([], {reason: 1}))
+    monkeypatch.setattr(MP, 'collect', lambda *args, **kwargs: ([], {reason: 1}))
     params = tmp_path / MP.OUTPUT_NAMES['hkjc']
     if previous is not None:
         params.write_text(previous)
@@ -303,3 +303,190 @@ def test_deployment_receipt_and_fallback_are_visible_in_the_reflector(tmp_path, 
     for p in first.glob("*.csv"):
         (meeting / p.name).write_bytes(p.read_bytes())
     assert "評緊目錄現行版本" in reflect()
+
+
+@pytest.fixture
+def au_history(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path / "control"))
+    root = tmp_path / "races"
+    m = root / "Archive" / "2026-11-01 Track"
+    m.mkdir(parents=True)
+    result = m / "Race_Results_Reflector.md"
+    result.write_text("## Race 1\n" + "".join(f"第{i}名：#{i} 馬{i}\n" for i in range(1, 5)))
+    snap = _snapshot(m, "a", "2026-11-01T09:00:00+11:00")
+    calls = Mock(wraps=MP.collect_meeting)
+    monkeypatch.setattr(MP, "collect_meeting", calls)
+    return root, m, snap, result, calls
+
+
+def test_au_history_reuse_cutoff_and_versions(au_history, monkeypatch):
+    root, m, snap, result, calls = au_history
+    want = MP.collect("au", root)
+    calls.reset_mock()
+    got = MP.collect("au", root, shared_au=True)
+    assert got == want and got[0][0]["model_ids"] == {None}
+    got[0][0]["rows"].clear()
+    assert MP.collect("au", root, until=m.name[:10], shared_au=True) == ([], {})
+    assert MP.collect("au", root, until="2026-11-02", shared_au=True, cache={}) == want
+    assert calls.call_count == 1
+    # Changing the reader's source, then crossing Sydney midnight, each
+    # requires a fresh verification even with an unchanged race directory.
+    reader = root / "reader.py"
+    reader.write_text(Path(core.__file__).read_text())
+    monkeypatch.setattr(core, "__file__", str(reader))
+    assert MP.collect("au", root, shared_au=True) == want
+    reader.write_text(reader.read_text() + "\n# new reader version")
+    assert MP.collect("au", root, shared_au=True) == want
+    monkeypatch.setattr(MP, "default_target", lambda platform: "2100-01-02")
+    assert MP.collect("au", root, shared_au=True) == want
+    assert calls.call_count == 4
+
+
+def test_au_history_rechecks_result_path_size_and_time(au_history):
+    import os
+    root, m, snap, result, calls = au_history
+    def collect():
+        return MP.collect("au", root, shared_au=True)
+    want = collect()
+    st = result.stat()
+    os.utime(result, ns=(st.st_atime_ns, st.st_mtime_ns + 1))
+    assert collect() == want and calls.call_count == 2
+    result.write_text(result.read_text() + "\n")
+    os.utime(result, ns=(st.st_atime_ns, st.st_mtime_ns + 1))
+    assert collect() == want and calls.call_count == 3
+    preferred = m / "Race_Results_new.json"
+    preferred.write_text("{}")
+    assert collect() == ([], {"snapshot": 1})
+    preferred.unlink()
+    result.unlink()
+    assert collect() == ([], {"no_results": 1})
+    result.write_text("## Race 1\n第1名：#1 馬1\n第2名：#2 馬2\n")
+    assert len(collect()[0][0]["rows"]) == 2
+
+
+def test_au_history_snapshot_candidates_and_corruption(au_history, capsys):
+    root, m, snap, result, calls = au_history
+    want = MP.collect("au", root, shared_au=True)
+    # Exactly at the cutoff never displaces the eligible snapshot.
+    newer = _snapshot(m, "b", "2026-11-01T11:30:00+11:00", ability=100)
+    assert MP.collect("au", root, shared_au=True) == want and calls.call_count == 2
+    manifest = newer / "manifest.json"
+    manifest.write_text(manifest.read_text().replace("11:30:00", "11:29:59"))
+    assert MP.collect("au", root, shared_au=True)[0][0]["rows"][0]["ability"] == 99
+    _edit(snap / "Race_1_Logic.json")
+    (newer / "Race_1_Logic.json").unlink()
+    assert MP.collect("au", root, shared_au=True) == ([], {"corrupt": 1})
+    assert "Race_1_Logic.json" in capsys.readouterr().err
+    with pytest.raises(MP.SnapshotCorrupt):
+        MP.collect("au", root, shared_au=True, cache={}, fail_offline=True)
+
+
+def test_au_history_warns_and_recovers_bad_cache(au_history, tmp_path, capsys):
+    root, m, snap, result, calls = au_history
+    want = MP.collect("au", root, shared_au=True)
+    path, = (tmp_path / "control").rglob("*.cache")
+    data = path.read_bytes()
+    assert b"79.0" in data
+    for damage in (data.replace(b"79.0", b"19.0"), b"{"):
+        path.write_bytes(damage)
+        assert MP.collect("au", root, shared_au=True) == want
+        assert str(path) in capsys.readouterr().err
+        assert MP.collect("au", root, shared_au=True) == want
+    assert calls.call_count == 3
+
+
+def test_au_history_offload_move_loss_and_recovery(au_history, tmp_path, monkeypatch):
+    import wongchoi_paths
+    root, m, snap, result, calls = au_history
+    want = MP.collect("au", root, shared_au=True)
+    archive = tmp_path / "archive"
+    moved = archive / "au" / m.name
+    moved.parent.mkdir(parents=True)
+    snap.parent.rename(moved)
+    monkeypatch.setattr(wongchoi_paths, "SNAPSHOT_ARCHIVE_ROOT", archive)
+    (m / "Prediction_Snapshots.offloaded.json").write_text(json.dumps({"archive_relpath": "au/" + m.name}))
+    restored = MP.collect("au", root, shared_au=True)
+    assert restored[0][0]["rows"] == want[0][0]["rows"]
+    assert restored[0][0]["snapshot_path"] == str((moved / "a").resolve())
+    moved.rename(archive / "unmounted")
+    with pytest.raises(MP.SnapshotArchiveOffline):
+        MP.collect("au", root, shared_au=True, fail_offline=True)
+    (archive / "unmounted").rename(moved)
+    assert MP.collect("au", root, shared_au=True, fail_offline=True) == restored
+
+
+def test_au_history_changes_during_collection_are_retried(au_history, monkeypatch):
+    root, m, snap, result, calls = au_history
+    def replace_once(*args):
+        got = calls(*args)
+        if calls.call_count == 1:
+            result.write_text("## Race 1\n第1名：#1 馬1\n第2名：#2 馬2\n")
+        return got
+    monkeypatch.setattr(MP, "collect_meeting", replace_once)
+    fresh = MP.collect("au", root, shared_au=True)
+    assert len(fresh[0][0]["rows"]) == 2
+    assert MP.collect("au", root, shared_au=True) == fresh and calls.call_count == 2
+
+
+def test_au_history_excluded_meeting_does_not_probe_bad_marker(au_history, monkeypatch):
+    import live_record_exclusions as exclusions
+    root, m, snap, result, calls = au_history
+    MP.collect("au", root, shared_au=True)
+    monkeypatch.setattr(exclusions, "is_excluded", lambda platform, name: name == m.name)
+    (m / "Prediction_Snapshots.offloaded.json").symlink_to(result)
+    assert MP.collect("au", root, shared_au=True, fail_offline=True) == ([], {"excluded": 1})
+
+
+def test_au_history_cache_storage_failure_uses_fresh_read_once(au_history, monkeypatch, capsys):
+    import ledger_io
+    root, m, snap, result, calls = au_history
+    want = MP.collect("au", root)
+    calls.reset_mock()
+    def disk_full(path, text):
+        raise OSError("disk full")
+    monkeypatch.setattr(ledger_io, "atomic_write_text", disk_full)
+    assert MP.collect("au", root, shared_au=True) == want
+    assert calls.call_count == 1 and "disk full" in capsys.readouterr().err
+
+
+def test_au_history_concurrent_readers_share_first_collection(au_history):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    root, m, snap, result, calls = au_history
+    start = Barrier(2)
+    def collect(_):
+        start.wait(timeout=10)
+        return MP.collect("au", root, shared_au=True)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a, b = pool.map(collect, (1, 2))
+    assert a == b and a[0] and calls.call_count == 1
+
+
+def test_three_nightly_entry_points_share_verified_au_rows(au_history, tmp_path):
+    import au_benter_stage2
+    import calibration_board
+    import post_review
+
+    root, m, snap, result, calls = au_history
+    board = calibration_board.build_board(["au"], roots={"au": root})
+    assert board["domains"]["au"]["sources"] == {"snapshot": 1}
+    review = post_review.build("au", m.name[:10], root)
+    assert review["sources"] == {"snapshot": 1}
+    stage = au_benter_stage2.run_day("2026-11-02", data_root=root, output_root=tmp_path / "paper",
+                                     log_root=tmp_path, history_cache={})
+    assert stage["status"] == "ok"
+    assert calls.call_count == 1
+
+
+def test_au_backfill_memory_uses_same_strong_key(au_history):
+    root, m, snap, result, calls = au_history
+    memory = {}
+    rows, _ = MP.collect("au", root, cache=memory, shared_au=True)
+    assert str(m) in memory
+    rows[0]["rows"].clear()
+    assert MP.collect("au", root, cache=memory, shared_au=True)[0][0]["rows"]
+    _edit(snap / "Race_1_Logic.json")
+    with pytest.raises(MP.SnapshotCorrupt):
+        MP.collect("au", root, cache=memory, shared_au=True, fail_offline=True)
+    assert calls.call_count == 2

@@ -415,3 +415,31 @@ def test_reconciliation_export_legacy_and_private_errors():
     rows = _day('au', rv, None)['reconciliation_meetings']
     assert rows[0]['reason_text'] == '未有合資格快照（舊覆盤未細分）'
     assert rows[1]['reason_text'] == '封存快照損壞／讀取失敗'
+
+
+def test_export_shows_no_result_coverage_and_hides_outdated_ai(tmp_path):
+    folder = tmp_path / "reviews" / "au"
+    folder.mkdir(parents=True)
+    day = "2027-01-01"
+    (folder / f"{day}.json").write_text(json.dumps({"date": day, "reconciliation": {
+        "ok": True, "meetings": [{"meeting": "Example", "missing": 0, "reason": "no_results"}]}}))
+    (folder / f"{day}.ai.json").write_text(json.dumps({"status": "ok", "narrative": "舊數字",
+                                                       "review_sha256": "old"}))
+    row = export_learning_board(tmp_path)["domains"]["au"]["days"][0]
+    assert row["reconciliation_ok"] is True
+    assert row["result_coverage"] == ["Example（冇賽果，原因未能核實）"]
+    assert "ai" not in row and "待更新" in row["error"]
+
+
+def test_unreadable_review_cannot_borrow_another_days_ai_digest(tmp_path):
+    import hashlib
+    folder = tmp_path / "reviews" / "au"
+    folder.mkdir(parents=True)
+    contents = '{"date":"2027-01-02"}'
+    (folder / "2027-01-02.json").write_text(contents)
+    (folder / "2027-01-01.json").write_text("{")
+    (folder / "2027-01-01.ai.json").write_text(json.dumps({
+        "status": "ok", "narrative": "另一日", "review_sha256": hashlib.sha256(contents.encode()).hexdigest()}))
+    rows = export_learning_board(tmp_path)["domains"]["au"]["days"]
+    failed = next(row for row in rows if row["date"] == "2027-01-01")
+    assert "ai" not in failed and "覆盤檔" in failed["error"]

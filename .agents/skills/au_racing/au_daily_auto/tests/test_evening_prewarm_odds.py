@@ -97,8 +97,7 @@ def test_morning_rebuild_labels_unchanged(tmp_path):
     """早更／午更唔經 analyse_one_meeting 嘅 prewarm 分支：mode 唔係 evening-analyse 就照寫。"""
     folder = tmp_path / "2026-12-22 Fixture Race 1-2"
     folder.mkdir()
-    _log, betfair = _analyse(folder, "morning", "2.0")
-    betfair.assert_called_once()
+    assert _full_analyse(folder, "morning", "2.0") == [True]
     assert (folder / S.ODDS_HISTORY).exists()
 
 

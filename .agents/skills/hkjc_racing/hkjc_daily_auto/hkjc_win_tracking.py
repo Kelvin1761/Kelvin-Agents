@@ -14,6 +14,7 @@ actually paid).  No ROI here: ROI goes through the unified board only
 from __future__ import annotations
 
 import json
+import math
 import sys
 from datetime import date
 from pathlib import Path
@@ -24,6 +25,8 @@ AUTO_SCRIPTS = ROOT / ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts"
 for path in (ROOT, AUTO_SCRIPTS):
     if str(path) not in sys.path:
         sys.path.insert(0, str(path))
+
+from hkjc_racing_engine.career import classify_finish_status
 
 FORWARD_START = date(2026, 11, 11)   # first meeting after the decision
 REPLAY_REFERENCE = "回放基準（434 場）：首選頭馬 25.1% vs 熱門 28.1%，首選上名 52.3% vs 60.1%"
@@ -62,11 +65,17 @@ def race_rows(meeting_dir: Path) -> list[dict]:
         for item in race.get("results") or []:
             try:
                 pos = result_position(item["pos"])
-                if pos is not None:
-                    board[int(item["horse_no"])] = (pos, float(item["win_odds"]))
-            except (KeyError, TypeError, ValueError):
+                odds = float(item["win_odds"])
+                if pos is None:
+                    if classify_finish_status(None, item["pos"]) != "started_no_finish":
+                        continue
+                    if not math.isfinite(odds) or odds <= 0:
+                        continue
+                board[int(item["horse_no"])] = (pos, odds)
+            except (KeyError, TypeError, ValueError, OverflowError):
                 continue
-        if not ranked or ranked[0][0] == 999 or len(board) < 4 or not any(pos == 1 for pos, _ in board.values()):
+        finishes = [pos for pos, _ in board.values() if pos is not None]
+        if not ranked or ranked[0][0] == 999 or len(finishes) < 4 or 1 not in finishes:
             continue
         top = ranked[0][1]
         favourite = min(board, key=lambda horse: (board[horse][1], horse))
@@ -74,8 +83,8 @@ def race_rows(meeting_dir: Path) -> list[dict]:
             continue
         rows.append({
             "meeting": meeting_dir.name, "race": int(race_no),
-            "top_won": board[top][0] == 1, "top_placed": board[top][0] <= 3,
-            "fav_won": board[favourite][0] == 1, "fav_placed": board[favourite][0] <= 3,
+            "top_won": board[top][0] == 1, "top_placed": board[top][0] in (1, 2, 3),
+            "fav_won": board[favourite][0] == 1, "fav_placed": board[favourite][0] in (1, 2, 3),
             "same_pick": top == favourite,
         })
     return rows

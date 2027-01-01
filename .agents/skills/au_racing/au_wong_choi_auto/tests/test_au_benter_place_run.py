@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import json
 from pathlib import Path
 import sys
@@ -10,8 +10,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import au_benter_stage2 as b
 
 
-@pytest.mark.parametrize('count,k', [(5, 2), (8, 3)])
-def test_place_arms_settlement_and_idempotence(tmp_path, monkeypatch, count, k):
+@pytest.mark.parametrize('count,k,scenario', [(5, 2, 'normal'), (8, 3, 'normal'),
+                                              (5, 2, 'late_file'), (5, 2, 'late_race'),
+                                              (5, 2, 'empty_race'), (5, 2, 'removed')])
+def test_place_arms_settlement_and_idempotence(tmp_path, monkeypatch, count, k, scenario):
     day = '2026-12-18'
     meeting = tmp_path / f'{day} Venue Race 1-1'
     snapdir = meeting / '_prediction_snapshots' / 'snapshot'
@@ -31,11 +33,21 @@ def test_place_arms_settlement_and_idempotence(tmp_path, monkeypatch, count, k):
     quote = {'market': 'place', 'start': start, 'ts': datetime(2026, 12, 18, 2, 49, tzinfo=timezone.utc).timestamp() * 1000,
              'status': 'OPEN', 'inplay': False, 'winners': k,
              'runners': [{'id': i, 'status': 'ACTIVE', 'back': 2.5, 'lay': 2.5} for i in range(1, count + 1)]}
+    if scenario == 'removed':
+        quote['runners'][-1]['status'] = 'REMOVED'
     (logs / 'snapshots.jsonl').write_text(json.dumps(quote) + '\n')
     result_rows = [{'horse_no': i, 'horse_name': f'Horse {i}', 'placing': min(i, k) if i <= k + 1 else i} for i in range(1, count + 1)]
+    structured = {1: {'results': result_rows}}
+    if scenario == 'removed':
+        structured[1] = {'results': result_rows[:-1], 'scratched_horse_numbers': [count]}
+    if scenario == 'late_race':
+        structured = {2: {'results': result_rows}}
+    if scenario == 'empty_race':
+        structured[1] = {'results': []}
+    file_exists = scenario != 'late_file'
     core = SimpleNamespace(select_prerace_snapshot=lambda *a: (snapdir, datetime(2026, 12, 17, 22, tzinfo=timezone.utc), datetime(2026, 12, 18, 2, tzinfo=timezone.utc)),
-                           load_prediction_rows=lambda *a: {1: rows}, find_existing_results_file=lambda *a: meeting / 'result',
-                           load_structured_results=lambda *a: {1: {'results': result_rows}})
+                           load_prediction_rows=lambda *a: {1: rows}, find_existing_results_file=lambda *a: (meeting / 'result') if file_exists else None,
+                           load_structured_results=lambda *a: structured)
     mp = b.model_probability
     monkeypatch.setattr(mp, '_core', lambda: core)
     monkeypatch.setattr(mp, 'meeting_list', lambda *a: [meeting])
@@ -47,14 +59,39 @@ def test_place_arms_settlement_and_idempotence(tmp_path, monkeypatch, count, k):
     monkeypatch.setattr(mp, 'params_before', lambda *a, **kw: params)
     monkeypatch.setattr(mp, 'top2_params_before', lambda *a, **kw: params)
     output = tmp_path / 'out'
-    assert b.run_day(day, data_root=tmp_path, output_root=output, log_root=logs.parent)['written'] == 2
+    def run():
+        return b.run_day(day, data_root=tmp_path, output_root=output, log_root=logs.parent)
+    first = run()
+    assert first['written'] == 2
     pred = output / 'AU_Benter_Stage2.jsonl'
     results = output / 'AU_Benter_Stage2_Results.jsonl'
+    if scenario in ('late_file', 'late_race', 'empty_race'):
+        assert not results.exists()
+        assert first['status'] == 'pending_results'
+        # job_freshness audits every arm when prediction production completed.
+        status = json.loads((output / 'AU_Benter_Stage2_Status.jsonl').read_text().splitlines()[-1])
+        assert status['status'] == 'ok' and status['settlement_status'] == 'pending_results'
+        original = pred.read_bytes()
+        event_day = date.fromisoformat(day)
+        for offset in (1, 7, 8):
+            assert (event_day in b.retry_days(output, event_day + timedelta(days=offset))) == (offset <= 7)
+        file_exists = True
+        structured[1] = {'results': result_rows}
+        assert run()['status'] == 'ok'
+        assert event_day not in b.retry_days(output, event_day + timedelta(days=1))
+        assert pred.read_bytes() == original
     before = pred.read_bytes(), results.read_bytes()
     records = [json.loads(x) for x in pred.read_text().splitlines()]
     assert {r['arm'] for r in records} == {'bf_place_t10', 'sb_place_early'}
     assert all(r['k'] == k and r['p'] == r['pi'] and len(r['snapshot_sha256']['manifest.json']) == 64 for r in records)
     settled = [json.loads(x) for x in results.read_text().splitlines() if json.loads(x).get('arm')]
+    if scenario == 'removed':
+        bf = next(r for r in records if r['arm'] == 'bf_place_t10')
+        assert len(bf['field']) == len(bf['pi']) + 1
+        assert {r['arm']: r['status'] for r in settled} == {'bf_place_t10': 'settle_error', 'sb_place_early': 'void'}
+        assert run()['written'] == 0
+        assert (pred.read_bytes(), results.read_bytes()) == before
+        return
     assert len(settled) == 2 and all(len(r['placed']) == k + 1 for r in settled)
     assert b.run_day(day, data_root=tmp_path, output_root=output, log_root=logs.parent)['written'] == 0
     assert (pred.read_bytes(), results.read_bytes()) == before

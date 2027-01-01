@@ -91,6 +91,8 @@ def env(tmp_path, monkeypatch):
     folder.mkdir(parents=True)
     def packet(label='job', extra=None):
         bundle = {'label': label, 'cause': {'label': label, 'state': 'failed', 'exit': 1, 'error': 'ValueError'}}
+        if label.startswith('notice-'):
+            bundle.update(label='notice.' + label, notice_text='❌ 故障')
         triage = {'label': label, 'decision': 'opus_handle', 'ai': extra or {}}
         (folder / (label + '.json')).write_text(json.dumps(bundle))
         (folder / (label + '.triage.json')).write_text(json.dumps(triage))
@@ -1090,7 +1092,7 @@ def _notice(env, name, at, error):
     folder.mkdir(parents=True, exist_ok=True)
     label = 'notice.' + error
     (folder / (name + '.json')).write_text(json.dumps(
-        {'label': label, 'at': at, 'cause': {'label': label, 'state': 'notified', 'exit': None, 'error': error}}))
+        {'label': label, 'at': at, 'notice_text': '❌ 故障', 'cause': {'label': label, 'state': 'notified', 'exit': None, 'error': error}}))
     (folder / (name + '.triage.json')).write_text(json.dumps({'decision': 'unknown'}))
 
 
@@ -1793,3 +1795,18 @@ def test_colab_idle_is_not_successful_work(env, monkeypatch):
     assert worker.recovered(bundle)
     check['state'] = 'failed'
     assert not worker.recovered(bundle)
+
+
+def test_old_ineligible_notice_does_not_reach_worker(env, monkeypatch):
+    _notice(env, 'notice-old-filtered', '2026-12-14T09:00:00+11:00', 'self_repair_worker')
+    folder = env[2] / 'self_repair' / '2026-12-14'
+    bundle = folder / 'notice-old-filtered.json'
+    data = json.loads(bundle.read_text())
+    data['notice_text'] = '❌ 自修出錯'
+    bundle.write_text(json.dumps(data))
+    w = env[1](FakeRunner())
+    result = w.process(folder / 'notice-old-filtered.triage.json', bundle)
+    assert result['status'] == 'excluded'
+    done = json.loads((folder / 'notice-old-filtered.done').read_text())
+    assert done['reason']
+    assert w.process(folder / 'notice-old-filtered.triage.json', bundle)['status'] == 'excluded'

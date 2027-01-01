@@ -482,3 +482,28 @@ def test_successful_capture_clears_old_unparsed_without_inventory(tmp_path):
                   deploy=lambda: 0, provisional=lambda *args: None, queue_odds=False)
     saved = json.loads(state.read_text())
     assert saved['1']['captured_at'] and 'unparsed_start' not in saved['1']
+
+
+def test_intraday_pending_and_expired_provisional_never_enter_prefix(tmp_path, monkeypatch):
+    _meeting(tmp_path)
+    monkeypatch.setattr(schedule, 'HK_RACING', tmp_path)
+    monkeypatch.setattr(live, 'HK_RACING', tmp_path)
+    provisional = {**_official(1), 'provisional': True}
+    live_dir = live.live_dir()
+    live_dir.mkdir(parents=True, exist_ok=True)
+    capture = live_dir / '2026-11-04.json'
+    capture.write_text(json.dumps({'1': provisional, '2': _official(2)}))
+    for elapsed, expected in [(live.GIVE_UP, []), (live.GIVE_UP + timedelta(seconds=1), ['2'])]:
+        _run(tmp_path, START + elapsed, lambda *args: None, lambda: 0)
+        assert list(schedule.live_results_prefix(START.date())) == expected
+    capture.write_text(json.dumps({'1': _official(1), '2': _official(2)}))
+    assert list(schedule.live_results_prefix(START.date())) == ['1', '2']
+
+
+def test_unrecognised_live_row_with_timeout_is_still_an_unresolved_gap(tmp_path, monkeypatch):
+    monkeypatch.setattr(schedule, 'HK_RACING', tmp_path)
+    folder = tmp_path / 'HKJC_Race_Results_Database/_live'
+    folder.mkdir(parents=True)
+    (folder / '2026-11-04.json').write_text(json.dumps({'1': {'provisional': 'false'}, '2': _official(2)}))
+    (folder / '2026-11-04.state.json').write_text(json.dumps({'1': {'gave_up': START.isoformat()}}))
+    assert schedule.live_results_prefix(START.date()) == {}

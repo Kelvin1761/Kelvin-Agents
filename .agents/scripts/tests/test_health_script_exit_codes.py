@@ -44,3 +44,24 @@ def test_health_script_python_snippets_avoid_exit_code_1(label, body):
     match = body.search(SCRIPT.read_text(encoding="utf-8"))
     assert match, f"missing heredoc {label}"
     assert "SystemExit(1)" not in match.group(1)
+
+
+@pytest.mark.parametrize("code,line,want", [(1, "", "BAD"), (1, "ok\told", "BAD"), (0, "", "BAD"),
+                                           (0, "ok\tlabel", "OK"), (0, "warn\tlag", "WARN")])
+def test_classifier_failure_is_visible_without_launchd(code, line, want):
+    text = SCRIPT.read_text()
+    start = text.index("    # 系統升級第 4 項")
+    block = text[start:text.index("\n  fi\ndone", start)]
+    shell = """
+ok() { echo OK; }
+warn() { echo WARN; }
+note_bad() { echo BAD; }
+fake_python() { printf '%s' "$line"; return "$code"; }
+PY=fake_python
+short=label
+st=0
+for job in label; do
+""" + block + "\ndone"
+    result = subprocess.run(["bash", "-c", shell], capture_output=True, text=True, check=True,
+                            env={"code": str(code), "line": line, "PATH": "/bin:/usr/bin"})
+    assert result.stdout.strip() == want

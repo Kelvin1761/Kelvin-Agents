@@ -51,9 +51,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
-sys.path.insert(0, str(SCRIPT_DIR))
+sys.path.insert(0, str(SCRIPT_DIR.parents[1]))
 sys.path.insert(0, str(SCRIPT_DIR))
 
+from au_horse_meetings import (  # noqa: E402
+    AWAITING_ARCHIVE, corpus_contains_meeting, corpus_meeting_key, venue_from_folder,
+)
 from au_archive_calibrator import ARCHIVE_ROOT, HISTORICAL_RESULTS_CSV  # noqa: E402
 from au_racing_engine.source_alignment import normalize_horse_name  # noqa: E402
 
@@ -648,6 +651,30 @@ def merge_times(existing_rows, source_rows):
     return fills, conflicts
 
 
+def ready_to_ingest(rows, root):
+    """Delay both sources for active reviews until the folder has moved.
+
+    Use the same identity as the archive guard: even an unknown track in the
+    corpus would block every review that day. Unmarked historical imports and
+    archived folders continue through the normal merge.
+    """
+    pending = defaultdict(set)
+    live_root = root.parent if root.name == "Archive" else root
+    for marker in live_root.glob(f"????-??-?? */{AWAITING_ARCHIVE}"):
+        name = marker.parent.name
+        pending[name[:10]].add(venue_from_folder(name))
+    if not pending:
+        return rows
+    def would_block_review(row):
+        key = corpus_meeting_key(row)
+        return any(corpus_contains_meeting({key}, key[0], venue) for venue in pending.get(key[0], ()))
+
+    ready = [row for row in rows if not would_block_review(row)]
+    if len(ready) < len(rows):
+        print(f"rows awaiting review/archive: {len(rows) - len(ready)}")
+    return ready
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -688,6 +715,8 @@ def main() -> int:
     for key, value in reflector_stats.items():
         stats[key] += value
     rows.extend(reflector_rows)
+    if not args.fill_time:
+        rows = ready_to_ingest(rows, args.archive_root)
     stats["people_filled"] = fill_people(rows, pre_race_people(args.archive_root))
     known, existing_count = existing_keys(args.results_csv)
     existing_rows, fieldnames = [], list(FIELDNAMES)
@@ -733,6 +762,10 @@ def main() -> int:
         return 0
 
     with results_csv_lock(args.results_csv):
+        # A manual ingest may have parsed its inputs before a scheduled review started.
+        deduped = ready_to_ingest(deduped, args.archive_root)
+        if not deduped and not fills:
+            return 0
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         backup = args.results_csv.with_suffix(f".csv.bak_{stamp}")
         if args.results_csv.exists():

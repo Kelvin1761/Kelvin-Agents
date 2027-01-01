@@ -34,19 +34,28 @@ def _mp():
     return M
 
 
+def calibration_path(platform, data_root=None):
+    model = _mp()
+    root = Path(data_root) if data_root else model.default_root(platform)
+    return root / model.OUTPUT_NAMES[platform]
+
+
 @lru_cache(maxsize=4)
+def _read_document(path, mtime_ns, size, inode):
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    return doc if isinstance(doc, dict) else None
+
+
 def load_document(platform: str, data_root: Optional[str] = None) -> Optional[dict]:
     """成份校準檔（唔理純引擎 status）；讀唔到 = None。混合嗰格（`blend`）由呢度攞。"""
     try:
-        M = _mp()
-        root = Path(data_root) if data_root else M.default_root(platform)
-        doc = json.loads((root / M.OUTPUT_NAMES[platform]).read_text(encoding="utf-8"))
-        return doc if isinstance(doc, dict) else None
+        path = calibration_path(platform, data_root)
+        stat = path.stat()
+        return _read_document(path, stat.st_mtime_ns, stat.st_size, stat.st_ino)
     except Exception:  # noqa: BLE001 — 顯示層：讀唔到就唔顯示，唔可以令 deploy 死
         return None
 
 
-@lru_cache(maxsize=4)
 def load_params(platform: str, data_root: Optional[str] = None) -> Optional[dict]:
     """→ 可以用嘅純引擎參數，或者 None。"""
     try:

@@ -517,7 +517,7 @@ def place_coefficients(history: list[dict], prior_days: list[str], target_day: s
         return warmup
     count = 20 + ((len(days) - 20) // 7) * 7
     fit_until = days[count - 1]
-    train = [r for r in history if r['day'] in days[:count]]
+    train = [r for r in history if r.get('day') in days[:count]]
     if not train:
         return {**warmup, 'version': 'insufficient_fit', 'fit_until': fit_until}
     from scipy.optimize import minimize
@@ -603,11 +603,13 @@ def _read_rows(path: Path) -> list[dict]:
         return [json.loads(line) for line in fh if line.strip()]
 
 
-def _status(root: Path, day: str, status: str, arms=None, missing_start=None) -> None:
+def _status(root: Path, day: str, status: str, arms=None, missing_start=None, *, pending_results=False) -> None:
     path = root / 'AU_Benter_Stage2_Status.jsonl'
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open('a', encoding='utf-8') as fh:
         row = {'day': day, 'status': status, 'arms': arms or _arm_counts()}
+        if pending_results:
+            row['settlement_status'] = 'pending_results'
         if missing_start:
             row['missing_start'] = missing_start
         fh.write(json.dumps(row, sort_keys=True) + '\n')
@@ -628,21 +630,27 @@ def _skipped(counts, arm, reason, detail=None):
         details[detail] = details.get(detail, 0) + 1
 
 
+def _unsettled_days(root: Path, days: set[str]) -> set[str]:
+    results = {(r['day'], r['meeting'], str(r['race']), r.get('arm'))
+               for r in _read_rows(root / 'AU_Benter_Stage2_Results.jsonl') if r.get('day') in days}
+    pending = set()
+    for seal in _read_rows(root / 'AU_Benter_Stage2.jsonl'):
+        if seal.get('day') not in days:
+            continue
+        # Both WIN arms share the same result. PLACE outcomes are arm-specific.
+        arm = seal['arm'] if seal['arm'] in ('bf_place_t10', 'sb_place_early') else None
+        if (seal['day'], seal['meeting'], str(seal['race']), arm) not in results:
+            pending.add(seal['day'])
+    return pending
+
+
 def retry_days(root: Path, day: date) -> list[date]:
-    """當日＋最近 7 日離線／等賽程嘅日子；有賽果但完全冇 status（run 中途被停）都補跑。"""
+    """最近 7 日離線、等賽程或者封咗預測但未有結算嘅日子；有賽果但完全冇 status（run 中途被停）都補跑。"""
     latest_rows = {r['day']: r for r in _read_rows(root / 'AU_Benter_Stage2_Status.jsonl')}
     latest = {day: row['status'] for day, row in latest_rows.items()}
     candidates = [day - timedelta(days=i) for i in range(1, 8)]
     retry = {d for d in candidates if latest.get(d.isoformat()) in ('offline', 'pending_catalogue')}
-    gap_days = {d.isoformat() for d in candidates if latest_rows.get(d.isoformat(), {}).get('missing_start')}
-    if gap_days:
-        results = _read_rows(root / 'AU_Benter_Stage2_Results.jsonl')
-        settled = {(r.get('day'), r.get('meeting'), str(r.get('race')), r.get('arm')) for r in results}
-        for seal in _read_rows(root / 'AU_Benter_Stage2.jsonl'):
-            arm = seal.get('arm') if seal.get('arm') in ('bf_place_t10', 'sb_place_early') else None
-            key = (seal.get('day'), seal.get('meeting'), str(seal.get('race')), arm)
-            if key[0] in gap_days and key not in settled:
-                retry.add(date.fromisoformat(key[0]))
+    retry.update(date.fromisoformat(d) for d in _unsettled_days(root, {d.isoformat() for d in candidates}))
     epoch = model_probability.au_model_epoch()
     try:
         switch_day = max(date.fromisoformat(SB_V2_SWITCH_DAY),
@@ -907,12 +915,16 @@ def _settle_places(day_s, meeting, races, results, predictions, results_path):
                                       'arm': prediction['arm'], 'k': prediction.get('k'),
                                       'status': 'settle_error'})
             continue
-        result = results.get(race, results.get(str(race), {}))
+        result = results.get(race, results.get(str(race)))
+        if result is None:
+            continue  # No result for this race yet. Leave its append-only key available.
         rows = result.get('results', [])
         field = prediction.get('field') or {}
         sealed = set(prediction['pi'])
         scratches = {str(n) for n in result.get('scratched_horse_numbers', [])}
         scratched_names = {normalise_name(str(n)) for n in result.get('scratched_horse_names', [])}
+        if not rows and not scratches and not scratched_names:
+            continue  # A result header alone cannot settle a sealed field.
         void = any(str(n) in scratches or normalise_name(name) in scratched_names
                    for n, name in field.items() if name in sealed)
         matches = {str(n): [row for row in rows if str(row.get('horse_no')) == str(n)]
@@ -962,7 +974,7 @@ def run_day(day: date | str, *, data_root: Path | None = None,
         _status(out, day_s, 'offline')
         return {'day': day_s, 'status': 'offline', 'written': 0}
     try:
-        history, _ = model_probability.collect('au', root, until=day_s, fail_offline=True, cache=history_cache)
+        history, _ = model_probability.collect('au', root, until=day_s, fail_offline=True, cache=history_cache, shared_au=True)
         # The filtering is repeated here as a defence against future changes to collect.
         prior = [r for r in engine_races(history) if r['date'] < day_s]
         prior = model_probability.current_model_races(
@@ -1110,7 +1122,8 @@ def run_day(day: date | str, *, data_root: Path | None = None,
         # Settlement is deliberately read only after all predictions in this meeting.
         result_file = core.find_existing_results_file('au', meeting)
         if result_file:
-            for race, result in core.load_structured_results('au', result_file).items():
+            results = core.load_structured_results('au', result_file)
+            for race, result in results.items():
                 winners = [x for x in result.get('results', []) if x.get('placing') == 1]
                 if len(winners) != 1:
                     continue
@@ -1126,13 +1139,16 @@ def run_day(day: date | str, *, data_root: Path | None = None,
                 else:
                     append_once(results_path, {'day': day_s, 'meeting': meeting.name, 'race': race,
                                 'status': 'unmatched'})
-            _settle_places(day_s, meeting, races, core.load_structured_results('au', result_file),
-                           predictions, results_path)
+            _settle_places(day_s, meeting, races, results, predictions, results_path)
     status = 'pending_catalogue' if pending_catalogue else 'ok'
     # 開跑時間表只喺賽日即場記錄；賽日過咗、檔案讀到而仲欠嘅場次（斷網漏錄）永遠補唔返。
     # 唔再當「等緊」日日重試，缺口照寫低畀健康檢查列數；成日讀唔到檔就照舊等。
     gap = bool(pending_catalogue and catalogues and date.fromisoformat(day_s) < datetime.now(SYD).date())
     if gap:
         status = 'ok'
-    _status(out, day_s, status, counts, missing_start=missing_start if gap else None)
-    return {'day': day_s, 'status': status, 'written': written}
+    pending_results = bool(_unsettled_days(out, {day_s}))
+    # Keep prediction production status available to the per-arm health checks.
+    _status(out, day_s, status, counts, missing_start=missing_start if gap else None,
+            pending_results=pending_results)
+    return {'day': day_s, 'status': 'pending_results' if pending_results and status == 'ok' else status,
+            'written': written}

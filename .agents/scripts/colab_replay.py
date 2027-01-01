@@ -64,7 +64,6 @@ DEFAULT_TOLERANCE = 1e-9
 
 _ISO_DATE_RE = re.compile(r"(?<!\d)(\d{4}-\d{2}-\d{2})(?!\d)")
 _DMY_SLASH_RE = re.compile(r"^(\d{2})/(\d{2})/(\d{4})$")
-_EXTRA_DATE_KEYS = frozenset({"first_seen", "as_of", "target_date", "run_date", "racedate"})
 
 AU_MEETING_FILE_PATTERNS = (
     "Race_*_Logic.json",
@@ -364,7 +363,7 @@ def _scan_json_value(value: Any, cutoff: dt.date, where: str) -> None:
                         raise HoldoutLeakError(
                             f"Holdout season leaked (>= {cutoff_year}): {where}.standards[{season_key!r}]"
                         )
-            is_date = colab_job.is_date_key(key_str) or key_str.lower() in _EXTRA_DATE_KEYS
+            is_date = colab_job.is_date_key(key_str) or key_str.lower() in colab_job.REPLAY_DATE_KEYS
             if is_date:
                 if isinstance(item, (dict, list)):
                     _scan_json_value(item, cutoff, f"{where}.{key_str}")
@@ -402,7 +401,7 @@ def verify_file_no_holdout(path: Path, holdout_start: str) -> None:
             date_cols = [
                 col
                 for col in (reader.fieldnames or [])
-                if col is not None and (colab_job.is_date_key(col) or col.lower() in _EXTRA_DATE_KEYS)
+                if col is not None and (colab_job.is_date_key(col) or col.lower() in colab_job.REPLAY_DATE_KEYS)
             ]
             for row_idx, row in enumerate(reader, start=2):
                 for col in date_cols:

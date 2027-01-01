@@ -144,7 +144,9 @@ function loadTemplateFunctions(dashboardData = EMPTY_DASHBOARD_DATA, template = 
       pfPeriod, pfSum, pfCumulativeChart, setWidthForTest: (width) => { window.innerWidth = width; }, renderPortfolioWorkspace, renderDailyProblemBoard, lbFollow: typeof lbFollow === 'function' ? lbFollow : null, renderLearningBoard,
       setPortfolioForTest: (value) => { portfolioSnapshot = value; },
       setPfViewForTest: (granularity, offset = 0) => { pfGranularity = granularity; pfOffset = offset; },
-      mergeBetStateMaps,
+      mergeBetStateMaps, pullBettingStateFromCloud, pushBettingStateToCloud,
+      setBetState, saveBetStateMap, commitBetsToDatabase, roiGroupStats,
+      setAlertForTest: fn => { globalThis.alert = fn; },
       renderSilk: typeof renderSilk === "function" ? renderSilk : null,
       hkjcHorseProfileUrl,
       getRaceBettingCandidates,
@@ -5980,5 +5982,69 @@ test('NBA SGM 同精選預計行喺 390px 可以換行', () => {
     assert.equal(computedStyle(rules,chain,390,'overflow-wrap'),'anywhere');
     assert.equal(computedStyle(rules,chain,390,'font-size'),'var(--text-xs)');
     assert.equal(computedStyle(rules,chain,390,'min-width'),null);
+  }
+});
+
+test("settled horse ROI excludes pending amounts across totals, groups and days", () => {
+  const api = loadTemplateFunctions(roiFixture());
+  const bet = {...roiFixture().roi.bets[2], horse_number: 99, stake: 10, status: "pending", net_profit: 500, payout: 600};
+  const normal = api.getFilteredROI("2026/27");
+  api.setRoiLedgerForTest([bet]);
+  const mixed = api.getFilteredROI("2026/27");
+  assert.equal(mixed.total_bets, normal.total_bets + 1);
+  for (const key of ["roi_pct", "total_stake", "total_payout", "total_profit"]) assert.equal(mixed[key], normal[key]);
+  assert.equal(mixed.daily_breakdown[0].stake, normal.daily_breakdown[0].stake);
+  assert.equal(api.roiGroupStats(mixed.bets).roi, normal.roi_pct);
+  assert.equal(api.roiGroupStats([bet]).roi, null);
+});
+
+for (const operation of ["pull", "push"]) {
+  test("slow betting " + operation + " retains timeline edits for the next push", async () => {
+    const api = loadTemplateFunctions();
+    api.setMeetingForTest({date: "2026-12-31", venue: "A"});
+    let reply;
+    api.setFetchForTest(() => new Promise(resolve => { reply = resolve; }));
+    const pending = operation === "pull" ? api.pullBettingStateFromCloud(false) : api.pushBettingStateToCloud();
+    api.setBetState("2027-01-01", "B", 1, 3, {confirmed: true});
+    api.saveBetStateMap("2027-01-01", "B");
+    reply(Response.json(operation === "pull" ? {} : {success:true, state:{}}));
+    await pending;
+    let sent;
+    api.setFetchForTest(async (_, opts) => {
+      sent = JSON.parse(opts.body);
+      return Response.json({success:true, state:sent});
+    });
+    assert.ok(await api.pushBettingStateToCloud());
+    assert.equal(sent["bets_2027-01-01_B"]?.["bet|2027-01-01|B|1|3"]?.confirmed, true);
+  });
+}
+
+test("repeat horse import identifies existing omitted records even when all were scratched", async () => {
+  const meeting = {date:"2026-12-31", venue:"X", region:"au", analysts:["Kelvin","Heison"]};
+  const key = meeting.date + "|" + meeting.venue;
+  const data = {meetings:[meeting], races:{[key]:{races_by_analyst:{Kelvin:[{race_number:1}]}}},
+    consensus:{[key+"|1"]:{consensus:{consensus_horses:[1,2].map(n => ({
+      horse_number:n, horse_name:"horse"+n, is_top2_consensus:true}))}}},roi:{}};
+  const api = loadTemplateFunctions(data);
+  api.setMeetingForTest(meeting);
+  let message;
+  api.setAlertForTest(msg => { message = msg; });
+  const ledger = {};
+  api.setFetchForTest(async (url, opts) => {
+    if (url === "/api/sync") return Response.json({success:true});
+    if (opts.method === "POST") {
+      for (const b of JSON.parse(opts.body)) ledger[key+"|1|"+b.horse_number] = b;
+      return Response.json({success:true});
+    }
+    return Response.json(ledger);
+  });
+  for (const n of [1,2]) api.setBetState(meeting.date, meeting.venue, 1, n, {confirmed:true, odds:2});
+  await api.commitBetsToDatabase();
+  assert.equal(Object.keys(ledger).length, 2);
+  for (const n of [1,2]) {
+    api.setBetState(meeting.date, meeting.venue, 1, n, {confirmed:false,scratched:true});
+    await api.commitBetsToDatabase();
+    assert.ok(message.includes(n + " 條舊記錄"), message);
+    assert.ok(message.includes("R1 #1"), message);
   }
 });
