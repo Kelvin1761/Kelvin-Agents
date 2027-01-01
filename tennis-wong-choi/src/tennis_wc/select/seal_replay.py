@@ -14,6 +14,23 @@ from tennis_wc.select.featured import _utc
 from tennis_wc.select.prop_seal import _legacy_identity_conflict, _published_at
 
 
+def price_from_evidence(evidence: dict, match_date: str, p_a: float | None) -> list[dict]:
+    """Run the original prop pricer with witnessed quotes, serve profiles and weights."""
+    inputs, quotes = evidence['replay_inputs'], evidence['pricing_quotes']
+    m = props._Match.__new__(props._Match)
+    m.conn = None
+    m.meta = inputs['meta']
+    m.start = m.meta['start_time_utc'] or None
+    m.label = f"{m.meta['a_name']} vs {m.meta['b_name']}"
+    m.evidence = {**evidence, '_quotes': quotes}
+    m._profiles = {int(pid): ServeReturnProfile(**profile) for pid, profile in
+                   evidence['profiles']['serve_return'].items()}
+    with patch.object(props, '_feature_quality', return_value=1.0 if inputs['quality_ok'] else 0.0), \
+         patch.object(props, 'combined_hold', return_value=inputs['hold_sum']):
+        return props._price_match(None, m, quotes, match_date, p_a,
+                                  lambda family: inputs['weights'].get(family, 0.0))
+
+
 def replay_seal(seal_id: str, root=None) -> dict:
     if not seal_id or Path(seal_id).name != seal_id or seal_id in ('.', '..'):
         raise ValueError('invalid seal id')
@@ -41,18 +58,7 @@ def replay_seal(seal_id: str, root=None) -> dict:
                             'status': 'unverified' if receipt is None else 'missing_inputs'})
             continue
         try:
-            m = props._Match.__new__(props._Match)
-            m.conn = None
-            m.meta = inputs['meta']
-            m.start = m.meta['start_time_utc'] or None
-            m.label = f"{m.meta['a_name']} vs {m.meta['b_name']}"
-            m.evidence = {**evidence, '_quotes': quotes}
-            m._profiles = {int(pid): ServeReturnProfile(**profile) for pid, profile in
-                           evidence['profiles']['serve_return'].items()}
-            with patch.object(props, '_feature_quality', return_value=1.0 if inputs['quality_ok'] else 0.0), \
-                 patch.object(props, 'combined_hold', return_value=inputs['hold_sum']):
-                priced = props._price_match(None, m, quotes, seal['match_date'], inputs['p_a'],
-                                            lambda family: inputs['weights'].get(family, 0.0))
+            priced = price_from_evidence(evidence, seal['match_date'], inputs['p_a'])
             matches = [p for p in priced if all(p.get(k) == row.get(k) for k in
                        ('market_key', 'side', 'selection', 'line'))]
             if len(matches) != 1:

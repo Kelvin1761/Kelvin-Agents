@@ -153,5 +153,5 @@ def test_table_row_encodes_team_event_like_training(monkeypatch):
     monkeypatch.setattr(ml_inputs, "edge_values",
                         lambda conn, a, b, day, surface, level, *r, **kw: seen.append(level) or [.1] * len(ml_inputs.EDGE_COLUMNS))
     assert ml_inputs.table_row(None, 1, 2, DAY, "Hard", "TEAM_EVENT", "RR", "BO3", "ATP")["tier"] == "UNKNOWN"
-    assert ml_inputs.table_row(None, 1, 2, DAY, "Hard", "ATP_500", "R32", "BO3", "ATP")["tier"] == "ATP_500"
-    assert seen == ["UNKNOWN", "ATP_500"]
+    assert ml_inputs.table_row(None, 1, 2, DAY, "Hard", "ATP_500", "R32", "BO3", "ATP")["tier"] == "UNKNOWN"
+    assert seen == ["UNKNOWN", "UNKNOWN"]

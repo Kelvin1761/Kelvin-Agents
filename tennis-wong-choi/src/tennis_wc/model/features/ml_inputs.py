@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import math
 from datetime import date, timedelta
+from functools import lru_cache
 
 RAW = ("z_serve_first", "z_serve_second", "z_serve_return", "z_serve_ace", "z_form_n90", "z_form_win10", "z_form_opponent", "z_level_n", "z_level_surface_n",
        "z_rank_top_n", "z_pressure_tiebreak", "z_pressure_saved", "z_rating_n")
@@ -28,6 +29,7 @@ EDGE_COLUMNS = ("z_rating_model", "z_rating_surface", "z_rating_overall", "z_ser
                 "z_round_edge", "z_pressure_edge", "z_pressure_big", "z_h2h_edge", "z_rest_edge", "z_rating_rank_gap", "z_rating_has_rank",
                 "z_h2h_n", *RAW)
 
+ATP_QUALIFIER_TIERS = frozenset({"ATP_250", "ATP_500"})
 ROUND_ORDER = {r: i for i, r in enumerate(("Q1", "Q2", "Q3", "RR", "R128", "R64", "R32", "R16", "QF", "SF", "F"))}
 
 
@@ -35,6 +37,36 @@ def round_order(raw):
     from tennis_wc.model.features.round_labels import normalise_round
     label = normalise_round(raw)
     return ROUND_ORDER.get(label if label in ROUND_ORDER else str(raw or "").strip().upper(), -1)
+
+
+@lru_cache(maxsize=256)
+def frozen_level(level, raw_round, tour):
+    """ATP 250/500 identified qualifiers only in the frozen table. None means an ambiguous draw."""
+    from tennis_wc.model.features.round_labels import QUALIFYING_ROUNDS, draw_round
+
+    tag = str(level or "").strip().upper()
+    if tag == "TEAM_EVENT":
+        return "UNKNOWN"
+    if tag not in ATP_QUALIFIER_TIERS:
+        return level
+    if str(tour or "").upper() != "ATP":
+        return None
+    token = str(raw_round or "").strip().upper()
+    label = draw_round(token)
+    if label in QUALIFYING_ROUNDS or token in {"Q", "QR1", "QR2", "QR3"}:
+        return tag
+    return "UNKNOWN" if label != "UNKNOWN" or token == "BR" else None
+
+
+def frozen_round(raw_round):
+    from tennis_wc.model.features.round_labels import normalise_round
+
+    label = normalise_round(raw_round)
+    return "UNKNOWN" if label == "QUALIFYING" else label  # Training Q1/Q2/Q3 all had a missing round edge.
+
+
+def _history_level(row):
+    return frozen_level(row["tournament_level"], row["round"], row["tour"])
 
 
 def same_history_cutoff(conn, players, day, start_time):
@@ -53,7 +85,7 @@ def same_history_cutoff(conn, players, day, start_time):
     """, (start_time, *players, day, *as_of_params(day, start_time), *as_of_params(day, None))).fetchone()[0])
 
 
-def official(conn, a, b, day, surface, level, rnd, fmt, *, previous=None, reuse=False, ranking_reader=None):
+def official(conn, a, b, day, surface, level, rnd, fmt, *, previous=None, reuse=False, ranking_reader=None, history_level=None):
     from tennis_wc.model import match as M
     from tennis_wc.model.features import feature_builder as F
     context = {k: {"value": v} for k, v in dict(surface=surface, level=level, round=rnd, format=fmt).items()}
@@ -62,7 +94,7 @@ def official(conn, a, b, day, surface, level, rnd, fmt, *, previous=None, reuse=
     if not reuse:
         # 往績來源資料唔受場地／截點影響，alternate 場地唔使再掃一次來源。
         payloads = [F._build_player_payload(conn, me, other, context, when, persist_derived=False,
-                                           ranking_reader=ranking_reader,
+                                           ranking_reader=ranking_reader, history_level=history_level,
                                            history_prov=old.get("serve_return", {}).get("provenance"))
                     for (me, other), old in zip(((a, b), (b, a)), previous or ({}, {}))]
     out = []
@@ -76,7 +108,7 @@ def official(conn, a, b, day, surface, level, rnd, fmt, *, previous=None, reuse=
     return out, comp, M._combine_components(comp)[0]
 
 
-def raw_facts(conn, player, day, surface, level, *, ranking_reader=None):
+def raw_facts(conn, player, day, surface, level, *, ranking_reader=None, history_level=None):
     """未入模型嘅原始往績，用正式同一套「賽前已知」規則，近 364 日。"""
     from tennis_wc.model.history import clean_history_row
     from tennis_wc.model.features import feature_builder as F, opponent_rank_buckets as R
@@ -96,25 +128,26 @@ def raw_facts(conn, player, day, surface, level, *, ranking_reader=None):
     aces = [r["ace_count"] / r["service_games_played"] for r in rows if r.get("ace_count") is not None and r.get("service_games_played")]
     faced = sum(r["break_points_faced"] for r in rows if r.get("break_points_saved") is not None and r.get("break_points_faced"))
     saved = sum(r["break_points_saved"] for r in rows if r.get("break_points_saved") is not None and r.get("break_points_faced"))
+    levels = (history_level(r) if history_level else r["tournament_level"] for r in rows)
     return dict(z_serve_first=mean(r["first_serve_points_won_pct"] for r in rows), z_serve_second=mean(r["second_serve_points_won_pct"] for r in rows),
                 z_serve_return=mean(r["return_points_won_pct"] for r in rows), z_serve_ace=mean(aces),
                 z_form_n90=sum(r["match_date"] >= near for r in rows), z_form_win10=mean((r["won"] for r in rows[:10])),
                 z_form_opponent=mean((math.log(x) for x in ranks[:10] if x), 3),
-                z_level_n=math.log1p(sum((r["tournament_level"] or "").upper() == level for r in rows)),
+                z_level_n=math.log1p(sum((v or "").upper() == level for v in levels)),
                 z_level_surface_n=math.log1p(sum((r["surface"] or "").lower() == (surface or "") for r in rows)),
                 z_rank_top_n=math.log1p(sum(bool(x and x <= 100) for x in ranks)),
                 z_pressure_tiebreak=mean(r["tiebreak_won"] for r in rows), z_pressure_saved=saved / faced if faced >= 20 else None,
                 z_rating_n=math.log1p(len(rows)))
 
 
-def edge_values(conn, me, other, day, surface, level, rnd, fmt, *, previous=None, reuse=False, ranking_reader=None):
+def edge_values(conn, me, other, day, surface, level, rnd, fmt, *, previous=None, reuse=False, ranking_reader=None, history_level=None):
     """`tennis_official.row_for` 計欄嗰段（主體 me 減對手 other），次序 = EDGE_COLUMNS。"""
     from tennis_wc.model import match as M
     (a, b), comp, prob = official(conn, me, other, day, surface, level, rnd, fmt,
-                                  previous=previous, reuse=reuse, ranking_reader=ranking_reader)
+                                  previous=previous, reuse=reuse, ranking_reader=ranking_reader, history_level=history_level)
     by = {c.name: c for c in comp}
     rank = [x["current_rank"]["value"] for x in (a, b)]
-    mine, theirs = (raw_facts(conn, x, day, surface, level, ranking_reader=ranking_reader) for x in (me, other))
+    mine, theirs = (raw_facts(conn, x, day, surface, level, ranking_reader=ranking_reader, history_level=history_level) for x in (me, other))
     active = {c.name for c in comp if M._is_active_component(c)}
     values = [M._logit(prob),
               *(M._logit(by[k].probability) if k in active else None for k in ("surface_elo_edge", "overall_elo_edge")),
@@ -157,8 +190,10 @@ def table_row(conn, a, b, day, surface, level, rnd, fmt, tour, *, snapshot=None,
     z_rating_model（舊公式 logit）A 唔用，唔放入去，免得有人當輸入。"""
     surface = (surface or "").strip().lower() or None
     level = (level or "UNKNOWN").upper()
-    # 訓練表團體賽（United Cup 等）經 ingest_sackmann._normalise_level 一律係 UNKNOWN，manifest tiers 冇 TEAM_EVENT。
-    level = "UNKNOWN" if level == "TEAM_EVENT" else level
+    level = frozen_level(level, rnd, tour)
+    if level is None:
+        return {"missing": "ATP 250／500 嘅巡迴賽或正賽／資格賽身份未確認"}
+    rnd = frozen_round(rnd)
     v2 = v2_probabilities(conn, a, b, day, surface)
     if v2 is None:
         return None
@@ -168,10 +203,15 @@ def table_row(conn, a, b, day, surface, level, rnd, fmt, tour, *, snapshot=None,
         previous = (snapshot["player_a"], snapshot["player_b"])
         context = snapshot["match_context"]
         old_surface = (context["surface"]["value"] or "").lower() or None
+        # Those tiers can contain newly reclassified history even when the fixture label is identical.
+        # UNKNOWN with no round has neither component; raw counts are always rebuilt below.
         reuse = (old_surface == surface and context["level"]["value"] == level
+                 and context["round"]["value"] == rnd
+                 and level not in ATP_QUALIFIER_TIERS
+                 and (level != "UNKNOWN" or rnd == "UNKNOWN")
                  and same_history_cutoff(conn, (a, b), day, context["start_time_utc"]["value"]))
     row = dict(zip(EDGE_COLUMNS, edge_values(conn, a, b, day, surface, level, rnd, fmt,
-                                           previous=previous, reuse=reuse, ranking_reader=ranking_reader)))
+                                           previous=previous, reuse=reuse, ranking_reader=ranking_reader, history_level=_history_level)))
     row["z_rating_surface"], row["z_rating_overall"] = (_logit4(p) for p in v2)
     del row["z_rating_model"]
     return {"date": day, "tour": str(tour or "").upper(), "tier": level, "surface": surface or "",

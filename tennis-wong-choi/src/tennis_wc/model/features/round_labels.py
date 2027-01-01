@@ -29,3 +29,21 @@ def normalise_round(raw_round: str) -> str:
     if token.upper() in set(ROUND_MAP.values()):
         return token.upper()
     return ROUND_MAP.get(token.lower(), "UNKNOWN")
+
+
+# Draw identity retains ordinal/qualifying evidence that the model's round buckets discard.
+ORDINAL_ROUNDS = frozenset(f"R{n}" for n in range(1, 8))
+QUALIFYING_ROUNDS = frozenset({"QUALIFYING", "Q1", "Q2", "Q3"})
+
+
+def draw_round(value):
+    text = str(value or "").strip().upper()
+    if text in {"RR", "GROUP STAGE"}:
+        return "RR"
+    if text.startswith("QUALIFYING"):
+        return "QUALIFYING"
+    if text.startswith("ROUND ") and "R" + text[6:] in ORDINAL_ROUNDS:
+        return "R" + text[6:]
+    if text in ORDINAL_ROUNDS or text in QUALIFYING_ROUNDS:
+        return text
+    return normalise_round(value)

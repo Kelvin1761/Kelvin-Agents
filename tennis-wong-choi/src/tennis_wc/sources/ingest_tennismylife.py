@@ -385,23 +385,9 @@ def _fixtures_for_dates(conn, match_dates: set[str]) -> list:
 
 
 def _rounds_conflict(first, second, draw_size=None):
-    from tennis_wc.model.features.round_labels import normalise_round
+    from tennis_wc.model.features.round_labels import ORDINAL_ROUNDS, QUALIFYING_ROUNDS, draw_round
 
-    ordinal_rounds = {f"R{number}" for number in range(1, 8)}
-
-    def classify(value):
-        text = str(value or "").strip().upper()
-        if text in {"RR", "GROUP STAGE"}:
-            return "RR"
-        if text.startswith("QUALIFYING"):
-            return "QUALIFYING"
-        if text.startswith("ROUND ") and "R" + text[6:] in ordinal_rounds:
-            return "R" + text[6:]
-        if text in {"Q1", "Q2", "Q3"} | ordinal_rounds:
-            return text
-        return normalise_round(value)
-
-    a, b = classify(first), classify(second)
+    a, b = draw_round(first), draw_round(second)
     try:
         size = int(draw_size)
     except (TypeError, ValueError):
@@ -409,17 +395,16 @@ def _rounds_conflict(first, second, draw_size=None):
     if 2 <= size <= 128:
         bracket = 1 << (size - 1).bit_length()
         remaining = {"F": 2, "SF": 4, "QF": 8, "R16": 16, "R32": 32, "R64": 64, "R128": 128}
-        if a in remaining and b in ordinal_rounds:
+        if a in remaining and b in ORDINAL_ROUNDS:
             return remaining[a] != bracket >> (int(b[1:]) - 1)
     if "UNKNOWN" in (a, b):
         return False
-    qualifying = {"QUALIFYING", "Q1", "Q2", "Q3"}
-    if a in qualifying and b in qualifying and "QUALIFYING" in (a, b):
+    if a in QUALIFYING_ROUNDS and b in QUALIFYING_ROUNDS and "QUALIFYING" in (a, b):
         return False
     # 'Round 1' is an ordinal; R32 depends on draw size, so they cannot
     # safely be compared, but both are known to be main draw.
-    if a in ordinal_rounds or b in ordinal_rounds:
-        return (a in qualifying) != (b in qualifying)
+    if a in ORDINAL_ROUNDS or b in ORDINAL_ROUNDS:
+        return (a in QUALIFYING_ROUNDS) != (b in QUALIFYING_ROUNDS)
     return a != b
 
 

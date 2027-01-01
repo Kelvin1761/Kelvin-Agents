@@ -123,7 +123,8 @@ def _player_payload(player_id: int, opponent_id: int, match_context: dict, as_of
 
 def _build_player_payload(conn, player_id: int, opponent_id: int,
                           match_context: dict, as_of_date: date, *, persist_derived: bool = True,
-                          ranking_reader: RankingReader | None = None, history_prov: dict | None = None) -> dict:
+                          ranking_reader: RankingReader | None = None, history_prov: dict | None = None,
+                          history_level=None) -> dict:
     player = conn.execute("SELECT * FROM players WHERE id = ?", (player_id,)).fetchone()
     if player is None:
         raise ValueError(f"Player not found: {player_id}")
@@ -152,9 +153,9 @@ def _build_player_payload(conn, player_id: int, opponent_id: int,
                                                      start_time=start_time, ranking_reader=ranking_reader)
     elo_buckets = calculate_player_elo_bucket_stats(player_id, surface, as_of_date, "LAST_52_WEEKS", start_time=start_time)
     tournament_level = calculate_tournament_level_stats(player_id, level, surface, as_of_date, "LAST_52_WEEKS",
-                                                        persist=persist_derived, start_time=start_time, rank_at=rank_at)
+                                                        persist=persist_derived, start_time=start_time, rank_at=rank_at, history_level=history_level)
     round_stats = calculate_round_stats(player_id, round_name, level, surface, as_of_date, "LAST_52_WEEKS",
-                                       persist=persist_derived, start_time=start_time, rank_at=rank_at)
+                                       persist=persist_derived, start_time=start_time, rank_at=rank_at, history_level=history_level)
     big_match = calculate_big_match_stats(player_id, surface, as_of_date, "LAST_52_WEEKS",
                                           persist=persist_derived, start_time=start_time, rank_at=rank_at)
     bo_format = calculate_bo_format_stats(player_id, match_format, surface, as_of_date, "LAST_52_WEEKS",
@@ -615,7 +616,7 @@ def _ml_alone_inputs(match: dict, context: dict, as_of_date, *, as_of: str | Non
                     return {"missing": "缺場地"}
                 source = "historical_fixture_surfaces"
             row = ml_inputs.table_row(conn, match["player_a_id"], match["player_b_id"], day,
-                                      surface, value("level"), value("round"), value("format"), tour,
+                                      surface, value("level"), match.get("round", value("round")), value("format"), tour,
                                       snapshot=snapshot, ranking_reader=ranking_reader)
             if row is not None:
                 row = ml_alone.with_fatigue(conn, row, match, value("tournament"), value("level"),

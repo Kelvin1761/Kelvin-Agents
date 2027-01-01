@@ -215,7 +215,7 @@ def test_daily_reuses_payload_only_when_it_matches_training(frozen, tmp_path, mo
             INSERT INTO tournaments (id,name,tour,source_provider,external_id,created_at,updated_at)
             VALUES (1,'Test','ATP','sportsbet','x','2025','2025');
             INSERT INTO tournament_levels (tournament_id,tour,level,surface,source_provider,raw_response_id,created_at,updated_at)
-            VALUES (1,'ATP','ATP_250','Hard','mock',0,'2025','2025');
+            VALUES (1,'ATP','CHALLENGER','Hard','mock',0,'2025','2025');
             INSERT INTO matches (id,provider_match_id,tour,match_date,tournament_id,player_a_id,player_b_id,round,source_provider,created_at,updated_at,start_time_utc)
             VALUES (1,'1','ATP','2026-12-28',1,1,2,'R32','sportsbet','2025','2025','2026-12-28T12:00:00Z');
             INSERT INTO player_elo_history_v2 (player_id,as_of_date,surface,rating)
@@ -229,7 +229,7 @@ def test_daily_reuses_payload_only_when_it_matches_training(frozen, tmp_path, mo
         return original(*args, **kwargs)
 
     with get_connection() as conn:
-        training = ml_inputs.table_row(conn, 1, 2, '2026-12-28', 'hard', 'ATP_250', 'R32', 'BO3', 'ATP')
+        training = ml_inputs.table_row(conn, 1, 2, '2026-12-28', 'hard', 'CHALLENGER', 'R32', 'BO3', 'ATP')
     monkeypatch.setattr(fb, '_build_player_payload', track)
     monkeypatch.setenv(ml_alone.SWITCH, '0')
     off, _ = fb.assemble_match_feature_snapshot(1)
@@ -248,7 +248,7 @@ def test_daily_reuses_payload_only_when_it_matches_training(frozen, tmp_path, mo
         conn.execute("""
             INSERT INTO player_match_history (provider_match_id,player_id,opponent_id,tour,match_date,surface,tournament_external_id,
                 tournament_level,round,format,won,source_provider,raw_response_id,created_at)
-            VALUES ('previous-match',1,2,'ATP','2026-12-27','hard','x','ATP_250','R32','BO3',1,'jeff_sackmann',0,'2026-12-28T06:00:00Z')
+            VALUES ('previous-match',1,2,'ATP','2026-12-27','hard','x','CHALLENGER','R32','BO3',1,'jeff_sackmann',0,'2026-12-28T06:00:00Z')
         """)
     builds.clear()
     different, _ = fb.assemble_match_feature_snapshot(1)
@@ -476,3 +476,104 @@ def test_k253_failed_notification_receipt_is_still_pending(monkeypatch, tmp_path
     monkeypatch.setattr(telegram, "_atomic_json", fail_receipt)
     assert telegram.forward_milestone(tmp_path) is None
     assert telegram.load_forward_state(tmp_path)[featured.K253_FORWARD_KEY]["notification_pending"]
+
+
+@pytest.mark.parametrize("raw_round, expected_level, expected_round", [
+    ("R32", "UNKNOWN", "R32"), ("QF", "UNKNOWN", "QF"),
+    ("ROUND 2", "UNKNOWN", "UNKNOWN"), ("Q1", "ATP_250", "UNKNOWN"),
+    ("QUALIFYING", "ATP_250", "UNKNOWN"), ("Qualifying 1st Round", "ATP_250", "UNKNOWN"),
+    ("QR2", "ATP_250", "UNKNOWN"), ("", None, None),
+])
+def test_live_draw_encoding_preserves_raw_round(db, frozen, monkeypatch, raw_round, expected_level, expected_round):
+    from tennis_wc.model.features import feature_builder as fb, ml_inputs
+    from tennis_wc.model.features.round_labels import normalise_round
+
+    monkeypatch.setattr(ml_inputs, "v2_probabilities", lambda *args: (.6, .55))
+    seen = []
+    def edges(conn, a, b, day, surface, level, rnd, *args, **kwargs):
+        seen.append((level, rnd))
+        return [None] * len(ml_inputs.EDGE_COLUMNS)
+    monkeypatch.setattr(ml_inputs, "edge_values", edges)
+    fixture = dict(player_a_id=1, player_b_id=2, tour="ATP", round=raw_round)
+    context = dict(level="ATP_250", round=normalise_round(raw_round), surface="hard")
+    for _ in range(2):
+        inputs = fb._ml_alone_inputs(fixture, context, date(2026, 12, 28))
+        if expected_level is None:
+            assert inputs.get("missing") and not ml_alone.apply(inputs)["used"] and not seen
+        else:
+            assert inputs["tier"] == expected_level and seen[-1] == (expected_level, expected_round)
+            assert ml_alone.apply(inputs)["used"]
+    contradiction = fb._ml_alone_inputs({**fixture, "tour": "WTA"}, context, date(2026, 12, 28))
+    assert contradiction["missing"] and not ml_alone.apply(contradiction)["used"]
+
+
+def test_live_level_history_matches_frozen_encoding(db, frozen):
+    from tennis_wc.model.elo_history import ensure_schema
+    from tennis_wc.model.features import ml_inputs
+    from tennis_wc.store.db import get_connection
+
+    day = "2026-09-01"
+    with get_connection() as c:
+        ensure_schema(c)
+        for player in (1, 2):
+            c.execute("INSERT INTO players (id,name,tour,source_provider,created_at,updated_at) VALUES (?,?,'ATP','test','2020','2020')",
+                      (player, str(player)))
+            c.execute("INSERT INTO player_elo_history_v2 (player_id,as_of_date,surface,rating) VALUES (?,'2026-08-01','',?)",
+                      (player, 1500 + player))
+        def history(key, who, level, rnd, won, stamp="2026-07-01", created="2026-07-02"):
+            c.execute("""INSERT INTO player_match_history
+                (provider_match_id,player_id,opponent_id,tour,match_date,surface,tournament_external_id,
+                 tournament_level,round,format,won,source_provider,raw_response_id,created_at,hold_rate,break_rate)
+                VALUES (?,?,?,'ATP',?,'hard','test',?,?,'BO3',?,'tennismylife_history',0,?,?,?)""",
+                      (key, who, 3-who, stamp, level, rnd, won, created, .5 + .3*won, .2 + .1*won))
+        for who in (1, 2):
+            history(f"qual{who}", who, "ATP_250", "Q1", who == 2)
+            history(f"main{who}", who, "UNKNOWN", "R32", who == 1)
+            history(f"masters{who}", who, "ATP_1000", "R32", who == 2)
+        history("extra", 1, "UNKNOWN", "R32", 1)
+        history("today", 2, "ATP_250", "R32", 0, day)
+        history("13days", 2, "ATP_250", "R32", 0, "2026-08-19", day + "T00:00:00Z")
+        history("late", 2, "ATP_250", "R32", 0, "2026-08-31", day + "T00:00:00Z")
+        c.commit()
+
+        def row(level, rnd):
+            return ml_inputs.table_row(c, 1, 2, day, "hard", level, rnd, "BO3", "ATP")
+        main = row("UNKNOWN", "R32")
+        qual = row("ATP_250", "Q1")
+        assert main["z_level_n"] == pytest.approx(math.log(3 / 2))
+        assert main["z_level_edge"] is main["z_serve_edge"] is None
+        assert main["z_round_edge"] > 0
+        for unconfirmed in ("", "ROUND 2", "GROUP STAGE"):
+            missing = row("UNKNOWN", unconfirmed)
+            assert missing["z_round_edge"] is None and ml_alone.apply(missing)["used"]
+            vector = dict(zip(COLS, ml_alone.features(missing, MODEL)))
+            assert vector["z_round_edge"] == vector["m_round"] == 0
+        assert qual["z_level_edge"] < 0 and qual["z_serve_edge"] < 0
+        assert qual["z_round_edge"] is None
+        # The reference is the original training builder, including its explicit missing values.
+        for actual, level, rnd in ((main, "UNKNOWN", "R32"), (qual, "ATP_250", "UNKNOWN")):
+            official = dict(zip(ml_inputs.EDGE_COLUMNS, ml_inputs.edge_values(
+                c, 1, 2, day, "hard", level, rnd, "BO3")))
+            for col in ("z_level_edge", "z_serve_edge", "z_round_edge", "z_level_n", "z_level_surface_n"):
+                assert actual[col] == ml_inputs._g7(official[col])
+        c.execute("UPDATE player_match_history SET tournament_level='ATP_250' WHERE tournament_level='UNKNOWN'")
+        c.commit()
+        assert row("ATP_250", "R32") == main
+        assert row("ATP_250", "Q1") == qual
+        assert row("UNKNOWN", "R32") == main
+        # Same level/round printed on an old snapshot still has the raw-history population.
+        for level, raw_round, rnd, expected in (("UNKNOWN", "R32", "R32", main),
+                                                 ("ATP_250", "Q1", "UNKNOWN", qual)):
+            payloads, _, _ = ml_inputs.official(c, 1, 2, day, "hard", level, rnd, "BO3")
+            context = {k: {"value": v} for k, v in dict(level=level, surface="hard", round=rnd, start_time_utc=None).items()}
+            snap = dict(player_a=payloads[0], player_b=payloads[1], match_context=context)
+            assert ml_inputs.table_row(c, 1, 2, day, "hard", level, raw_round, "BO3", "ATP", snapshot=snap) == expected
+        # An unclassified historical draw supplies neither same-level bucket.
+        history("unclassified", 2, "ATP_250", "", 0)
+        history("wrong-tour", 2, "ATP_250", "Q1", 1)
+        c.execute("UPDATE player_match_history SET tour='WTA' WHERE provider_match_id='wrong-tour'")
+        c.commit()
+        for level, rnd, expected in (("ATP_250", "Q1", qual), ("ATP_250", "R32", main)):
+            rebuilt = row(level, rnd)
+            for col in ("tier", "z_level_n", "z_level_edge", "z_round_edge", "z_serve_edge"):
+                assert rebuilt[col] == expected[col]

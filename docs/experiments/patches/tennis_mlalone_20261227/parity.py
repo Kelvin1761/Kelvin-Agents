@@ -111,7 +111,7 @@ def replay(conn, rows, model, n, seed):
             if not str(p.get('surface') or '').strip():
                 report['missing']['缺場地'] += 1
                 continue
-            built = daily_row(dict(player_a_id=a, player_b_id=b, tour=p['tour']),
+            built = daily_row(dict(player_a_id=a, player_b_id=b, tour=p['tour'], round=p['round']),
                               dict(surface=p.get('surface'), level=p.get('tournament_level'),
                                    round=normalise_round(p['round']), format=p.get('format')), original['date'])
             training = training_row(conn, pair)
@@ -177,6 +177,31 @@ def recorded_before(created, start):
     return first.tzinfo is not None and last.tzinfo is not None and first < last
 
 
+def witnessed_round(conn, fx, context, priced_at):
+    """Recover a lost draw label only from the same witnessed input, before assembly and pricing."""
+    from tennis_wc.model.features.round_labels import normalise_round
+
+    point = context.get('round') or {}
+    label = point.get('value') or 'UNKNOWN'
+    prov = point.get('provenance') or {}
+    if label != 'UNKNOWN' or not prov.get('raw_response_id') or not conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='fixture_observations'").fetchone():
+        return label
+    rounds = set()
+    for (blob,) in conn.execute("""SELECT fixture_json FROM fixture_observations
+            WHERE match_id=? AND raw_response_id=? AND observation_kind IN ('CREATED','REFRESH')
+              AND julianday(observed_at)<min(julianday(?),julianday(?))""",
+            (fx['id'], prov['raw_response_id'], prov.get('calculated_at'), priced_at)):
+        observed = json.loads(blob)
+        if any(fx.get(k) is None or observed.get(k) != fx[k] for k in ('player_a_id','player_b_id','match_date')):
+            return label
+        raw = observed.get('round')
+        if normalise_round(raw) != label:
+            return label
+        rounds.add(raw)
+    return rounds.pop() if len(rounds) == 1 else label
+
+
 def live(conn, rows, model, days, until):
     since = (date.fromisoformat(until) - timedelta(days=days - 1)).isoformat()
     preds = conn.execute("""SELECT p.match_id, p.created_at, p.pricing_json, m.tour
@@ -194,7 +219,8 @@ def live(conn, rows, model, days, until):
                     or not recorded_before(p['created_at'], fx['start_time_utc'])):
                 reasons['封存場次／時間不符'] += 1
                 continue
-            row = daily_row(fx, context, fx['match_date'])
+            raw = witnessed_round(conn, fx, context, p['created_at'])
+            row = daily_row({**fx, 'round': raw}, context, fx['match_date'])
         except (AttributeError, KeyError, TypeError, ValueError):
             reasons['缺有效封存特徵／時間'] += 1
             continue

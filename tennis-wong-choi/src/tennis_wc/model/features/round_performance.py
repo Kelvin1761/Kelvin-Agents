@@ -21,7 +21,7 @@ def calculate_round_stats(
     as_of_date: date,
     time_window: str,
     *, persist: bool = True, start_time: str | None = None,
-    rank_at=None, connection=None,
+    rank_at=None, connection=None, history_level=None,
 ) -> dict:
     """
     Calculate round-specific player performance.
@@ -45,7 +45,8 @@ def calculate_round_stats(
         rows = [clean_history_row(row) for row in conn.execute(query + f" AND {active_clause()}", params).fetchall()]
     rows = [row for row in rows if normalise_round(row["round"]) == round_code]
     if tournament_level:
-        level_rows = [row for row in rows if row["tournament_level"] == tournament_level]
+        level_rows = [row for row in rows
+                      if (history_level(row) if history_level else row["tournament_level"]) == tournament_level]
         rows = level_rows or rows
     if surface:
         surface_rows = [row for row in rows if (row.get("surface") or "").lower() == surface.lower()]

@@ -321,3 +321,44 @@ def test_live_is_coverage_only_and_strict_about_start_boundary(monkeypatch):
     assert r['coverage_comparisons'] == 3 and len(r['coverage_flags_over_5pp']) == 1
     assert 'ok' not in r and 'accuracy' not in r
     assert parity.live(conn, rows, model, 2, '2026-12-02') == r
+
+
+def test_live_reconstructs_draw_only_from_the_sealed_fixture_receipt(monkeypatch):
+    import parity
+
+    conn = sqlite3.connect(':memory:')
+    conn.row_factory = sqlite3.Row
+    conn.executescript("""
+        CREATE TABLE matches(id, match_date, start_time_utc, tour);
+        CREATE TABLE predictions(id, match_id, created_at, pricing_json);
+        CREATE TABLE fixture_observations(match_id, raw_response_id, observed_at, fixture_json, observation_kind);
+        INSERT INTO matches VALUES(1,'2026-11-01','2026-11-01T09:00:00Z','ATP');
+    """)
+    fx = dict(id=1, player_a_id=3, player_b_id=4, match_date='2026-11-01', start_time_utc='2026-11-01T09:00:00Z')
+    point = dict(value='UNKNOWN', provenance=dict(raw_response_id=42, calculated_at='2026-11-01T08:00:00Z'))
+    blob = json.dumps(dict(fixture_at_prediction=fx, feature_snapshot=dict(match_context=dict(round=point))))
+    conn.execute("INSERT INTO predictions VALUES(1,1,'2026-11-01T08:01:00Z',?)", (blob,))
+    seen = []
+    def build(fixture, context, day):
+        seen.append(fixture.get('round', context['round']['value']))
+        return dict(tour='ATP')
+    monkeypatch.setattr(parity, 'daily_row', build)
+
+    def observe(raw_id, time, rnd, **overrides):
+        snapshot = {**fx, 'round': rnd, **overrides}
+        conn.execute("INSERT INTO fixture_observations VALUES(1,?,?,?,'REFRESH')",
+                     (raw_id, '2026-11-01T' + time + 'Z', json.dumps(snapshot)))
+
+    def check(expected):
+        parity.live(conn, {}, dict(columns=[]), 1, fx['match_date'])
+        assert seen[-1] == expected
+
+    check('UNKNOWN')
+    observe(42, '08:00:00', 'R32')
+    observe(43, '07:58:00', 'SF')
+    check('UNKNOWN')
+    observe(42, '07:59:00', 'Q1')
+    check('Q1')
+    check('Q1')
+    observe(42, '07:59:00', 'Q1', player_b_id=9)
+    check('UNKNOWN')
