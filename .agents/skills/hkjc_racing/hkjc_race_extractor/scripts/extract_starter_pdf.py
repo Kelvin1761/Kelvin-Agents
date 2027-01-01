@@ -60,7 +60,9 @@ def extract_pdf_data(pdf_path, date_str):
                 print("\n")
 
     except Exception as e:
-         print(f"Error parsing PDF: {e}")
+         # 審計第 1 項：以前只 print 後 exit 0，截斷 PDF 會當新鮮覆蓋舊好檔。
+         print(f"Error parsing PDF: {e}", file=sys.stderr)
+         sys.exit(1)
     finally:
          if os.path.exists(pdf_path):
              os.remove(pdf_path)

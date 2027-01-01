@@ -54,9 +54,10 @@ def test_started_games_and_open_markets_are_not_voided(tmp_path):
     assert fa.withdrawn([tmp_path]) == {}
 
 
-def test_message_names_the_bet_and_says_not_counted():
+def test_message_names_the_bet_and_says_still_counted():
     text = fa.message("2026-11-17", [PICK])
-    assert "GSW@NOP｜Herbert Jones - Assists｜Under 1.5" in text and "作廢不計" in text
+    assert "GSW@NOP｜Herbert Jones - Assists｜Under 1.5" in text and "開賽前已收盤，照計" in text
+    assert "作廢不計" not in text and "唔計呢幾注" not in text and "冇上陣先退注" in text
 
 
 def test_scheduler_featured_check_skips_started_or_post_tip_capture(tmp_path, monkeypatch):
@@ -65,7 +66,7 @@ def test_scheduler_featured_check_skips_started_or_post_tip_capture(tmp_path, mo
 
     odds_file = tmp_path / "Sportsbet_Odds_GSW_NOP.json"
     record = {"day": "2026-11-17", "game_tag": "GSW_NOP", "state": "pending", "legs": [PICK]}
-    monkeypatch.setattr(tracking, "export_tracking", lambda _root, *, cards_only, target_date, official_featured: {"featured_records": [record]} if official_featured else {})
+    monkeypatch.setattr(tracking, "export_tracking", lambda _root, *, cards_only, target_date, official_featured, settle_withdrawn: {"featured_records": [record]} if official_featured and settle_withdrawn else {})
     deploys = []
     monkeypatch.setattr(sched, "_deploy", lambda *a: deploys.append(a) or "ok")
     monkeypatch.setattr(sched, "notify_once", lambda *a, **kw: {"ok": True, "status": "sent"})

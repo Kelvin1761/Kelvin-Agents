@@ -1,17 +1,23 @@
-"""大細盤精選：開波前對返 Sportsbet，原盤收咗就作廢不計（Kelvin 2026-11-17）。
+"""大細盤精選：開波前對返 Sportsbet，記低原盤有冇被收走。
 
-精選係 21:00 凍結嘅紙上盤。如果之後 Sportsbet 將嗰個「球員 - 項目」大細盤成個收走，嗰注其實落唔到，
-照計會令紀錄計咗一注冇人落得到嘅注。所以每次開波前嘅 odds refresh 之後，逐場對一次：
+D32（Kelvin 2027-01-01）起正式精選（包括補位）：收盤**只做資料**，球員有上陣就照 21:00 原線原價計輸贏；
+冇上陣（賽果 void）先退注；未有賽果 = 待結算。舊紀錄一齊照新規則重計。
+舊口徑（Kelvin 2026-11-17，收咗盤 = 永久作廢不計）只保留畀凍結 forward 評估器、shadow 臂同
+``Featured_Availability_Legacy.json``／``Featured_Shadow_Availability_*.json``（`nba_tracking._featured_records`
+預設 ``settle_withdrawn=False``）。
+
+每次開波前嘅 odds refresh 之後，逐場對一次：
 
 - ``open``：原線、原邊仲有價。
-- ``line_moved``：個球員嗰個項目仲有大細盤，但唔係原線。只係記低，**照計**（21:00 落咗嘅注唔受影響）。
+- ``line_moved``：個球員嗰個項目仲有大細盤，但唔係原線。只係記低，**照計**。
 - ``withdrawn``：嗰個球員嗰個項目嘅大細盤成個冇咗（分組補抓成功，同場其他球員同一項目仲有盤）。
-  一旦見到就**永久**作廢，之後盤口返嚟都唔變（唔可以睇住結果揀返）。
+  一旦見到就**永久**記低 ``withdrawn_at``，之後盤口返嚟都唔變。
 - ``unknown``：成場嗰個項目都冇大細盤，或者搵唔到球員而分組補抓未確認成功，唔下判斷。
 
-只係睇開波前嘅檔：已開波場次嘅 odds 檔會被 refresh 原封不動保留，呢度亦唔會再查。作廢嘅決定只靠盤口，
-完全唔睇賽果，所以唔會令紀錄偏向有利結果。結果寫入當日資料夾嘅 ``Featured_Availability.json``，
-`nba_tracking` 讀返嚟將對應精選標做 ``void``（``void_reason = market_withdrawn``）。
+只係睇開波前嘅檔：已開波場次嘅 odds 檔會被 refresh 原封不動保留，呢度亦唔會再查。判斷只靠盤口，
+完全唔睇賽果。結果寫入當日資料夾嘅 ``Featured_Availability.json``；正式出口（``settle_withdrawn=True``）
+只喺紀錄加 ``withdrawn_at``／``withdrawn_note``（「開賽前已收盤，照計」），舊口徑先標 ``void``
+（``void_reason = market_withdrawn``）。
 """
 from __future__ import annotations
 
@@ -160,8 +166,8 @@ def check(folder: Path, picks: Iterable[dict], tags: set[str], *, now: datetime,
 
 def message(target_date: str, picks: list[dict]) -> str:
     from nba_engine.featured import describe
-    lines = [f"➖ NBA {target_date} 大細盤精選：Sportsbet 已收盤，作廢不計"]
+    lines = [f"ℹ️ NBA {target_date} 大細盤精選：Sportsbet 開賽前已收盤，照計"]
     lines += [f"{str(p.get('game_tag', '')).replace('_', '@')}｜{describe({**p, 'stat': p.get('stat') or ''})}"
               for p in picks]
-    lines.append("原盤搵唔到就唔好落，唔好換線或者用 N+ 代替。紀錄同 ROI 唔計呢幾注。")
+    lines.append("紀錄同 ROI 照 21:00 原線原價計輸贏；球員冇上陣先退注。原盤搵唔到就唔好換線或者用 N+ 代替。")
     return "\n".join(lines)

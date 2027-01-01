@@ -75,7 +75,7 @@ def _atomic_write_json(path, payload):
     _atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=2) + '\n')
 
 
-def _content_error(content, label, race_no):
+def _content_error(content, label, race_no, *, existing=False):
     encoded_size = len(content.encode('utf-8'))
     if "Could not find racecard table" in content or "沒有賽績紀錄" in content:
         return f"{label} R{race_no}: source not published/ready"
@@ -86,6 +86,8 @@ def _content_error(content, label, race_no):
         return f"{label} R{race_no}: {first_line[:100]}"
     if label in {'Racecard', 'Formguide'} and not re.search(r'^馬號:\s*\d+\b', content, re.M):
         return f"{label} R{race_no}: no runner rows (source not published/ready)"
+    if label == 'Starter PDF' and not existing and '## --- PAGE' not in content:
+        return "Starter PDF: 冇 `## --- PAGE` 頁輸出（截斷／解析失敗）"
     return None
 
 
@@ -101,7 +103,7 @@ def _artifact_state(path, label, race_no):
         return 'missing'
     try:
         with open(path, 'r', encoding='utf-8') as handle:
-            return 'missing' if _content_error(handle.read(), label, race_no) else 'kept'
+            return 'missing' if _content_error(handle.read(), label, race_no, existing=True) else 'kept'
     except OSError:
         return 'missing'
 
@@ -140,7 +142,7 @@ def _keep_valid_candidate(path, content, label, race_no, returncode, identity_er
     if os.path.exists(path):
         try:
             with open(path, 'r', encoding='utf-8') as handle:
-                existing_error = _content_error(handle.read(), label, race_no)
+                existing_error = _content_error(handle.read(), label, race_no, existing=True)
             if existing_error:
                 os.unlink(path)
             else:
@@ -494,6 +496,14 @@ def extract_starter_pdf(date_yyyymmdd, output_dir, date_prefix):
     ok, error, state = _keep_valid_candidate(
         pdf_file, result.stdout or '', 'Starter PDF', 0, result.returncode
     )
+    if not ok and result.returncode != 0:
+        # 404（未公布）訊息喺 stdout，解析失敗喺 stderr；報真原因，唔好報「冇 PAGE」。
+        download_error = re.search(r'Failed to download PDF from .*?\. Status code: (\d+)', result.stdout or '')
+        if download_error:
+            error = f"Starter PDF: HTTP {download_error.group(1)} download failed (exit={result.returncode})"
+        else:
+            detail = ((result.stderr or '').strip() or (result.stdout or '').strip()).splitlines()
+            error = f"Starter PDF: extractor exit={result.returncode}: {detail[-1][:200] if detail else 'no output'}"
     return ok, "" if ok else (error or result.stderr[:200]), state
 
 

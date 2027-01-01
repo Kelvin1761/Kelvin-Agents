@@ -32,7 +32,7 @@ _SPEC = importlib.util.spec_from_file_location("batch_extract_contracts", SCRIPT
 batch = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(batch)
 
-VALID_PDF = "=== HKJC 全日出賽馬匹資料 (20260906) ===\n" + ("馬匹資料 " * 40)
+VALID_PDF = "=== HKJC 全日出賽馬匹資料 (20260906) ===\n## --- PAGE 1 ---\n" + ("馬匹資料 " * 40)
 
 
 def _completed(stdout, returncode=0):

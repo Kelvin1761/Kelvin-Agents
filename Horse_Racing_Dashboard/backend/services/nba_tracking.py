@@ -142,11 +142,17 @@ def _withdrawn(sources, *, legacy=False, filename=None, on_unavailable=None, str
     return availability, availability.withdrawn(sources, filename=filename or ('Featured_Availability_Legacy.json' if legacy else availability.FILE), on_unavailable=on_unavailable, strict=strict)
 
 
-def _featured_records(day, day_picks, actuals, sources=(), *, settlements=None, availability_filename=None, on_unavailable=None, guard_unavailable=False, strict_availability=False, shadow_tags=()):
+WITHDRAWN_NOTE = '開賽前已收盤，照計'
+
+
+def _featured_records(day, day_picks, actuals, sources=(), *, settlements=None, availability_filename=None, on_unavailable=None, guard_unavailable=False, strict_availability=False, shadow_tags=(), settle_withdrawn=False):
     """First verified publication per game, then the same-day cap; settled from the box score.
 
-    Kelvin 2026-11-17: a pick whose Sportsbet O/U market was withdrawn before tip-off could
-    not be bet, so it is void (not counted) whatever the box score says.
+    settle_withdrawn=False（預設，舊口徑 Kelvin 2026-11-17）：開波前 Sportsbet 收咗盤 = void 不計。
+    凍結 forward 評估器、shadow 臂、learning_split 都用預設，判決口徑不變。
+    settle_withdrawn=True（D32，Kelvin 2027-01-01）：收盤只做資料（withdrawn_at + 標籤），有實數就照
+    21:00 原線原價計輸贏；冇上陣（賽果 void）先 void；未有賽果 = pending。只由正式出口（dashboard、
+    postgame／ROI 板、精選 card、覆盤）打開。
     """
     if day < FEATURED_START_DATE or not day_picks:
         return []
@@ -171,9 +177,9 @@ def _featured_records(day, day_picks, actuals, sources=(), *, settlements=None, 
         row = actuals.get((tag, pick['player'], pick['market']), {})
         exact = (settlements or {}).get(_key(tag, {**pick, 'line': pick['ou_line']}), {})
         gone = pulled.get(tag) if availability.matches(pulled.get(tag), pick) else None
-        if gone or row.get('outcome') == 'void':
+        if row.get('outcome') == 'void' or (gone and not settle_withdrawn):
             state, actual = 'void', 'void'
-        elif unavailable and guard_unavailable:
+        elif unavailable and guard_unavailable and not settle_withdrawn:
             state, actual = 'pending', None
         elif _number(row.get('actual')):
             actual = row['actual']
@@ -203,9 +209,10 @@ def _featured_records(day, day_picks, actuals, sources=(), *, settlements=None, 
                     # EXP-20261231-01：只有開關開咗嘅封存先有（退回現行新底嘅原因）
                     **({'absence_status': pick['absence_status']} if 'absence_status' in pick else {}),
                     'state': state, 'profit': profit,
-                    **({'availability_unverified': True} if guard_unavailable and unavailable and not gone and state != 'void' else {}),
-                    **({'void_reason': 'market_withdrawn', 'withdrawn_at': gone.get('withdrawn_at')} if gone else
+                    **({'availability_unverified': True} if guard_unavailable and unavailable and not gone and state != 'void' and not settle_withdrawn else {}),
+                    **({'void_reason': 'market_withdrawn', 'withdrawn_at': gone.get('withdrawn_at')} if gone and not settle_withdrawn else
                        {'void_reason': row['void_reason']} if row.get('void_reason') else {}),
+                    **({'withdrawn_at': gone.get('withdrawn_at'), 'withdrawn_note': WITHDRAWN_NOTE} if gone and settle_withdrawn else {}),
                     'legs': [{'player': pick['player'], 'team': pick.get('team') or '', **leg_identity(pick), 'market': pick['market'],
                               'stat': pick.get('stat'), 'ou_line': pick['ou_line'], 'side': pick['side'],
                               'price': pick['price'], 'state': state, 'actual': actual, 'signed_buffer': buffer,
@@ -930,7 +937,8 @@ def _ledger_rows(path, day, cache_dir):
 
 
 def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=None, *,
-                   cards_only=False, target_date=None, guard_unavailable=False, official_featured=False):
+                   cards_only=False, target_date=None, guard_unavailable=False, official_featured=False,
+                   settle_withdrawn=False):
     """Reuse publication and settlement checks for date-local operational readers.
 
     Date-scoped exports are explicitly marked, never a replacement for the full
@@ -1259,11 +1267,11 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
                 warnings.append(f'publication_unavailable:{day}:{tag}')
         # 正選同補位各自讀一次收盤檔（同基準一樣）；guard_unavailable 只由 dashboard 出口打開。
         read_warning = lambda: warnings.append(f"publication_read_warning:{day}:availability")
-        featured_records.extend(_with_ladbrokes_single(_featured_records(day, day_picks, actuals, sources, settlements=settlements, on_unavailable=read_warning, guard_unavailable=guard_unavailable, shadow_tags=shadow_tags), sources))
+        featured_records.extend(_with_ladbrokes_single(_featured_records(day, day_picks, actuals, sources, settlements=settlements, on_unavailable=read_warning, guard_unavailable=guard_unavailable, shadow_tags=shadow_tags, settle_withdrawn=settle_withdrawn), sources))
         # 補位（EXP-20261222-42，Kelvin 2026-12-22 批）：計入正式精選同 ROI 板；tracking_kind 分開，
         # 等凍結咗嘅 v1／v2 forward 評估照舊只讀原本嗰批。
         featured_records.extend({**row, 'id': row['id'] + '-backfill', 'tracking_kind': 'featured_backfill'}
-                                for row in _with_ladbrokes_single(_featured_records(day, backfill_picks, actuals, sources, settlements=settlements, on_unavailable=read_warning, guard_unavailable=guard_unavailable, shadow_tags=shadow_tags), sources))
+                                for row in _with_ladbrokes_single(_featured_records(day, backfill_picks, actuals, sources, settlements=settlements, on_unavailable=read_warning, guard_unavailable=guard_unavailable, shadow_tags=shadow_tags, settle_withdrawn=settle_withdrawn), sources))
     featured_clv = None
     try:
         auto = Path(__file__).resolve().parents[3] / '.agents' / 'skills' / 'nba' / 'nba_daily_auto'
@@ -1351,8 +1359,10 @@ def _tracking_roots(repo_root):
 
 
 def export_tracking(repo_root, clv_cache_dir=None, cache_dir=None, *, cards_only=False, target_date=None,
-                    guard_unavailable=False, official_featured=False):
-    """Locate installed runtime and archives, never production data during tests."""
+                    guard_unavailable=False, official_featured=False, settle_withdrawn=False):
+    """Locate installed runtime and archives, never production data during tests.
+
+    settle_withdrawn：見 `_featured_records`。預設 False = 舊口徑（凍結評估器用）；正式出口要明確傳 True。"""
     ledger = os.environ.get('WONGCHOI_NBA_MARKET_LEDGER_ROOT')
     if 'pytest' in sys.modules and not ledger:
         return {'schema_version':1,'status':'unavailable','records':[], 'warnings':['test_isolation']}
@@ -1360,7 +1370,8 @@ def export_tracking(repo_root, clv_cache_dir=None, cache_dir=None, *, cards_only
     return build_tracking(roots, ledger or Path.home()/'WongChoiData'/'NBA_Market_Eval',
                           _firewall(), clv_cache_dir, cache_dir,
                           cards_only=cards_only, target_date=target_date,
-                          guard_unavailable=guard_unavailable, official_featured=official_featured)
+                          guard_unavailable=guard_unavailable, official_featured=official_featured,
+                          settle_withdrawn=settle_withdrawn)
 
 
 def _firewall():

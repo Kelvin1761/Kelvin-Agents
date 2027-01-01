@@ -1769,7 +1769,9 @@ def build_multisport_feed(
     }
     from .nba_tracking import export_tracking
     # 只有 dashboard 出口打開收盤檔讀唔到嘅保護（未結注標「未能核對」）；forward 評估器照基準預設。
-    feed["sports"]["nba"]["tracking"] = export_tracking(repo_root, guard_unavailable=True, official_featured=True)
+    # D32（Kelvin 2027-01-01）：正式精選開賽前收盤照計（settle_withdrawn）；凍結評估器照舊預設。
+    feed["sports"]["nba"]["tracking"] = export_tracking(repo_root, guard_unavailable=True, official_featured=True,
+                                                        settle_withdrawn=True)
     errors = validate_multisport_feed(feed)
     feed["validation_status"] = "valid" if not errors else "blocked"
     feed["validation_errors"] = errors

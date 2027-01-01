@@ -427,6 +427,121 @@ def test_featured_market_withdrawn_before_tip_is_void_whatever_the_box_score(tmp
     assert (rec['state'],rec['profit'],rec['void_reason'],rec['legs'][0]['actual'])==('void',None,'market_withdrawn','void')
 
 
+# ── D32（Kelvin 2027-01-01）：正式精選開賽前收盤照計；舊口徑只留畀凍結評估器／shadow ──────────
+
+WITHDRAWN_AT='2026-11-07T12:00:00Z'
+
+
+def official(root, **kw):return build_tracking([root],root,lambda *a,**k:(True,[]),settle_withdrawn=True,**kw)
+
+
+def _pulled(root, player='First Player', tag=None):
+    path=root/f'{FDAY} NBA Analysis'/'Featured_Availability.json'
+    data=json.loads(path.read_text()) if path.exists() else {}
+    data[tag or TAG]={'pick':[player,'pts',24.5,'under'],'withdrawn_at':WITHDRAWN_AT}
+    path.write_text(json.dumps(data))
+    return path
+
+
+@pytest.mark.parametrize('actual, state, profit', [(22, 'won', 0.9), (25, 'lost', -1)])
+def test_d32_withdrawn_and_played_settles_at_the_2100_line_and_price(tmp_path, actual, state, profit):
+    from nba_daily_auto import nba_combo_roi
+    _featured(tmp_path);_box(tmp_path,actual=actual);_pulled(tmp_path)
+    for kw in ({}, {'guard_unavailable': True}, {'official_featured': True}):
+        (rec,)=official(tmp_path, **kw)['featured_records']
+        assert (rec['state'],rec['profit'],rec['odds'],rec['legs'][0]['actual'])==(state,profit,1.9,actual)
+        assert rec['withdrawn_at']==WITHDRAWN_AT and rec['withdrawn_note']=='開賽前已收盤，照計'
+        assert 'void_reason' not in rec and 'availability_unverified' not in rec
+    days=nba_combo_roi.tracking_days({'records':official(tmp_path)['featured_records']})
+    assert days[FDAY]=={'bets':1,'hits':int(state=='won'),'stake':1.0,'pnl':profit}
+    assert nba_combo_roi.tracking_days({'records':build(tmp_path)['featured_records']})=={}   # 舊口徑照 void
+
+
+def test_d32_withdrawn_and_did_not_play_is_void(tmp_path):
+    _featured(tmp_path);_pulled(tmp_path)
+    (tmp_path/'ledger').mkdir()
+    row={'row_type':'settlement','target_date':FDAY,'game_tag':TAG,'player':'First Player','market':'pts','line':25,
+         'outcome':'void','actual':None,'void_reason':'dnp','results_sha256':'a'*64,'settled_at':'2026-11-08T03:00:00+00:00'}
+    (tmp_path/'ledger'/f'{FDAY}.jsonl').write_text(json.dumps(row)+'\n')
+    (rec,)=official(tmp_path)['featured_records']
+    assert (rec['state'],rec['profit'],rec['legs'][0]['actual'],rec['void_reason'])==('void',None,'void','dnp')
+    assert rec['withdrawn_at']==WITHDRAWN_AT
+
+
+def test_d32_withdrawn_without_a_result_is_pending_not_void(tmp_path):
+    _featured(tmp_path);_pulled(tmp_path)
+    (rec,)=official(tmp_path, guard_unavailable=True)['featured_records']
+    assert (rec['state'],rec['profit'],rec['legs'][0]['actual'])==('pending',None,None)
+    assert 'void_reason' not in rec and rec['withdrawn_at']==WITHDRAWN_AT
+
+
+def test_d32_backfill_uses_the_same_settlement(tmp_path, monkeypatch):
+    _main_and_backfill(tmp_path, monkeypatch)       # 補位（LAL_GSW）開賽前收咗盤，實際 22 < 24.5
+    rows=_kinds(official(tmp_path))
+    assert (rows['featured_backfill']['state'],rows['featured_backfill']['profit'])==('won',0.9)
+    assert rows['featured_backfill']['withdrawn_at']==WITHDRAWN_AT and 'void_reason' not in rows['featured_backfill']
+    assert _kinds(build(tmp_path))['featured_backfill']['void_reason']=='market_withdrawn'   # 凍結口徑不變
+
+
+def test_d32_old_withdrawn_void_is_corrected_on_merge(tmp_path, monkeypatch):
+    from generate_static import _merge_sports_feed
+    _featured(tmp_path);_box(tmp_path,actual=22);path=_pulled(tmp_path)
+    old=build(tmp_path)                                  # 之前發佈嘅 feed：舊口徑作廢
+    assert old['featured_records'][0]['void_reason']=='market_withdrawn'
+    merge=lambda a,b:_merge_sports_feed({'sports':{'nba':{'tracking':a}}},{'sports':{'nba':{'tracking':b}}})['sports']['nba']['tracking']
+    fresh=official(tmp_path, guard_unavailable=True, official_featured=True)
+    (rec,)=merge(old,fresh)['featured_records']
+    assert (rec['state'],rec['profit'],rec['withdrawn_at'])==('won',0.9,WITHDRAWN_AT) and 'void_reason' not in rec
+    original=Path.read_text
+    def read(file,*a,**kw):
+        if file==path:raise OSError('unavailable')
+        return original(file,*a,**kw)
+    monkeypatch.setattr(Path,'read_text',read)
+    unreadable=official(tmp_path, guard_unavailable=True, official_featured=True)
+    (rec,)=merge(old,unreadable)['featured_records']
+    assert (rec['state'],rec['profit'])==('won',0.9)    # 收盤檔讀唔到都唔影響結算，亦唔再用返舊作廢
+
+
+def test_d32_frozen_evaluators_and_shadow_keep_the_old_rule():
+    """凍結評估器、shadow 臂、learning_split、slips 對數都唔准開 settle_withdrawn（預設舊口徑）。"""
+    import inspect
+    from services.nba_tracking import _featured_records, build_tracking, export_tracking
+    for fn in (_featured_records, build_tracking, export_tracking):
+        assert inspect.signature(fn).parameters['settle_withdrawn'].default is False
+    repo=Path(__file__).resolve().parents[2]
+    for rel in ('docs/experiments/patches/nba_featured/evaluate.py',
+                'docs/experiments/patches/nba_featured_backfill/evaluate.py',
+                'docs/experiments/patches/nba_featured_disagree/evaluate.py',
+                'docs/experiments/patches/nba_ms2_profit/evaluate.py',
+                '.agents/skills/nba/nba_daily_auto/nba_featured_shadow_record.py',
+                '.agents/skills/shared_wong_choi/learning_split.py',
+                '.agents/skills/shared_wong_choi/frozen_specs.py',
+                '.agents/skills/nba/nba_engine/slips/reconcile.py'):
+        assert 'settle_withdrawn' not in (repo/rel).read_text(encoding='utf-8'), rel
+
+
+def test_d32_official_callers_enable_the_new_rule():
+    repo=Path(__file__).resolve().parents[2]
+    auto=repo/'.agents/skills/nba/nba_daily_auto'
+    schedule=(auto/'nba_daily_schedule.py').read_text(encoding='utf-8')
+    assert schedule.count('settle_withdrawn=True')==3        # 收盤檢查、覆盤文字、ROI 板
+    for path in (auto/'nba_featured_card.py',
+                 repo/'Horse_Racing_Dashboard/backend/services/multisport_exporter.py',
+                 auto/'nba_featured_roi_rebuild.py'):
+        assert 'settle_withdrawn=True' in path.read_text(encoding='utf-8'), path
+
+
+def test_d32_shadow_settlement_keeps_old_void(tmp_path, monkeypatch):
+    """shadow 臂直接叫 `_featured_records`（冇傳 settle_withdrawn）：收咗盤照舊 void。"""
+    from services.nba_tracking import _featured_records
+    import services.nba_tracking as nt
+    folder=_featured(tmp_path);_pulled(tmp_path)
+    monkeypatch.setattr(nt,'_daily_top',lambda picks:picks)
+    args=(FDAY,[(PICK,TAG,folder/f'Game_{TAG}_Full_Analysis.md',{},'')],{(TAG,'First Player','pts'):{'actual':22}},[tmp_path/f'{FDAY} NBA Analysis'])
+    assert _featured_records(*args)[0]['void_reason']=='market_withdrawn'
+    assert _featured_records(*args, settle_withdrawn=True)[0]['state']=='won'
+
+
 def _projection_sidecar():
     leg = lambda p, pid, team, m, line, **kw: {'player': p, 'player_id': pid, 'team': team, 'market': m, 'line': line, **kw}
     estimate = lambda p, team, **kw: {'player': p, 'team': team, 'model_id': 'nb', 'pts': 22.0, 'reb': 7.0, 'ast': 3.0, 'fg3m': 1.0, **kw}
@@ -1366,9 +1481,9 @@ def test_unreadable_availability_preserves_void_and_blocks_settlement(tmp_path, 
         assert fresh['featured_records'][0]['state'] == 'pending'
         assert fresh['featured_records'][0]['profit'] is None
         merged = _merge_sports_feed({'sports': {'nba': {'tracking': old}}}, {'sports': {'nba': {'tracking': fresh}}})['sports']['nba']['tracking']
-        assert merged['featured_records'][0]['void_reason'] == 'market_withdrawn'
-        again = _merge_sports_feed({'sports': {'nba': {'tracking': merged}}}, {'sports': {'nba': {'tracking': fresh}}})['sports']['nba']['tracking']
-        assert again['featured_records'][0]['state'] == 'void'
+        # D32：merge 唔再保留舊口徑「收盤作廢」，否則舊紀錄永遠更正唔到
+        assert merged['featured_records'][0]['state'] == 'pending'
+        assert 'void_reason' not in merged['featured_records'][0]
     assert build(tmp_path)['featured_records'][0]['state'] == 'void'
 
 
@@ -1495,7 +1610,8 @@ def test_backfill_forward_status_keeps_baseline_count_when_availability_unreadab
 
 def test_dashboard_exporter_enables_the_availability_guard():
     source = (Path(__file__).resolve().parents[1] / 'backend' / 'services' / 'multisport_exporter.py').read_text(encoding='utf-8')
-    assert 'export_tracking(repo_root, guard_unavailable=True, official_featured=True)' in source
+    assert ('export_tracking(repo_root, guard_unavailable=True, official_featured=True,\n'
+            '                                                        settle_withdrawn=True)') in source
 
 
 def test_official_featured_and_frozen_legacy_use_separate_picks_and_withdrawals(tmp_path):
@@ -1735,3 +1851,24 @@ def test_ladbrokes_processing_error_preserves_cached_record(tmp_path, broken):
     assert identity not in fresh['ladbrokes_read_ids']
     assert result['ladbrokes_records'] == [old_row]
     assert f'ladbrokes_unavailable:{day}:Ladbrokes_SGM_BAD.json' in fresh['warnings']
+
+
+def test_d32_unreadable_availability_keeps_known_withdrawal_only_for_same_pick(tmp_path, monkeypatch):
+    from generate_static import _merge_sports_feed
+    _featured(tmp_path); _box(tmp_path, 22)
+    path = tmp_path / f'{FDAY} NBA Analysis' / 'Featured_Availability.json'
+    path.write_text(json.dumps({TAG: {'pick': ['First Player', 'pts', 24.5, 'under'], 'withdrawn_at': '2026-11-07T12:00:00Z'}}))
+    from services.nba_tracking import build_tracking
+    old = build_tracking([tmp_path], tmp_path, lambda *a, **kw: (True, []), settle_withdrawn=True)
+    original = Path.read_text
+    def read(file, *args, **kwargs):
+        if file == path: raise OSError('unavailable')
+        return original(file, *args, **kwargs)
+    monkeypatch.setattr(Path, 'read_text', read)
+    fresh = build_tracking([tmp_path], tmp_path, lambda *a, **kw: (True, []), settle_withdrawn=True)
+    def merge():
+        return _merge_sports_feed({'sports': {'nba': {'tracking': old}}}, {'sports': {'nba': {'tracking': fresh}}})['sports']['nba']['tracking']['featured_records'][0]
+    assert merge()['withdrawn_at'] == '2026-11-07T12:00:00Z'
+    assert merge()['state'] == 'won'
+    fresh['featured_records'][0]['legs'][0]['ou_line'] += 1
+    assert 'withdrawn_at' not in merge()

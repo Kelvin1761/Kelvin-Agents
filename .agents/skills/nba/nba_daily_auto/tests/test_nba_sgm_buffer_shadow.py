@@ -176,6 +176,44 @@ def test_missing_day_stops_and_missing_baseline_does_not_block(tmp_path, monkeyp
     assert result['baseline_missing'] and result['roi'] == 1 and result['baseline_roi'] is None
 
 
+def _d33_rows(days, n=60):
+    rows = []
+    for day in days:
+        rows.append({'row_type': 'snapshot', 'day': day})
+        for i in range(n):
+            rows += [{'row_type': 'decision', 'day': day, 'ticket_id': str(i), 'status': 'selected'},
+                     {'row_type': 'settlement', 'day': day, 'ticket_id': str(i), 'outcome': 'hit', 'pnl': 1}]
+    return rows
+
+
+def test_d33_skips_only_dec26_and_never_counts_it(tmp_path):
+    import importlib.util
+    path = Path(__file__).resolve().parents[5] / 'docs/experiments/patches/nba_sgm_buffer/forward_eval.py'
+    spec = importlib.util.spec_from_file_location('buffer_eval_d33', path)
+    module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+    before = ['2026-12-22', '2026-12-23', '2026-12-24', '2026-12-25']
+    # 12-26 缺 → 繼續，excluded_days 寫明
+    state = module.status(rows=_d33_rows(before + ['2026-12-27'], n=30))[module.TEST]
+    assert state['days'] == 4 and state['bets'] == 120 and state['ready']
+    assert state['excluded_days'] == ['2026-12-26'] and 'blocked_day' not in state
+    # 其他日缺 → 照停
+    state = module.status(rows=_d33_rows(['2026-12-22', '2026-12-24']))[module.TEST]
+    assert state['bets'] == 60 and state['blocked_day'] == '2026-12-23' and state['reason'] == 'missing_day'
+    state = module.status(rows=_d33_rows(before + ['2026-12-28']))[module.TEST]
+    assert state['blocked_day'] == '2026-12-27' and state['excluded_days'] == ['2026-12-26']
+    # 12-26 有資料 → 唔計（快照、注、基線都唔入）
+    rows = _d33_rows(before + ['2026-12-26', '2026-12-27'], n=20)   # 計埋 12-26 就會喺 12-26 夠 100
+    result = module.evaluate(rows=rows, out_dir=tmp_path,
+                             baseline=[{'day': '2026-12-26', 'live': [{'pnl': 5}]}, {'day': '2026-12-27', 'live': [{'pnl': 0}]}])[module.TEST]
+    assert result['progress']['bets'] == 100 and result['progress']['checkpoint'] == {'bets': 100}   # 判決線仍然 100 注
+    assert result['cutoff'] == '2026-12-27' and result['excluded_days'] == ['2026-12-26']
+    assert result['baseline_bets'] == 1 and result['baseline_roi'] == 0
+    # 凍結判決照讀得到
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'shared_wong_choi'))
+    import frozen_verdict, frozen_specs
+    assert frozen_verdict.check(result, frozen_specs.NBA['SGM_BUFFER']).valid
+
+
 def test_lock_timeout_and_settlement_rounding(tmp_path, monkeypatch):
     import fcntl, json
     import nba_sgm_buffer_shadow as shadow

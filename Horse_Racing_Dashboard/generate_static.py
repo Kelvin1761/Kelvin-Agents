@@ -1407,12 +1407,19 @@ def _merge_sports_feed(cached, fresh, today=None):
             if was_written_off(r):
                 continue
             previous = old_featured.get(r['id'], {})
-            if (r.get('availability_unverified') and (previous.get('state') in ('won', 'lost')
-                    or (previous.get('state') == 'void' and previous.get('void_reason') == 'market_withdrawn'))
+            # D32（Kelvin 2027-01-01）：舊口徑「收盤作廢」唔再保留，新紀錄照賽果重計覆蓋（舊日一齊更正）。
+            if (r.get('availability_unverified') and previous.get('state') in ('won', 'lost')
                     and previous.get('legs') and r.get('legs')
                     and [(x.get('player'), x.get('market'), x.get('ou_line'), x.get('side')) for x in previous.get('legs', [])]
                     == [(x.get('player'), x.get('market'), x.get('ou_line'), x.get('side')) for x in r.get('legs', [])]):
                 r = previous
+            # 收盤檔暫時讀唔到時，只為相同注保留已知標記；輸贏仍用新賽果。
+            same_pick = (previous.get('legs') and r.get('legs')
+                         and [(x.get('player'), x.get('market'), x.get('ou_line'), x.get('side')) for x in previous['legs']]
+                         == [(x.get('player'), x.get('market'), x.get('ou_line'), x.get('side')) for x in r['legs']])
+            if (same_pick and previous.get('withdrawn_at') and not r.get('withdrawn_at')
+                    and f"publication_read_warning:{r.get('day')}:availability" in fresh_tracking.get('warnings', [])):
+                r = {**r, 'withdrawn_at': previous['withdrawn_at'], 'withdrawn_note': '開賽前已收盤，照計'}
             featured[r['id']] = r
         nba['tracking']['featured_records'] = sorted(featured.values(), key=lambda r: (r.get('day', ''), r['id']))
         nba['tracking']['featured_clv'] = featured_clv_summary(nba['tracking']['featured_records'])

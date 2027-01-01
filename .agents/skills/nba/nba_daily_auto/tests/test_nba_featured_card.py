@@ -58,6 +58,19 @@ def test_postgame_says_when_sportsbet_pulled_the_market():
     assert "Sportsbet 收咗盤，作廢不計" in text
 
 
+def test_postgame_d32_pulled_market_is_still_settled():
+    leg = {"player": "Herbert Jones", "stat": "AST", "side": "under", "ou_line": 1.5}
+    records = [{"day": "2026-11-17", "tracking_kind": "featured", "state": "lost", "odds": 1.96,
+                "withdrawn_at": "2026-11-17T06:30:00+11:00", "legs": [{**leg, "actual": 3}]},
+               {"day": "2026-11-17", "tracking_kind": "featured_backfill", "state": "void", "odds": 1.96,
+                "withdrawn_at": "2026-11-17T06:30:00+11:00", "void_reason": "dnp",
+                "legs": [{**leg, "player": "Other", "actual": "void"}]}]
+    text = fc.postgame_lines("2026-11-17", records)
+    assert text.startswith("⭐ 大細盤精選（紙上盤）：2 注｜中 0｜未中 1｜作廢 1")
+    assert "❌ Herbert Jones - Assists｜Under 1.5 @1.96（實際 3；開賽前已收盤，照計）" in text
+    assert "（作廢；開賽前已收盤，照計）" in text and "作廢不計" not in text
+
+
 def test_featured_notification_follows_content_not_snapshot(tmp_path, monkeypatch):
     import nba_daily_schedule as schedule
 

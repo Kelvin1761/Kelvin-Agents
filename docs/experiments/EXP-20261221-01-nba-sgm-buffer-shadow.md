@@ -21,3 +21,7 @@
 ## 預定評估
 
 累積 100 張已結算非作廢紙上單，包含首次達標整日，按賽日 cluster bootstrap 2,000 次報 shadow ROI 及 95% CI，與同期現行 SGM ROI 並排並報差值 CI；不提早停。首次達標經 tracker、forward board 和 primary 通知；是否上線由 Kelvin 決定。評估及 tracker 已有本地接線，仍待獨立覆核與部署。
+
+## 2027-01-01 更改
+
+Kelvin 2027-01-01 批准決定 D33：2026-12-26 斷網令 21:00 班提早跑，冇合格快照，forward 評估准許跳過呢一日。[forward_eval.py](patches/nba_sgm_buffer/forward_eval.py) 用具名常數 `EXCLUDED_DAYS = {'2026-12-26'}` 逐日寫死；嗰日缺就跳過，將來補到資料都唔計入（shadow 注同同期現行 SGM 對照都唔計）。狀態同結果檔會寫 `excluded_days`（結果檔另加 `excluded_days_source: "D33"`），報告同 tracker 睇得到少咗一日。其他任何缺日照舊 `missing_day` 停；100 張判決線、bootstrap、其他凍結規則完全不變。OU_SGM_BUFFER 等同類測試唔受影響。

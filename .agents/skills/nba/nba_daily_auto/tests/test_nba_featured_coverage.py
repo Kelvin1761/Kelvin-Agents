@@ -115,7 +115,7 @@ def test_postgame_does_not_infer_no_picks(monkeypatch, sample, reason):
     monkeypatch.setattr(nba_tracking, "export_tracking", export)
     log = Mock()
     assert schedule._featured_postgame_text(DAY,log) is None
-    export.assert_called_once_with(schedule.PROJECT_ROOT, cards_only=True, target_date=DAY, official_featured=True)
+    export.assert_called_once_with(schedule.PROJECT_ROOT, cards_only=True, target_date=DAY, official_featured=True, settle_withdrawn=True)
     log.step.assert_called_once()
     event = log.step.call_args
     assert event.args[0] == 'featured_coverage' and event.args[1] in {'unknown','conflict'}
@@ -149,7 +149,7 @@ def test_coverage_does_not_suppress_a_valid_observed_pick(monkeypatch,condition)
     log = Mock()
     expected = schedule.featured_card.postgame_lines(DAY,[observed])
     assert expected and schedule._featured_postgame_text(DAY,log) == expected
-    export.assert_called_once_with(schedule.PROJECT_ROOT, cards_only=True, target_date=DAY, official_featured=True)
+    export.assert_called_once_with(schedule.PROJECT_ROOT, cards_only=True, target_date=DAY, official_featured=True, settle_withdrawn=True)
     log.step.assert_called_once()
     assert log.step.call_args.args == ('featured_coverage','observed' if condition=='partial' else 'unknown')
     assert "private" not in str(log.step.call_args)

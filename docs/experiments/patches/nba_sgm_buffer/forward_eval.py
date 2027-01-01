@@ -9,6 +9,8 @@ from pathlib import Path
 TEST = 'SGM_BUFFER'
 EXPERIMENT = 'EXP-20261221-01'
 START = '2026-12-22'
+# D33（Kelvin 2027-01-01 批准）：12-26 斷網令 21:00 班提早跑，冇合格快照；逐日寫死，將來有資料都唔計。
+EXCLUDED_DAYS = frozenset({'2026-12-26'})
 
 
 def load(analysis):
@@ -41,6 +43,10 @@ def completed_days(rows, analysis=None, *, details=None):
     while current <= last:
         day = current.isoformat()
         current += timedelta(days=1)
+        if day in EXCLUDED_DAYS:
+            if details is not None:
+                details.setdefault('excluded_days', []).append(day)
+            continue
         if day not in snapshots:
             if analysis is not None:
                 path = Path(__file__).resolve().parents[1] / 'nba_featured_v2' / 'forward_eval.py'
@@ -122,13 +128,14 @@ def evaluate(ledger=None, analysis=None, out_dir=None, *, only=None, rows=None, 
     if baseline is None:
         try:
             baseline, details = _baseline(ledger, analysis)
-            baseline_missing = (any(START <= d <= days[-1]['day'] for d in details.get('pending', []))
-                                or any(START <= item.get('day', '') <= days[-1]['day'] for item in details.get('skipped', [])))
+            baseline_missing = (any(START <= d <= days[-1]['day'] and d not in EXCLUDED_DAYS for d in details.get('pending', []))
+                                or any(START <= item.get('day', '') <= days[-1]['day'] and item.get('day') not in EXCLUDED_DAYS
+                                       for item in details.get('skipped', [])))
         except Exception:
             baseline, baseline_missing = [], True
     if baseline_missing:
         baseline = []
-    byday = {d['day']: d.get('live', []) for d in baseline}
+    byday = {d['day']: d.get('live', []) for d in baseline if d['day'] not in EXCLUDED_DAYS}
     cutoff = days[-1]['day']
     for day in days:
         day['live'] = byday.get(day['day'], [])
@@ -156,7 +163,8 @@ def evaluate(ledger=None, analysis=None, out_dir=None, *, only=None, rows=None, 
               'progress': state, 'cutoff': cutoff, 'roi': shadow, 'ci95': ci(values),
               'baseline_missing': baseline_missing or not any(d['live'] for d in days),
               'baseline_bets': sum(len(d['live']) for d in days), 'baseline_roi': live,
-              'roi_difference': shadow-live if live is not None else None, 'difference_ci95': ci(differences)}
+              'roi_difference': shadow-live if live is not None else None, 'difference_ci95': ci(differences),
+              'excluded_days': state.get('excluded_days', []), 'excluded_days_source': 'D33'}
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix('.tmp')
     tmp.write_text(json.dumps(result, ensure_ascii=False, indent=2))

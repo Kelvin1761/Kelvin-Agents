@@ -5,11 +5,11 @@
   撞鎖跳過更新 —— 撤回上輪鎖改動，保留原抓取行為
   第 5 項 starter PDF 固定暫存檔名 —— 同日並發會互踩
   第 8 項 排位表例外 exit 0 —— scan_lineup 只睇 returncode，會當半截名單係完整
+  第 1 項 starter PDF 解析失敗仍當 fresh —— 而家非零退出＋要有 `## --- PAGE`
 
 未准修（會改評分輸入），用 `xfail(strict=True)` 記低：今日會失敗＝條件屬實；
 有人修好之後會變 XPASS → 紅，提醒拎走個 marker。詳情見
 docs/plans/2026-12-26-audit-hhkengine.md。
-  第 1 項 starter PDF 解析失敗仍當 fresh
   第 7 項 少過 8 格嘅 `tr.comment` 生出空馬區塊
 """
 from __future__ import annotations
@@ -123,23 +123,76 @@ class KnownExtractorBug(AssertionError):
     """只標記已核實嘅指定缺陷；其他錯誤必須令測試失敗。"""
 
 
-# ── 第 1 項（未准修）────────────────────────────────────────────────────────
-@pytest.mark.xfail(strict=True, raises=KnownExtractorBug, reason="審計第 1 項：會改評分輸入，未批；見 docs/plans/2026-12-26-audit-hhkengine.md")
-def test_corrupt_starter_pdf_is_not_accepted_as_fresh(tmp_path, capsys):
+# ── 第 1 項 ────────────────────────────────────────────────────────────────
+_GOOD_PDF_MD = "=== HKJC 全日出賽馬匹資料 (20261227) ===\n## --- PAGE 1 ---\n" + "舊好檔 " * 40
+_HEADER_ONLY = "=== HKJC 全日出賽馬匹資料 (20261227) ===\n【AI 閱讀指南】" + "x" * 200 + "\n"
+
+
+def _run_starter(batch, tmp_path, monkeypatch, stdout, returncode, stderr=""):
+    monkeypatch.setattr(batch.subprocess, "run", lambda *a, **k: SimpleNamespace(
+        returncode=returncode, stdout=stdout, stderr=stderr))
+    return batch.extract_starter_pdf("20261227", str(tmp_path), "12-27")
+
+
+def test_corrupt_starter_pdf_exits_nonzero(tmp_path, capsys):
     pytest.importorskip("pdfplumber")
-    sp = _load("extract_starter_pdf", "extract_starter_pdf_audit_xfail")
-    batch = _load("batch_extract", "batch_extract_audit")
+    sp = _load("extract_starter_pdf", "extract_starter_pdf_audit_bad")
     bad = tmp_path / "bad.pdf"
     bad.write_bytes(b"not a pdf at all")
-    try:
+    with pytest.raises(SystemExit) as exc:
         sp.extract_pdf_data(str(bad), "20261227")
-    except SystemExit as exc:
-        assert exc.code != 0
-        return
+    assert exc.value.code != 0
+    assert "Error parsing PDF" in capsys.readouterr().err
+    assert not bad.exists(), "暫存 PDF 照樣要刪"
+
+
+def test_normal_starter_pdf_has_pages_and_is_fresh(tmp_path, monkeypatch, capsys):
+    pytest.importorskip("pdfplumber")
+    sp = _load("extract_starter_pdf", "extract_starter_pdf_audit_ok")
+    batch = _load("batch_extract", "batch_extract_audit_ok")
+    pages = [SimpleNamespace(extract_text=lambda: "1 甲馬  騎師甲  練甲\n" * 20)]
+    monkeypatch.setattr(sp.pdfplumber, "open", lambda p: contextlib.nullcontext(SimpleNamespace(pages=pages)))
+    pdf = tmp_path / "x.pdf"
+    pdf.write_bytes(b"%PDF")
+    sp.extract_pdf_data(str(pdf), "20261227")  # 唔應該 SystemExit
     out = capsys.readouterr().out
-    if batch._content_error(out, "Starter PDF", 0) is None:
-        assert "Error parsing PDF" in out
-        raise KnownExtractorBug("corrupt PDF accepted")
+    assert "## --- PAGE 1 ---" in out
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    ok, error, state = _run_starter(batch, out_dir, monkeypatch, out, 0)
+    assert (ok, error, state) == (True, "", "fresh")
+    assert (out_dir / "12-27 全日出賽馬匹資料 (PDF).md").read_text(encoding="utf-8") == out
+
+
+@pytest.mark.parametrize("returncode,stderr", [(1, "Error parsing PDF: truncated"), (0, "")])
+def test_truncated_starter_pdf_keeps_old_good_file(tmp_path, monkeypatch, returncode, stderr):
+    """截斷：得表頭冇 PAGE。唔理 exit code，都唔可以蓋舊好檔，仲要報錯。"""
+    batch = _load("batch_extract", "batch_extract_audit_trunc")
+    path = tmp_path / "12-27 全日出賽馬匹資料 (PDF).md"
+    path.write_text(_GOOD_PDF_MD, encoding="utf-8")
+    ok, error, state = _run_starter(batch, tmp_path, monkeypatch, _HEADER_ONLY, returncode, stderr)
+    assert (ok, state) == (False, "kept")
+    assert path.read_text(encoding="utf-8") == _GOOD_PDF_MD
+    assert ("truncated" if returncode else "PAGE") in error
+
+
+def test_unpublished_starter_pdf_is_soft_warning(tmp_path, monkeypatch, capsys):
+    """404 未公布：PDF 報 missing 兼照報原因，但成個抽取照 ready、exit 0（排程唔紅）。"""
+    batch = _load("batch_extract", "batch_extract_audit_404")
+    msg = "Failed to download PDF from https://x/20261227_starter_all_chi.pdf. Status code: 404\n"
+    ok, error, state = _run_starter(batch, tmp_path, monkeypatch, msg, 1)
+    assert (ok, state) == (False, "missing")
+    assert "404" in error
+    monkeypatch.setattr(sys, "argv", ["batch", "--base_url", "https://example.test/?racedate=2026/12/27",
+                                      "--races", "1", "--output_dir", str(tmp_path)])
+    monkeypatch.setattr(batch, "extract_single_race", lambda r, *a: {"race": r, "racecard_ok": True, "formguide_ok": True, "racecard_state": "fresh", "formguide_state": "fresh", "errors": []})
+    monkeypatch.setattr(batch, "_latest_known_runs", lambda *a: {})
+    monkeypatch.setattr(batch, "extract_trackwork_meeting", lambda *a: {"ok": True, "races": {1: {"json_ok": True, "md_ok": True}}, "error": ""})
+    monkeypatch.setattr(batch, "update_barrier_trials", lambda: None)
+    batch.main()  # 冇 SystemExit ＝ exit 0
+    readiness = json.loads((tmp_path / "Extraction_Readiness.json").read_text(encoding="utf-8"))
+    assert readiness["status"] == "ready"
+    assert readiness["starter_pdf_soft_fail"] and "404" in readiness["starter_pdf_error"]
 
 
 # ── 第 7 項（未准修）────────────────────────────────────────────────────────
@@ -231,3 +284,30 @@ def test_trackwork_final_summary_warns_on_refresh_failure(tmp_path, monkeypatch,
     assert "晨操 Trackwork: 1/1" in summary
     assert "刷新失敗" in summary
     assert "✅ 晨操 Trackwork" not in summary
+
+
+@pytest.mark.parametrize('timeout', [False, True])
+def test_legacy_starter_survives_failed_refresh(tmp_path, monkeypatch, timeout):
+    batch = _load('batch_extract', 'batch_legacy_refresh')
+    path = tmp_path / '12-27 全日出賽馬匹資料 (PDF).md'
+    legacy = '=== HKJC 全日出賽馬匹資料 (20261227) ===\n## 騎師榜及出賽場次分佈表\n' + '傷患記錄 馬匹資料\n' * 30
+    path.write_text(legacy, encoding='utf-8')
+    if timeout:
+        def fail(*args, **kwargs):
+            raise batch.subprocess.TimeoutExpired('extract', 180)
+        monkeypatch.setattr(batch.subprocess, 'run', fail)
+    else:
+        monkeypatch.setattr(batch.subprocess, 'run', lambda *a, **k: SimpleNamespace(
+            returncode=1, stdout='Failed to download PDF from https://example.test/file. Status code: 404', stderr=''))
+    for _ in range(2):
+        ok, error, state = batch.extract_starter_pdf('20261227', str(tmp_path), '12-27')
+        assert not ok and error and state == 'kept'
+        assert path.read_text(encoding='utf-8') == legacy
+
+
+def test_starter_404_status_survives_warning_and_long_url(tmp_path, monkeypatch):
+    batch = _load('batch_extract', 'batch_warning_404')
+    msg = 'Failed to download PDF from https://example.test/' + 'x' * 200 + '. Status code: 404\n'
+    ok, error, state = _run_starter(batch, tmp_path, monkeypatch, msg, 1, 'warnings.warn(\n')
+    assert not ok and state == 'missing'
+    assert '404' in error[:120]

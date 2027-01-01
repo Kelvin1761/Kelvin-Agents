@@ -152,7 +152,7 @@ def _nba_tracking(exporter=None, *, day: str | None = None, official_featured: b
         if backend not in sys.path:
             sys.path.insert(0, backend)
         from services.nba_tracking import export_tracking
-        data = export_tracking(REPO, cards_only=True, official_featured=official_featured)
+        data = export_tracking(REPO, cards_only=True, official_featured=official_featured, settle_withdrawn=official_featured)
     else:
         data = exporter(REPO)
     if not isinstance(data, dict) or any(not isinstance(data.get(key), list)

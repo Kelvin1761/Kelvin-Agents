@@ -613,3 +613,18 @@ def test_featured_ou_minutes_and_publication_reach_investigator_without_eval_leg
         rec["legs"][0].update(minutes=invalid, why={"expect": {"minutes": invalid}})
         row, = S._nba_featured_rows([rec])
         assert row["exp_minutes"] is None and row["minutes"] is None
+
+
+def test_nba_review_uses_separate_settlement_rules(monkeypatch):
+    import sys
+    from unittest.mock import Mock
+    monkeypatch.syspath_prepend(str(S.REPO / 'Horse_Racing_Dashboard' / 'backend'))
+    from services import nba_tracking
+    export = Mock(return_value={'records': [], 'featured_records': [], 'warnings': []})
+    monkeypatch.setattr(nba_tracking, 'export_tracking', export)
+    monkeypatch.delenv('PYTEST_CURRENT_TEST', raising=False)
+    monkeypatch.delitem(sys.modules, 'pytest', raising=False)
+    S._nba_tracking(official_featured=False)
+    assert export.call_args.kwargs['settle_withdrawn'] is False
+    S._nba_tracking(official_featured=True)
+    assert export.call_args.kwargs['settle_withdrawn'] is True

@@ -228,10 +228,15 @@ Deploy wrapper：
   **SGM 唔再發 Telegram**（同日，EXP-20261116-09）：21:00／部分場次 SGM card、朝早換單通知、傷停提示、覆盤 SGM 摘要全部停；
   content 只收精選 card、精選覆盤同 ROI 板。dashboard 照追蹤 SGM、穩膽停損照跑（暫停／S3 通知照發 primary）。
   開關：`.agents/skills/nba/nba_daily_auto/nba_daily_schedule.py` 嘅 `SGM_TELEGRAM`（`True` 即恢復）。milestone 腿唔好剷：精選嘅模型機率就係借 milestone 腿嘅 `p_final`。
-- **精選原盤收咗 = 作廢不計（Kelvin 2026-11-17）**：每次開波前 odds refresh 之後，`nba_featured_availability.py` 逐場對返
-  精選嘅「球員 - 項目」大細盤；成個盤冇咗（同場同項目其他球員仲有盤）就寫入當日 `Featured_Availability.json`，**永久**作廢
-  （`void_reason = market_withdrawn`，之後盤返嚟都唔變），dashboard 標「已收盤 · 不計」並 content Telegram 一次。
-  只係轉線（`line_moved`）照計；成場冇大細盤（`unknown`）唔下判斷。只睇盤口唔睇賽果，所以唔會令紀錄偏向有利結果。
+- **精選原盤收咗 = 照計（D32，Kelvin 2027-01-01；取代 2026-11-17「作廢不計」）**：每次開波前 odds refresh 之後，
+  `nba_featured_availability.py` 逐場對返精選嘅「球員 - 項目」大細盤；成個盤冇咗（同場同項目其他球員仲有盤）就寫入當日
+  `Featured_Availability.json`（`withdrawn_at` 永久記低）。正式精選（包括補位）**只當資料**：球員有上陣就照 21:00 原線原價
+  計輸贏，冇上陣（賽果 void）先退注，未有賽果 = 待結算；紀錄加 `withdrawn_at`／`withdrawn_note`，dashboard 標
+  「開賽前已收盤，照計」，content Telegram 一次。舊紀錄照新規則重計（dashboard 每次全量重算；ROI 板下次 postgame 成段重寫，
+  或者即刻用 `nba_featured_roi_rebuild.py`，預設預演，`--apply` 先寫）。開關係 `export_tracking(..., settle_withdrawn=True)`，
+  只喺 dashboard、postgame（收盤檢查／覆盤／ROI 板）、精選 card、`post_review_sports` 打開；**預設 False = 舊口徑**，
+  凍結 forward 評估器（`docs/experiments/patches/nba_featured*`、`nba_ms2_profit`）、shadow 臂（`nba_featured_shadow_record`）、
+  `learning_split`、slips 對數照舊「收盤作廢」。只係轉線（`line_moved`）照計；成場冇大細盤（`unknown`）唔下判斷。
 - **（歷史）SGM 照發，精選排喺後面（Kelvin 2026-11-10 改決定）**：SGM card 每日照發，「⭐ 大細盤精選（紙上盤）」card 跟喺 SGM 後面；
   覆盤先報 SGM 再報精選；ROI 板分兩行（`nba` = SGM、`nba_featured` = 精選）；穩膽停損照舊檢查。精選仍然係紙上盤、
   forward 測試照跑（F250／F1000）。同日較早嗰個「停發 SGM」決定（5b45a24e）未影響過任何一張 card 就已撤回。

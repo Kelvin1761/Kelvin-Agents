@@ -63,7 +63,7 @@ def published_picks(root, day, manifest, *, errors, bases, records=None):
     if (not expected or manifest.get("snapshot_role") != "production" or manifest.get("target_date") != day
             or expected.intersection(manifest.get("blocked_game_tags") or [])):
         raise ValueError("not a production card for this date")
-    data = export_tracking(root, cards_only=True, target_date=day, official_featured=True)
+    data = export_tracking(root, cards_only=True, target_date=day, official_featured=True, settle_withdrawn=True)
     if data.get("status") not in ("valid", "stale") or data.get("target_date") != day:
         raise ValueError("published featured tracking unavailable")
     errors.extend(sorted(expected - set(data["featured_published_tags"])))
@@ -124,8 +124,10 @@ def postgame_lines(target_date: str, records: Iterable[dict[str, Any]]) -> str |
     for r in rows:
         leg = (r.get("legs") or [{}])[0]
         actual = leg.get("actual")
-        shown = ("Sportsbet 收咗盤，作廢不計" if r.get("void_reason") == "market_withdrawn"
+        shown = ("Sportsbet 收咗盤，作廢不計" if r.get("void_reason") == "market_withdrawn"   # 舊口徑紀錄
                  else "作廢" if actual == "void" else ("待結算" if actual is None else f"實際 {actual:g}"))
+        if r.get("withdrawn_at") and r.get("void_reason") != "market_withdrawn":
+            shown = f"{shown}；開賽前已收盤，照計"
         out.append(f"{mark.get(r.get('state'), '⏳')} {describe({**leg, 'stat': leg.get('stat') or ''})}"
                    f" @{r['odds']:g}（{shown}）")
     won = sum(r.get("state") == "won" for r in rows)

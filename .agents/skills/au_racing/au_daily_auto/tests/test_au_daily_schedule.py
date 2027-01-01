@@ -504,6 +504,46 @@ class TestScratchingsMustRebuildTheField(unittest.TestCase):
         self.assertEqual(S.venue_from_folder("2026-03-28 Flemington"), "Flemington")
 
 
+class TestExactVenueMatch(unittest.TestCase):
+    """2026-10-24：同日 Gold Coast 同 Gold Coast Poly，子字串配對令 Poly 攞錯 turf 地況。"""
+
+    DAY = "2026-10-24"
+
+    def going(self, api_venues: dict, folder_venue: str) -> str:
+        return S.official_going_for({self.DAY: api_venues},
+                                    f"{self.DAY} {folder_venue} Race 1-8")
+
+    def test_gold_coast_and_poly_either_order(self):
+        turf, poly = S.normalise_going("Good 4"), S.normalise_going("Synthetic")
+        for order in (("Gold Coast", "Gold Coast Poly"), ("Gold Coast Poly", "Gold Coast")):
+            api = {v: {"going": "Good 4" if v == "Gold Coast" else "Synthetic"} for v in order}
+            self.assertEqual(self.going(api, "Gold Coast Poly"), poly, order)
+            self.assertEqual(self.going(api, "Gold Coast"), turf, order)
+
+    def test_normal_and_alias_venues_still_match(self):
+        good = S.normalise_going("Good 4")
+        self.assertEqual(self.going({"Flemington": {"going": "Good 4"}}, "Flemington"), good)
+        self.assertEqual(self.going({"Mount Isa": {"going": "Good 4"}}, "Mt Isa"), good)
+        self.assertEqual(self.going({"Sunshine Coast Polytrack": {"going": "Good 4"}},
+                                    "Sunshine Coast Poly"), good)
+        self.assertEqual(self.going({"Aquis Park Gold Coast Poly": {"going": "Good 4"}},
+                                    "Gold Coast Poly"), good)
+        self.assertEqual(self.going({"Flemington": {"going": "Good 4"}}, "Caulfield"), "")
+
+    def test_find_meeting_dir_is_exact(self):
+        with tempfile.TemporaryDirectory() as live, tempfile.TemporaryDirectory() as arch:
+            for name in ("Gold Coast Race 1-8", "Gold Coast Poly Race 1-6", "Mt Isa Race 1-5"):
+                (Path(live) / f"{self.DAY} {name}").mkdir()
+            with unittest.mock.patch.object(S, "AU_RACING", Path(live)), \
+                    unittest.mock.patch.object(S, "ARCHIVE_ROOT", Path(arch)):
+                for venue, want in (("Gold Coast", "Gold Coast Race 1-8"),
+                                    ("Gold Coast Poly", "Gold Coast Poly Race 1-6"),
+                                    ("Mount Isa", "Mt Isa Race 1-5")):
+                    self.assertEqual(S.find_meeting_dir(self.DAY, venue).name,
+                                     f"{self.DAY} {want}", venue)
+                self.assertIsNone(S.find_meeting_dir(self.DAY, "Coast"))
+
+
 class TestResultsRefreshDecision(unittest.TestCase):
     """「要唔要重抓賽果頁」一定要睇覆蓋率，唔可以睇「賽果檔存唔存在」。
 

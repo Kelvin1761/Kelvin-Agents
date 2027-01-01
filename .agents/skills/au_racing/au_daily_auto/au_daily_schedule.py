@@ -1182,13 +1182,14 @@ def race_numbers(folder: Path) -> list[int]:
 
 def find_meeting_dir(day: str, venue: str) -> Path | None:
     """live 根目錄同 Archive 一齊搵，回最新 mtime 嗰個。"""
-    wanted = normalise(venue)
+    # 精確比：子字串會令 Gold Coast 搵到 Gold Coast Poly 資料夾。
+    wanted = _venue_key(venue)
     hits: list[Path] = []
     for root in (AU_RACING, ARCHIVE_ROOT):
         try:
             for folder in root.iterdir():
                 if folder.is_dir() and folder.name.startswith(day) \
-                        and wanted in normalise(folder.name):
+                        and _venue_key(venue_from_folder(folder.name)) == wanted:
                     hits.append(folder)
         except OSError:
             continue
@@ -4627,6 +4628,15 @@ def venue_from_folder(folder_name: str) -> str:
     return re.sub(r"\s+Race\s+[\d\-]+$", "", folder_name[11:]).strip()
 
 
+def official_going_for(api: dict, folder_name: str) -> str:
+    """API 官方地況。精確比 —— 子字串會令 Gold Coast Poly 攞 Gold Coast 地況（2026-10-24）。"""
+    want = _venue_key(venue_from_folder(folder_name))
+    for venue, slot in (api.get(folder_name[:10]) or {}).items():
+        if _venue_key(venue) == want:
+            return normalise_going(slot.get("going"))
+    return ""
+
+
 RE_RANK_ROW = re.compile(
     r"^\|\s*(\d+)\s*\|\s*(\d+)\s*\|\s*([^|]+?)\s*\|", re.M)
 
@@ -6029,13 +6039,7 @@ def refresh_one_meeting(runlog: RunLog, folder: Path, api: dict) -> bool:
     if missing:
         runlog.warn(f"{folder.name}: 覆核資料未齊，中途發佈不包括此場（R{missing}）")
 
-    day = folder.name[:10]
-    official = ""
-    for venue, slot in (api.get(day) or {}).items():
-        if normalise(venue) in normalise(folder.name):
-            official = normalise_going(slot.get("going"))
-            break
-    going = official or page_going
+    going = official_going_for(api, folder.name) or page_going
     venue = venue_from_folder(folder.name)
     # 缺值仍然表示未知，唔可以由場地名憑空補成 Synthetic。
     for states in (stored, live):
