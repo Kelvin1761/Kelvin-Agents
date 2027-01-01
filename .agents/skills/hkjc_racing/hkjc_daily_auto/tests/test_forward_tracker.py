@@ -41,6 +41,12 @@ def _test(key):
     return next(t for t in tracker.FORWARD_TESTS if t.key == key)
 
 
+def _open_speedpro_test():
+    """speedpro_energy_diff 2027-01-02 已判；用佢未判時嘅設定測場次計數。"""
+    from dataclasses import replace
+    return replace(_test("speedpro_energy_diff"), decided="")
+
+
 def _open_group_test():
     """group_model_shadow 2026-12-23 已停；用佢未停時嘅設定測分級賽計數機制。"""
     from dataclasses import replace
@@ -304,7 +310,7 @@ def _speedpro(root: Path, folder: str, stamp: str, races: int) -> None:
 
 
 def test_speedpro_counts_only_races_with_a_pre_race_snapshot(tmp_path):
-    test = _test("speedpro_energy_diff")
+    test = _open_speedpro_test()
     get = lambda: tracker.progress(test, root=tmp_path, ledger={}, state={})
     _meeting(tmp_path, "2026-11-08_ShaTin", 11)                    # 登記日之前：唔數
     _speedpro(tmp_path, "2026-11-08_ST", "20261107T050004Z", 11)
@@ -322,7 +328,7 @@ def test_speedpro_counts_only_races_with_a_pre_race_snapshot(tmp_path):
 def test_speedpro_collector_gone_quiet_is_reported(tmp_path):
     for day in ("2026-11-11_HappyValley", "2026-11-15_ShaTin", "2026-11-18_HappyValley"):
         _meeting(tmp_path, day, 9)
-    item = tracker.progress(_test("speedpro_energy_diff"), root=tmp_path, ledger={}, state={})
+    item = tracker.progress(_open_speedpro_test(), root=tmp_path, ledger={}, state={})
     assert item["status"] == "stalled" and "收集器" in item["note"]
 
 

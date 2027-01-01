@@ -377,9 +377,15 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
     # 所以判定只數 2026-11-11 起嘅場次；只數有賽前快照（賽日 03:00 UTC 前）而且有賽果嘅場次。
     ForwardTest("speedpro_energy_diff", "SpeedPro 能量差（研究）", "EXP-20261110-02", "speedpro_races", 150,
                 since="2026-11-11",
+                decided="2027-01-02 篩選過關（158 場，+11.2pp [+5.7, +16.9]）；加入引擎排名 PASS，但控制市場價後未見額外改善、"
+                        "混合排名未夠場數，未上線（EXP-20270102-11）",
                 action="夠數之後原封重跑 docs/experiments/patches/hkjc_screen_speedpro.py --since 2026-11-11"
                        "（只判 diff 一個欄位）；分層上名率差 CI 下界 > 0 先預先登記排名 arm 行 model-regression-gate，"
                        "否則記 REJECT；上唔上線由 Kelvin 決定"),
+    ForwardTest("speedpro_blend_arm", "SpeedPro 能量差加入正式混合排名", "EXP-20270102-11", "speedpro_races", 250,
+                since="2027-01-02",
+                action="合資格（過正式混合守門）夠 250 場先判一次：docs/experiments/patches/hkjc_speedpro_arm.py --blend-forward"
+                       "（幅度凍結 0.0558）；頭三 PL 差 CI 上界 < 0 先提議試上線，下界 > 0 記 REJECT，跨零維持現狀"),
     # 潘頓上仗騎、今仗同場揀咗另一匹（Kelvin 2026-11-11）。賽果庫 2024-09→2026-11 579 匹：控制賠率 −3.0pp
     # [−6.6, +1.0]、控制模型排名 −4.8pp [−11.4, +2.3]，未夠判；頭五騎師推廣係零 → 只限潘頓。
     # forward 只數 2026-11-11 起（之前嗰批用咗嚟揀呢個分法）；定義喺 hkjc_purton_rival.py。
