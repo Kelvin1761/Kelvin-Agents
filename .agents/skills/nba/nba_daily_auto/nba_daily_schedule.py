@@ -3455,6 +3455,7 @@ def main() -> int:
                     schedule_events=load_espn_events(target_date),
                 )
                 _betting_run_done[:] = [role is not FreshnessRole.WARMUP and status == "complete"]
+                _combo_day[:] = [target_date] if role is FreshnessRole.PRODUCTION and status == "complete" else []
             elif args.mode == "postgame":
                 try:
                     if args.incremental_results and (now.hour, now.minute // 15) not in {(18, 2), (21, 2)}:
@@ -3533,15 +3534,33 @@ def main() -> int:
 
 
 _betting_run_done: list[bool] = []   # main() 今次真係行完一個正式／刷新班先係 [True]；撞鎖、重試、停賽日都唔係
+_combo_day: list[str] = []   # 只有 21:00 production 班完成先填日子（合併盤純記錄用）
+COMBO_PRICES = HERE / "nba_combo_prices.py"
+
+
+def record_combo_prices_after_run(target_date: str, timeout: float = 90) -> None:
+    """正式工作全部完咗先用獨立子程序記一次 PRA／PR／PA／RA；任何失敗只警告，唔改狀態同退出碼。"""
+    try:
+        market_ledger.ledger_root()  # 測試冇隔離帳本根就拋，唔會開子程序
+        result = subprocess.run([sys.executable, str(COMBO_PRICES), "--date", target_date],
+                                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+        print((result.stdout or "")[-1500:], (result.stderr or "")[-500:], file=sys.stderr)
+        if result.returncode != 0:
+            print(f"⚠️ NBA 合併盤純記錄退出碼 {result.returncode}（唔影響正式 run）", file=sys.stderr)
+    except Exception as exc:  # noqa: BLE001 - record-only, never affects the run
+        print(f"⚠️ NBA 合併盤純記錄失敗（唔影響正式 run）: {type(exc).__name__}: {exc}", file=sys.stderr)
 
 
 def run_and_keep_injury_news() -> int:
     """main() 完咗、放咗鎖之後先留低傷停新聞文字（研究用，I553）；結果唔影響個班嘅退出碼。"""
     _betting_run_done.clear()
+    _combo_day.clear()
     code = main()
     if _betting_run_done == [True]:
         import nba_espn_snapshots
         print("espn_injury_news", nba_espn_snapshots.take_injury_news(), file=sys.stderr)
+    for day in list(_combo_day) if code == 0 else []:
+        record_combo_prices_after_run(day)
     return code
 
 
