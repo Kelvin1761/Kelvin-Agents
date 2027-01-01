@@ -14,6 +14,9 @@ from sportsbet_race_times import RACE_START_TIMES_FILE
 
 SYD = ZoneInfo('Australia/Sydney')
 MAX_BYTES = 16 * 1024 * 1024
+# 夜班（核賽果之前）另外抓一次 AllRacing 記低嘅當日中途取消；只補原檔冇列嘅場次。
+EVENING_ABANDONED_FILE = 'Race_Abandoned_Evening.json'
+EVENING_KEYS = {'source', 'venue', 'fetched_at', 'events', 'abandoned'}
 
 
 def _unique_keys(items):
@@ -170,7 +173,8 @@ def _confirmed(folder, fd, day, venue, count, now, *, strict=False):
     if not info:
         return set()
     starts, cancelled, fetched, events = info
-    if (not starts or not cancelled or fetched.astimezone(SYD).date().isoformat() != day
+    # 原檔冇列取消時，成個原檔其他條件照樣要過晒，先至睇夜班新檔。
+    if (not starts or fetched.astimezone(SYD).date().isoformat() != day
             or not isinstance(events, dict) or set(events) != {str(n) for n in races}
             # The producer stores only an event ID and optional Sky channel.
             # Contradictory status or scratch metadata is not evidence of cancellation.
@@ -180,20 +184,53 @@ def _confirmed(folder, fd, day, venue, count, now, *, strict=False):
                        or not row["sky"].isprintable() or not row["sky"] or row["sky"].strip() != row["sky"]))
                    for row in events.values()) or len({x['id'] for x in events.values()}) != len(events)):
         return set()
+    # 夜班新檔：壞咗／缺咗／讀唔到一律當冇證據（唔跟 strict 拋錯），只補原檔冇列嘅場次。
+    evening = folder / EVENING_ABANDONED_FILE
+    late_state, late_raw = _read_regular(evening, dir_fd=fd)
+    extra = (_evening(late_raw, venue, races, now, day, events) - cancelled) if late_state == "ok" else set()
+    if not cancelled and not extra:
+        return set()
     sheet = folder / 'Race_Results_Reflector.md'
     status, raw = _read_regular(sheet, dir_fd=fd, strict=strict)
     if status not in ("ok", "board_missing"):
         return set()
     if status == "ok":
         try:
-            sections = re.findall(r"^##[ \t]+Race[ \t]+(\d+)\b", raw.decode("utf-8-sig").replace("\r", "\n"),
-                                  re.M | re.I)
-            if any(int(n) in cancelled for n in sections):
-                return set()
+            sections = {int(n) for n in re.findall(
+                r"^##[ \t]+Race[ \t]+(\d+)\b", raw.decode("utf-8-sig").replace("\r", "\n"), re.M | re.I)}
         except (UnicodeError, ValueError):
             return set()
+        if sections & cancelled:
+            return set()
+        if sections & extra:        # 賽果有嗰場 = 新檔唔可信，成份新檔作廢
+            extra = set()
     # Don't grant an exemption if either file changed across the inventory check.
     if (_read_regular(board, dir_fd=fd, strict=strict) != (state, record)
             or _read_regular(sheet, dir_fd=fd, strict=strict) != (status, raw)):
         return set()
-    return cancelled
+    if extra and _read_regular(evening, dir_fd=fd) != (late_state, late_raw):
+        extra = set()
+    return cancelled | extra
+
+
+def _evening(raw, venue, races, now, day, events):
+    """夜班新檔 → 取消場號；任何唔合格 = set()。events id 要同原檔逐場完全一致。"""
+    state, doc = _object(raw)
+    if state != "ok" or set(doc) != EVENING_KEYS:
+        return set()
+    abandoned, rows = doc['abandoned'], doc['events']
+    if (doc['source'] != 'sportsbet-allracing' or doc['venue'] != venue
+            or not isinstance(abandoned, list) or not abandoned
+            or any(type(n) is not int or n not in races for n in abandoned)
+            or len(set(abandoned)) != len(abandoned)
+            or not isinstance(rows, dict) or set(rows) != set(events)
+            or any(not isinstance(rows[k], dict) or set(rows[k]) != {'id'}
+                   or type(rows[k]['id']) is not int or rows[k]['id'] != events[k]['id'] for k in events)):
+        return set()
+    try:
+        fetched = _time(doc['fetched_at'])
+        if fetched > now or fetched.astimezone(SYD).date().isoformat() != day:
+            return set()
+    except (TypeError, ValueError, OverflowError):
+        return set()
+    return set(abandoned)

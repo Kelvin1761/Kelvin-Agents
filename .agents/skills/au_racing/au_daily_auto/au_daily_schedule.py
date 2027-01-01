@@ -1071,6 +1071,108 @@ def api_day_meetings(runlog: RunLog, day: str,
     return venues
 
 
+EVENING_ABANDONED_DEADLINE = 60.0   # 秒；夜班抓取總時限，逾時就放棄，唔阻出單
+
+
+class _DetachedLog:
+    """畀背景抓取用：逾時之後個 thread 行完都唔會掂到真 runlog。"""
+
+    def __init__(self) -> None:
+        self.notes: list[str] = []
+
+    def warn(self, message) -> None:
+        self.notes.append(str(message))
+
+    def step(self, *args, **kwargs) -> None:
+        pass
+
+
+def step_evening_abandoned(runlog: RunLog, review_day: date, *,
+                           deadline: float = EVENING_ABANDONED_DEADLINE) -> None:
+    """夜班核賽果之前：當日、賽果未齊嘅場次，記低 AllRacing 標 'B' 嘅中途取消。
+
+    只寫 `Race_Abandoned_Evening.json`（原子寫入），絕對唔掂 Race_Start_Times.json。
+    抓唔到／逾時／唔齊／events id 同原檔唔完全吻合 → 唔寫，只警告。
+    讀取一方見 au_timetable_evidence.confirmed_abandoned。"""
+    import threading  # noqa: PLC0415
+    from au_timetable_evidence import EVENING_ABANDONED_FILE, meeting_id, read_object  # noqa: PLC0415
+    day = review_day.isoformat()
+    if review_day != local_today():   # 過去日子唔處理
+        return
+    pending = []
+    for folder in sorted(f for f in AU_RACING.iterdir() if f.name.startswith(day)):
+        try:   # 一個場次讀唔到（權限、壞編碼、檔案中途消失）唔影響其他場次
+            identity = meeting_id(folder.name)
+            if folder.is_symlink() or not folder.is_dir() or not identity or identity[0] != day:
+                continue
+            sheet = folder / "Race_Results_Reflector.md"
+            text = sheet.read_text(encoding="utf-8-sig", errors="replace") if sheet.is_file() else ""
+            done = {int(n) for n in re.findall(r"^##[ \t]+Race[ \t]+(\d+)\b", text.replace("\r", "\n"),
+                                               re.M | re.I)}
+            if not set(range(1, identity[2] + 1)) <= done:
+                pending.append((folder, identity[1], identity[2]))
+        except Exception as exc:  # noqa: BLE001
+            runlog.warn(f"夜班取消記錄：{folder.name} 賽果讀唔到，略過（{type(exc).__name__}: {exc}）")
+    if not pending:
+        runlog.step("evening-abandoned", "none-pending", race_day=day)
+        return
+    payload: dict = {}
+    detached = _DetachedLog()
+    worker = threading.Thread(target=api_day_meetings, args=(detached, day),
+                              kwargs={"observation": payload}, daemon=True)
+    worker.start()
+    worker.join(deadline)
+    if worker.is_alive() or not payload:
+        runlog.warn(f"夜班取消記錄：AllRacing {'逾時' if worker.is_alive() else '攞唔到'}（{day}），"
+                    f"今晚唔記中途取消 {'；'.join(detached.notes[-1:])}")
+        return
+    fetched_at = datetime.now(ZoneInfo(TIMEZONE)).isoformat(timespec="microseconds")
+    if fetched_at[:10] != day:
+        runlog.warn(f"夜班取消記錄：抓取時已過咗 {day}，唔寫")
+        return
+    # 合併前先用 au_board_coverage.roster 核原始 meeting：場號唔可以重複、event ID 全日唯一、
+    # 狀態碼要認得。同一場號有多過一個 event（B 喺前或喺後）→ 合併會後者覆蓋前者，
+    # 令取消狀態同保留嘅 ID 唔係同一筆 event，所以成日唔寫。
+    try:
+        from au_board_coverage import roster  # noqa: PLC0415
+        venues = roster(payload, day)
+    except Exception as exc:  # noqa: BLE001 —— Incomplete 或者格式異常一律唔寫
+        runlog.warn(f"夜班取消記錄：AllRacing 時間表核對唔過（{type(exc).__name__}: {exc}），今晚唔記中途取消")
+        return
+    written, skipped = [], []
+    for folder, venue, count in pending:
+        try:
+            races = {str(n) for n in range(1, count + 1)}
+            found = [v for k, v in venues.items() if _venue_key(k) == _venue_key(venue)]
+            events = found[0].get("events") if len(found) == 1 else None
+            abandoned = found[0].get("abandoned") if len(found) == 1 else None
+            state, original = read_object(folder / RACE_START_TIMES_FILE)
+            old = original.get("events") if state == "ok" else None
+            if (not isinstance(events, dict) or set(events) != races
+                    or not isinstance(old, dict) or set(old) != races
+                    or any(not isinstance(old[k], dict) or type(old[k].get("id")) is not int
+                           or type(events[k].get("id")) is not int or old[k]["id"] != events[k]["id"]
+                           for k in races)
+                    or not isinstance(abandoned, list) or len(set(abandoned)) != len(abandoned)
+                    or any(str(n) not in races for n in abandoned)):
+                skipped.append(folder.name)
+                continue
+            # 同晚重跑先變返照跑：要用空清單蓋走上一次嘅取消記錄，唔可以留住舊證據
+            if not abandoned and not (folder / EVENING_ABANDONED_FILE).exists():
+                continue
+            body = {"source": "sportsbet-allracing", "venue": venue, "fetched_at": fetched_at,
+                    "events": {k: {"id": events[k]["id"]} for k in sorted(races, key=int)},
+                    "abandoned": sorted(abandoned)}
+            atomic_write_text(folder / EVENING_ABANDONED_FILE,
+                              json.dumps(body, ensure_ascii=False, indent=1))
+            written.append(folder.name)
+        except Exception as exc:  # noqa: BLE001 —— 一個場次出錯唔阻其他場次
+            runlog.warn(f"夜班取消記錄：{folder.name} 寫唔到（{type(exc).__name__}: {exc}）")
+    runlog.step("evening-abandoned", "done", race_day=day, written=written, skipped=skipped)
+    if skipped:
+        runlog.warn(f"夜班取消記錄：{len(skipped)} 個場次時間表唔齊或 events 同原檔對唔上，唔寫：{skipped}")
+
+
 def events_by_day(events: list[dict]) -> dict[str, dict[str, dict]]:
     """→ {'YYYY-MM-DD': {venue: {going, status, races_seen}}}"""
     out: dict[str, dict[str, dict]] = {}
@@ -8122,6 +8224,11 @@ def _evening_card(runlog: RunLog, args, review_day: date) -> tuple[bool, bool]:
     step_au_tabicl_paper_health(runlog)
 
     if not args.skip_review:
+        try:   # 核賽果之前記低中途取消；呢段點都唔可以整斷夜班
+            step_evening_abandoned(runlog, review_day)
+        except Exception as exc:  # noqa: BLE001
+            with contextlib.suppress(Exception):
+                runlog.warn(f"夜班取消記錄出錯，略過（{type(exc).__name__}: {exc}）")
         try:
             archived = step_review_archive(runlog, review_day,
                                            no_archive=args.no_archive)
