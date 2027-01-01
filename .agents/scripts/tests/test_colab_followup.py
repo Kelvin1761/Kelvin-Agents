@@ -121,6 +121,45 @@ def test_timeout_kills_the_judge(root, tmp_path, monkeypatch):
     assert '超過' in state(root, 'slow')['text']
 
 
+def test_timed_out_judge_waits_for_next_tick(root, tmp_path, monkeypatch):
+    import colab_queue as cq
+    import colab_db
+    import colab_next_steps
+
+    ready = tmp_path / 'ready'
+    slow = judge(tmp_path, 'from pathlib import Path\nimport sys, time\n'
+                          'if not Path(sys.argv[1]).exists(): time.sleep(30)\nprint("done")')
+    cf.register(root, 'slow', slow, [str(ready), '{result:dep}'])
+    cf.register(root, 'good', judge(tmp_path), ['{result}'])
+    monkeypatch.setattr(cf, 'TIMEOUT', 1)
+    queue = cq.Queue(root)
+    monkeypatch.setattr(cq, 'Queue', lambda: queue)
+    monkeypatch.setattr(cq, 'notify', lambda text: True)
+    monkeypatch.setattr(colab_next_steps, 'baseline', lambda *args: None)
+    monkeypatch.setattr(colab_next_steps, 'run', lambda *args: 0)
+    monkeypatch.setattr(colab_db, 'update', lambda *args: None)
+
+    def completions(q):
+        finish(root, 'slow')
+        q.after_job()
+        assert state(root, 'slow')['tries'] == 0
+        finish(root, 'dep')
+        q.after_job()
+        assert '超過 1 秒' in state(root, 'slow')['text']
+        ready.touch()
+        finish(root, 'good')
+        q.after_job()
+        return 0
+
+    monkeypatch.setattr(cq, 'tick', completions)
+    assert cq.main(['tick']) == 0
+    assert state(root, 'good')['status'] == 'judged'
+    assert (state(root, 'slow')['tries'], state(root, 'slow')['status']) == (1, 'waiting')
+    monkeypatch.setattr(cq, 'tick', lambda q: 0)
+    assert cq.main(['tick']) == 0
+    assert (state(root, 'slow')['tries'], state(root, 'slow')['status']) == (2, 'judged')
+
+
 def test_one_bad_judge_does_not_block_others(root, tmp_path):
     cf.register(root, 'bad', judge(tmp_path, 'raise SystemExit("爛咗")'))
     cf.register(root, 'good', judge(tmp_path), ['{result}'])

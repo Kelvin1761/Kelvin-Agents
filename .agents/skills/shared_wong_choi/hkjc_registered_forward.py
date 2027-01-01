@@ -13,8 +13,6 @@ _RACING = Path(__file__).resolve().parents[1] / 'shared_racing' / 'scripts'
 if str(_RACING) not in sys.path:
     sys.path.insert(0, str(_RACING))
 
-from model_probability import win_probs
-
 
 def paired_probabilities(rows, beta_win, delta_logit):
     """Compute paired A/B win probabilities for an already verified full field.
@@ -35,6 +33,7 @@ def paired_probabilities(rows, beta_win, delta_logit):
                 or type(group) is not bool):
             raise ValueError('invalid or unpaired runner')
         seen.add(number)
+    from model_probability import win_probs
     raw = [row['raw'] for row in rows]
     # Reuse the sole win-probability mapping. Adding delta/beta to raw is
     # algebraically identical to adding delta to the group's win logit.
@@ -259,20 +258,30 @@ def collect(arm, meetings, core=None, observation_root=None):
         'meetings': dict(sources), 'excluded': dict(excluded), 'offline': offline}
 
 
-def forward_counts(arm, races):
+def sample_ready(races, days, minimum, min_days):
+    return (type(races) is int and type(days) is int and type(minimum) is int and type(min_days) is int
+            and races >= minimum and days >= min_days)
+
+
+def _race_day_counts(arm, dates):
     from collections import Counter
-    counts = Counter(r['date'] for r in races)
+    counts = Counter(dates)
     cutoff = None
     total = 0
     for days, day in enumerate(sorted(counts), 1):
         total += counts[day]
-        if total >= arm['manifest']['dsl']['N'] and days >= arm['manifest']['dsl']['min_days']:
+        if sample_ready(total, days, arm['manifest']['dsl']['N'], arm['manifest']['dsl']['min_days']):
             cutoff = day
             break
-    return {'races': len(races), 'days': len(counts),
-            'matched_horses': sum(sum(row['group'] for row in r['rows']) for r in races),
+    return {'races': sum(counts.values()), 'days': len(counts),
             'cutoff': cutoff, 'races_at_cutoff': total if cutoff else None,
             'days_at_cutoff': days if cutoff else None}
+
+
+def forward_counts(arm, races):
+    counts = _race_day_counts(arm, (r['date'] for r in races))
+    counts['matched_horses'] = sum(sum(row['group'] for row in r['rows']) for r in races)
+    return counts
 
 
 def status(arm, races, sources, today=None):
@@ -344,6 +353,8 @@ def _resolve_arm(arm, folder, meetings_root, *, today=None, core=None, observati
                 time.sleep(min(.05, max(0, deadline - time.monotonic())))
         if any(p.is_symlink() for p in (sample, expiry)):
             raise ValueError('symlink rejected')
+        if sample.exists() and expiry.exists():
+            raise ValueError('樣本封印同到期標記同時存在')
         if sample.exists() and sample_preexisting:
             # 上次可能 link 咗但目錄 fsync 失敗：信之前先確認落盤
             dir_fd = os.open(folder, os.O_RDONLY)
@@ -463,13 +474,21 @@ def main(argv=None):
         if (seal.get('arm_id') != args.arm or seal.get('manifest_sha256') != arm['manifest_sha256']
                 or not isinstance(seal.get('samples'), list) or not seal['samples']):
             raise ValueError('invalid sample seal')
-        days = {date.fromisoformat(sample['meeting'][:10]).isoformat() for sample in seal['samples']}
+        samples = seal['samples']
+        keys = {(s['meeting'], s['race']) for s in samples}
+        if len(keys) != len(samples) or any(type(race) is not int or race < 1 for _, race in keys):
+            raise ValueError('invalid sealed race keys')
+        dates = [date.fromisoformat(meeting[:10]).isoformat() for meeting, _ in keys]
+        counts = _race_day_counts(arm, dates)
         cutoff = date.fromisoformat(seal['cutoff_date']).isoformat()
-        if max(days) != cutoff:
+        if counts['cutoff'] is None:
+            raise ValueError('樣本封印未達登記場數或港日數')
+        if counts['cutoff'] != cutoff or max(dates) != cutoff or cutoff > arm['manifest']['dsl']['end_date']:
             raise ValueError('invalid sample cutoff')
-        counts = seal.get('counts') or {'races': len(seal['samples']), 'days': len(days),
-            'matched_horses': None, 'cutoff': cutoff, 'races_at_cutoff': len(seal['samples']),
-            'days_at_cutoff': len(days)}
+        saved = seal.get('counts', {})
+        if not isinstance(saved, dict) or any(saved[k] != v for k, v in counts.items() if k in saved):
+            raise ValueError('樣本封印計數同逐場記錄矛盾')
+        counts['matched_horses'] = saved.get('matched_horses')
         state = {'arm_id': args.arm, 'manifest_sha256': arm['manifest_sha256'],
                  'state': 'ready', 'paused': False, 'ready': True, 'expired': False,
                  'counts': counts, 'sources': seal.get('sources', {'sealed': True, 'offline': []}),

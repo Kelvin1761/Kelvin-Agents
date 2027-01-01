@@ -60,6 +60,7 @@ class ForwardTest:
 
 
 FORWARD_TESTS: tuple[ForwardTest, ...] = (
+    ForwardTest("crosspool_qin", "連贏跨池資訊紙上測試", "EXP-20270101-06", "crosspool", 150, since="2027-01-02", extra={"activation_date_required": True}, action="150／1,200 場分別凍結四個單尾 t 下界；紙上 ROI 只報"),
     ForwardTest("model_blend_live", "混合試上線撤回監察", "EXP-20261222-38", "model_blend", 300, since="2026-12-23", action="2026-12-29 起：300 場 CI 全負即發安全警報；700 場 CI 全負兼歷史重跑確認先建議撤回，下界 > 0 留低"),
     ForwardTest("surface_move_reopen_v2", "跑馬地↔沙田草地轉場重開撤回監察", "EXP-20261222-31", "harness_ab", 300,
                 since="2026-12-25", arm="docs/experiments/patches/hkjc_arm_surface_move_revert.py", direction="OFF − ON",
@@ -883,17 +884,25 @@ def progress(test: ForwardTest, *, root: Path, ledger: dict, state: dict) -> dic
         note = f"港日 {item.get('days') if item.get('days') is not None else '—'}/{item.get('days_minimum', 30)}"
         if item.get("reason"):
             note += f"；暫停／錯誤：{item['reason']}"
+        if status == "ready":  # 舊快取都要對數，週報未必有重新掃描。
+            shared = str(Path(__file__).resolve().parents[2] / "shared_wong_choi")
+            if shared not in sys.path:
+                sys.path.insert(0, shared)
+            from hkjc_registered_forward import sample_ready
+            if not sample_ready(item.get("count"), item.get("days"), test.minimum, item.get("days_minimum")):
+                status = "error"
+                note += "；登記狀態同樣本數對唔上"
         if status == "paused":
             note += "；暫停"
         if status == "expired":
-            note += "；已到期未夠數"
+            note += "；到期、樣本未夠"
         return {"count": item.get("count"), "minimum": test.minimum,
                 "status": {"paused": "unknown", "expired": "unknown"}.get(status, status), "note": note}
     if test.decided:
         return {"count": None, "minimum": test.minimum, "status": "decided", "note": test.decided}
     tracker = state.get(STATE_KEY) or {}
     if test.extra.get("activation_date_required") and not _activation_date(test, tracker):
-        return {"count": None, "minimum": test.minimum, "status": "unknown",
+        return {"count": None, "minimum": test.minimum, "status": "collecting" if test.kind == "crosspool" else "unknown",
                 "note": "等待確認首個實際啟用賽日；不計舊場"}
     judged = (tracker.get("judged") or {}).get(test.key)
     if judged and test.kind == "benter_place":
@@ -917,6 +926,16 @@ def progress(test: ForwardTest, *, root: Path, ledger: dict, state: dict) -> dic
                 "note": note, "verdict": judged.get("verdict"),
                 "needs_decision": judged.get("needs_decision", any(x in judged.get("line", "") for x in ("建議", "等 Kelvin", "等你"))),
                 "first_enough_notify": judged.get("first_enough_notify", False)}
+    if test.kind == "crosspool":
+        saved = tracker.get("crosspool_judgments", {})
+        item = tracker.get("crosspool_progress", {})
+        minimum = 1200 if "150" in saved else test.minimum
+        if item.get("error"):
+            return {"count": None, "minimum": minimum, "status": "error", "note": item["error"]}
+        latest = saved.get("1200") or saved.get("150") or {}
+        return {"count": item.get("count"), "minimum": minimum, "status": "decided" if "1200" in saved else "collecting",
+                "note": latest.get("line", "只收合格場次"), "verdict": latest.get("verdict"),
+                "interim": "150" in saved and "1200" not in saved}
     if test.kind == "model_blend":
         item = (tracker.get("model_blend_progress") or {})
         if item.get("error"):
@@ -1147,7 +1166,7 @@ def remind(state: dict, *, root: Path, ledger_path: Path | None,
     ledger["_path"] = str(ledger_path) if ledger_path else "未提供"
     tracker["refresh_errors"] = ["未計完"]      # 中途拋錯都唔會當完整
     registered = _registered_tests(state, refresh=True)
-    foreign_errors = []
+    evaluation_errors = []
     for test in FORWARD_TESTS:
         if test.kind == "shadow_profile" and not test.decided and test.key not in tracker.setdefault("judged", {}):
             item = progress(test, root=root, ledger=ledger, state=state)
@@ -1155,6 +1174,9 @@ def remind(state: dict, *, root: Path, ledger_path: Path | None,
                 tracker["judged"][test.key] = {"line": item["note"], "count": item["count"],
                     "verdict": item["verdict"], "needs_decision": item.get("needs_decision", False),
                     "first_enough_notify": True, "decided_at": datetime.now(timezone.utc).isoformat()}
+        if test.kind == "crosspool" and test.since:
+            if not _refresh_crosspool(test, tracker, root, notify, persist):
+                evaluation_errors.append(test.key)
         if test.kind == "model_blend":
             _judge_model_blend(test, tracker, root, lambda: datetime.now(timezone.utc).isoformat(), notify, persist)
         if test.kind == "benter_stage2":
@@ -1165,7 +1187,7 @@ def remind(state: dict, *, root: Path, ledger_path: Path | None,
             line = _judge_foreign(test, tracker.setdefault("judged", {}), root,
                                   lambda: datetime.now(timezone.utc).isoformat())
             if line and test.key not in tracker["judged"]:
-                foreign_errors.append(test.key)
+                evaluation_errors.append(test.key)
         elif test.kind == "scratched_starts":
             _judge_scratched_starts(test, tracker, root, lambda: datetime.now(timezone.utc).isoformat())
     # 測試移除或者改名之後，舊隊列冇人再判；照樣補發完就清，唔會令重算永遠停唔到。
@@ -1250,7 +1272,7 @@ def remind(state: dict, *, root: Path, ledger_path: Path | None,
                   # 通知未送達就要再試，唔可以當已經交咗俾人手（I179）
                   and tracker.get("benter_place_alerts", {}).get(t.key) == "evidence_missing")
          and tracker.get("registered_arms", {}).get(t.key, {}).get("status") != "expired"]   # 到期係正常終態
-        + foreign_errors + _READ_FAILURES[:5]
+        + evaluation_errors + _READ_FAILURES[:5]
         + (["registry"] if tracker.get("registry_error") else [])
         + (["model_blend"] if tracker.get("model_blend_progress", {}).get("error") else []))
     # 有通知未送達就一定要再試
@@ -1262,7 +1284,7 @@ def remind(state: dict, *, root: Path, ledger_path: Path | None,
                                    note=((i["note"] or (t.action if i["status"] == "ready" else ""))
                                          + ("；" + _history(t) if t.kind == "harness_ab" and not t.decided
                                             and t.key not in (state.get(STATE_KEY, {}).get("judged") or {}) else "")),
-                                   verdict=i.get("verdict"))
+                                   verdict=i.get("verdict"), interim=i.get("interim", False))
                             for t, i in rows])
     except Exception as exc:  # noqa: BLE001
         print(f"forward 總板寫唔到：{type(exc).__name__}: {exc}")
@@ -1271,7 +1293,7 @@ def remind(state: dict, *, root: Path, ledger_path: Path | None,
 
 def _activation_date(test: ForwardTest, tracker: dict) -> str:
     """Only a confirmed live date starts a prospective rollback test."""
-    value = (tracker.get("activation_dates") or {}).get(test.key, "")
+    value = test.since if test.kind == "crosspool" else (tracker.get("activation_dates") or {}).get(test.key, "")
     if not value and test.key == "joint_lock2_post_live":
         marker = Path(__file__).resolve().parent / "state/joint_lock2_activation.json"
         try:
@@ -1456,6 +1478,40 @@ def _judge_benter(test, tracker, root, stamp):
             judged[test.key] = {**result, "line": line, "decided_at": stamp(), "first_enough_notify": True}
     except Exception as exc:
         progress[test.key] = {"error": f"評估失敗：{type(exc).__name__}: {exc}"}
+
+
+def _refresh_crosspool(test, tracker, root, notify, persist):
+    frozen = tracker.setdefault("crosspool_judgments", {})
+    while "1200" not in frozen:
+        try:
+            from hkjc_crosspool_forward import evaluate
+            progress = evaluate(root, test.since, frozen=frozen, first_new_look=True)
+            decisions = progress.pop("decisions")
+            tracker["crosspool_progress"] = progress
+            if not decisions:
+                break
+            for key, result in decisions.items():
+                frozen[key] = {**result, "decided_at": datetime.now(timezone.utc).isoformat()}
+        except Exception as exc:
+            tracker["crosspool_progress"] = {"error": f"跨池評估失敗：{type(exc).__name__}: {exc}"}
+            break
+        if persist:
+            persist()
+    # Persist the frozen message before sending; a failed delivery retries this exact look.
+    for key, record in frozen.items():
+        if not record.get("notified"):
+            if persist:
+                persist()
+            try:
+                if not notify(f"⏰ {test.label}（{test.experiment}） {record['line']}"):
+                    return False
+            except Exception as exc:
+                print(f"forward 通知失敗：{test.key}/{key}: {exc}")
+                return False
+            record["notified"] = True
+            if persist:
+                persist()
+    return True
 
 
 def _judge_model_blend(test, tracker, root, stamp, notify, persist):

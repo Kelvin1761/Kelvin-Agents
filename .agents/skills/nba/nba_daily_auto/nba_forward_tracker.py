@@ -261,17 +261,26 @@ def _tracker_folder():
     return Path(control_root()) / 'learning' / 'forward' / 'nba'
 
 
-def _as_error(entries, message):
-    """Keep every known arm on the board, marked as an error (never stale numbers as if fresh)."""
-    out = []
-    for aid, arm, state in entries:
-        if aid == 'registry':
-            continue
-        row = {'state': 'error', 'error': message}
-        if isinstance(state, dict) and isinstance(state.get('judgment'), dict):
-            row['judgment'] = state['judgment']  # a frozen verdict stays visible; only progress is marked bad
-        out.append([aid, arm, row])
-    return out
+def _scan_error(aid, state, message, cache_at):
+    """Keep a prior observation for reference without returning it as this scan's judgment."""
+    row = {'state': 'error', 'error': message}
+    judgment = state.get('judgment')
+    if isinstance(judgment, dict):
+        previous = {'at': cache_at, 'judgment': judgment}
+    else:
+        previous = state.get('previous_judgment')
+    if previous:
+        row['previous_judgment'] = previous
+        if _good_verdict(previous, aid):
+            verdict = previous['judgment']['evaluations'][aid]['verdict']
+            when = previous.get('at') or '時間不詳'
+            row['error'] += f"；舊判決 {verdict}（上次快取：{when}），今次未核實"
+    return row
+
+
+def _as_error(entries, message, cache_at):
+    return [[aid, arm, _scan_error(aid, state, message, cache_at)]
+            for aid, arm, state in entries if aid != 'registry']
 
 
 def _write_json_atomic(path, payload):
@@ -301,7 +310,13 @@ def _read_cache(folder):
             if (isinstance(row, list) and len(row) == 3 and isinstance(row[0], str) and isinstance(row[1], dict)
                     and isinstance(row[1].get('sha'), str) and re.fullmatch(r'[0-9a-f]{64}', row[1]['sha'])
                     and type(row[1].get('N')) is int and type(row[1].get('min_days')) is int):
-                rows.append([_clean_text(row[0]), row[1], _checked_state(row[2])])
+                aid = _clean_text(row[0])
+                state = _checked_state(row[2])
+                # Older failed scans stored the previous verdict as current and lost its timestamp.
+                legacy_error = 'version' not in data and state.get('state') == 'error'
+                if (data.get('ok') is False or legacy_error) and isinstance(state.get('judgment'), dict):
+                    state = _scan_error(aid, state, state.get('error') or data.get('error') or '背景掃描失敗', None)
+                rows.append([aid, row[1], state])
             else:  # isolate one bad row; the other arms stay on the board
                 name = _clean_text(row[0]) if isinstance(row, list) and row else '?'
                 rows.append(['registry', _REGISTRY_ROW, {'state': 'error', 'error': f'arm 快取資料格式唔啱：{name}'}])
@@ -355,6 +370,8 @@ def _checked_state(state):
     judgment = _checked_judgment(state.get('judgment'))
     keep = {'judgment': judgment} if judgment is not None else {}
     if 'error' in state and state.get('state', 'error') == 'error':
+        if isinstance(state.get('previous_judgment'), dict):
+            keep['previous_judgment'] = _deep_clean(state['previous_judgment'])
         return {'state': 'error', 'error': _clean_text(state['error']), **keep}
     counts = state.get('counts')
     if (state.get('state') not in ('ready', 'collecting', 'paused', 'expired') or not isinstance(counts, dict)
@@ -419,29 +436,32 @@ _VERDICTS = ('PASS', 'NO_PASS', 'UNDETERMINED')
 
 
 def _scan_and_cache(folder, notify, at):
-    previous = (_read_cache(folder) or {}).get('entries', [])
+    cache = _read_cache(folder) or {}
+    previous = cache.get('entries', [])
     try:
         entries = [_deep_clean(list(e)) for e in _registered_progress(notify)]
-        # Same arm and same manifest SHA: a verdict that failed to read this time keeps the last good one.
-        last = {(e[0], e[1].get('sha')): _good_verdict(e[2], e[0]) for e in previous if isinstance(e[1], dict)}
-        for e in entries:
-            if isinstance(e[1], dict) and isinstance(e[2], dict) and _good_verdict(e[2], e[0]) is None:
-                kept = last.get((e[0], e[1].get('sha')))
-                if kept is not None:
-                    e[2]['judgment'] = kept
+        last = {(aid, arm['sha']): state for aid, arm, state in previous}
+        for aid, arm, state in entries:
+            old = last.get((aid, arm['sha']))
+            if (old and (_good_verdict(old, aid) or _good_verdict(old.get('previous_judgment'), aid))
+                    and not _good_verdict(state, aid)):
+                failed = _checked_judgment(state.get('judgment')) or {}
+                reason = state.get('error') or failed.get('detail') or failed.get('reason') or failed.get('state')
+                state.update(_scan_error(aid, old, f"今次未能核實判決：{reason or '冇判決資料'}", cache.get('at')))
+                state.pop('judgment', None)
         error = next((e[2]['error'] for e in entries if e[0] == 'registry' and 'error' in e[2]), None)
     except Exception as exc:
         entries, error = [], f'{type(exc).__name__}: {exc}'
     if error is not None:
         # Whole scan failed (timeout, registry): keep the known arms visible as errors.
-        entries = _as_error(previous, f'背景掃描失敗 {at}：{error}') + [['registry', _REGISTRY_ROW, {'error': error}]]
+        entries = _as_error(previous, f'背景掃描失敗 {at}：{error}', cache.get('at')) + [['registry', _REGISTRY_ROW, {'error': error}]]
     else:
         # An arm with a verdict that is missing from this scan (e.g. manifest briefly rejected) stays visible.
         present = {e[0] for e in entries}
         vanished = [e for e in previous if e[0] not in present and e[0] != 'registry'
-                    and isinstance(e[2], dict) and isinstance(e[2].get('judgment'), dict)]
-        entries += _as_error(vanished, f'今次掃描冇呢個 arm（{at}）；顯示上次判決')
-    _write_cache(folder, {'at': at, 'ok': error is None, 'error': error, 'entries': entries})
+                    and (isinstance(e[2].get('judgment'), dict) or e[2].get('previous_judgment'))]
+        entries += _as_error(vanished, f'今次掃描冇呢個 arm（{at}）', cache.get('at'))
+    _write_cache(folder, {'version': 2, 'at': at, 'ok': error is None, 'error': error, 'entries': entries})
 
 
 _SCAN_GRACE_HOURS = 2
@@ -465,12 +485,13 @@ def _registered_cached_and_start(now=None, *, start=True):
     folder = _tracker_folder()
     data = _read_cache(folder)
     now = now or datetime.now(timezone.utc)
+    cache_at = data.get('at') if data else None
     at = launched = None
     if data is None:
         entries = [['registry', _REGISTRY_ROW, {'error': '未有背景掃描結果（首次或快取損壞）'}]]
     else:
         entries = data['entries']
-        at = _utc_or_none(data.get('at'))
+        at = _utc_or_none(cache_at)
         try:
             launched = _utc_or_none(json.loads((folder / 'tracker-launch.json').read_text()).get('at'))
         except (OSError, ValueError, AttributeError):
@@ -482,10 +503,10 @@ def _registered_cached_and_start(now=None, *, start=True):
             # A scan was started after this cache but never replaced it: write failed or worker died.
             problem = f"上次背景掃描（{launched.isoformat()} 開始）冇寫到結果"
         if problem:
-            entries = _as_error(entries, problem) + [['registry', _REGISTRY_ROW, {'error': problem}]]
+            entries = _as_error(entries, problem, cache_at) + [['registry', _REGISTRY_ROW, {'error': problem}]]
     if not start:
         result = _CachedEntries(entries)
-        result.observed_at = data.get('at') if data else None
+        result.observed_at = cache_at
         return result
     try:
         folder.mkdir(parents=True, exist_ok=True)
@@ -497,10 +518,10 @@ def _registered_cached_and_start(now=None, *, start=True):
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     except OSError as exc:
         problem = f'背景 worker 起唔到：{exc}'
-        entries = (_as_error(entries, problem) + [e for e in entries if e[0] == 'registry']
+        entries = (_as_error(entries, problem, cache_at) + [e for e in entries if e[0] == 'registry']
                    + [['registry', _REGISTRY_ROW, {'error': problem}]])
     result = _CachedEntries(entries)
-    result.observed_at = data.get('at') if data else None
+    result.observed_at = cache_at
     return result
 
 

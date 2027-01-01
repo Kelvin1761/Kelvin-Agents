@@ -204,7 +204,39 @@ def _captured_before(snapshot, cutoff):
         return False
 
 
-def _dividends(meeting, day, result_file):
+def _add_dividends(collected, race, pools, *, strict):
+    if not isinstance(pools, dict):
+        return
+    for pool, source in (('Q', 'QIN'), ('QP', 'QPL')):
+        entries = pools.get(source, pools.get(pool, []))
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            try:
+                pair = tuple(sorted(int(x.strip()) for x in entry['combination'].split(',')))
+                value = entry['dividend_hkd_per_10']
+                if len(pair) != 2 or len(set(pair)) != 2 or isinstance(value, bool):
+                    continue
+                value = float(value)
+            except (KeyError, TypeError, ValueError):
+                continue
+            if math.isfinite(value) and value > 0:
+                key = (int(race), pool, pair)
+                if strict and key in collected and collected[key] != value:
+                    raise ValueError("conflicting official dividends")
+                collected[key] = value
+
+
+def _official_dividend_table(html, day, venue, race):
+    from bs4 import BeautifulSoup
+    from fast_extract_results import _page_identity
+    from hkjc_exotic_dividends import parse_html
+    if not _page_identity(BeautifulSoup(html, "html.parser"), day, race, venue):
+        raise ValueError("dividend page identity mismatch")
+    return parse_html(html)
+
+
+def _dividends(meeting, day, result_file, *, strict=False, records=None):
     """Read per-HK$10 dividends from structured race data or race-specific HTML."""
     import json
     import re
@@ -215,37 +247,23 @@ def _dividends(meeting, day, result_file):
     from hkjc_exotic_dividends import parse_html
 
     collected = {}
-    def add(race, pools):
-        if not isinstance(pools, dict):
-            return
-        for pool, source in (('Q', 'QIN'), ('QP', 'QPL')):
-            entries = pools.get(source, pools.get(pool, []))
-            if not isinstance(entries, list):
-                continue
-            for entry in entries:
-                try:
-                    pair = tuple(sorted(int(x.strip()) for x in entry['combination'].split(',')))
-                    value = entry['dividend_hkd_per_10']
-                    if len(pair) != 2 or len(set(pair)) != 2 or isinstance(value, bool):
-                        continue
-                    value = float(value)
-                    if math.isfinite(value) and value > 0:
-                        collected[(int(race), pool, pair)] = value
-                except (KeyError, TypeError, ValueError):
-                    continue
-
-    raw = json.loads(result_file.read_text(encoding='utf-8'))
+    raw = records if records is not None else json.loads(result_file.read_text(encoding='utf-8'))
     if isinstance(raw, dict):
         for race, record in raw.items():
             if str(race).isdigit() and isinstance(record, dict):
-                add(race, record.get('dividends', {}))
+                if not strict or record.get('dividends_verified', True) is True:
+                    _add_dividends(collected, race, record.get('dividends', {}), strict=strict)
     # Only explicitly race-numbered filenames are safe to associate with a race.
     for path in sorted(meeting.glob('*.html')):
         match = re.fullmatch(r'(?:' + re.escape(day) + r'_|Race[_ -]?)(\d+)(?:_results?)?\.html', path.name, re.I)
         if match:
             try:
-                add(match.group(1), parse_html(path.read_text(encoding='utf-8')))
+                html = path.read_text(encoding='utf-8')
+                pools = _official_dividend_table(html, day, meeting.name[11:], match[1]) if strict else parse_html(html)
+                _add_dividends(collected, match[1], pools, strict=strict)
             except (OSError, UnicodeError, ValueError):
+                if strict:
+                    raise
                 continue
     return collected
 
@@ -472,6 +490,12 @@ def _live_field(win, forecasts, number, observed, *, need_place=True):
     return True
 
 
+def capture_upper_bound(raw_clock, at):
+    """Legacy whole-second captures truncate the clock; precise ones keep microseconds."""
+    from datetime import timedelta
+    return at if "." in raw_clock or "," in raw_clock else at + timedelta(microseconds=999999)
+
+
 def _check_new_price(seal, snapshots, forecast, number, pool, origin):
     from datetime import timedelta
     from hkjc_benter_stage2 import timestamp
@@ -486,12 +510,9 @@ def _check_new_price(seal, snapshots, forecast, number, pool, origin):
     raw_clock = seal["snapshot"]["captured_at"]
     if timestamp(raw_clock) != at:
         raise ValueError("capture timestamp differs from sealed source")
-    # isoformat() on the outer seal drops .000000, but the hashed original
-    # retains it on the new collector. Only legacy whole-second input is coarse.
-    precise = "." in raw_clock or "," in raw_clock
-    resolution = timedelta(0) if precise else timedelta(microseconds=999999)
+    latest = capture_upper_bound(raw_clock, at)
     for key in ("lastUpdateTime", "oddsLastUpdateTime"):
-        if market.get(key) and timestamp(market[key]) > min(at + resolution, start - timedelta(minutes=10)):
+        if market.get(key) and timestamp(market[key]) > min(latest, start - timedelta(minutes=10)):
             raise ValueError("future pool update")
     field = set(forecast["horse_numbers"])
     seen = set()

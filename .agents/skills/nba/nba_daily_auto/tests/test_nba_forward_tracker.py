@@ -594,12 +594,64 @@ def test_frozen_verdict_survives_paused_or_errored_blind_status(monkeypatch):
         assert tracker._checked_state(dict(entries[0][2]))['judgment'] == verdict
 
 
-def test_whole_scan_failure_keeps_frozen_verdict(tmp_path):
-    verdict = {'state': 'evaluated', 'evaluations': {'arm': {'verdict': 'PASS'}}}
-    arm = ['arm', {'sha': 'a' * 64, 'N': 3205, 'min_days': 30},
-           {'state': 'collecting', 'counts': {'legs': 1, 'games': 1, 'days': 1}, 'judgment': verdict}]
-    rows = tracker._as_error([arm], 'boom')
-    assert rows[0][2]['state'] == 'error' and rows[0][2]['judgment'] == verdict
+def test_whole_scan_failure_keeps_only_dated_historical_verdict(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    first = datetime(2026, 12, 30, tzinfo=timezone.utc)
+    entry = _arm_entry()
+    judgment = {'state': 'evaluated', 'evaluations': {'arm': {'verdict': 'PASS'}}}
+    entry[2]['judgment'] = judgment
+    monkeypatch.setenv('WC_FORWARD_BOARD_ROOT', str(tmp_path))
+    monkeypatch.setattr(tracker, '_tracker_folder', lambda: tmp_path)
+    tracker._write_cache(tmp_path, {'at': first.isoformat(), 'ok': True, 'entries': [entry]})
+    def timeout():
+        raise TimeoutError('scan timeout')
+    monkeypatch.setattr(tracker, '_registered_child', timeout)
+
+    def board_row(entries):
+        rows = []
+        tracker._append_registered_rows(tracker._forward_board(), rows, entries)
+        return rows[0]
+
+    # The existing cache-age boundary is inclusive; one second later it is historical.
+    boundary = first + timedelta(hours=tracker._CACHE_MAX_AGE_HOURS)
+    assert board_row(tracker._registered_cached_and_start(now=boundary, start=False))['verdict'] == 'PASS'
+    stale = board_row(tracker._registered_cached_and_start(now=boundary + timedelta(seconds=1), start=False))
+    assert stale['status'] == 'error' and 'verdict' not in stale and first.isoformat() in stale['note']
+
+    for hour in (37, 38):
+        now = first + timedelta(hours=hour)
+        tracker._scan_and_cache(tmp_path, lambda *_: None, now.isoformat())
+        cache = tracker._read_cache(tmp_path)
+        state = cache['entries'][0][2]
+        assert cache['ok'] is False and 'judgment' not in state
+        assert state['previous_judgment'] == {'at': first.isoformat(), 'judgment': judgment}
+        tracker._refresh_registered_board(tmp_path)
+        published = json.loads((tmp_path / 'nba.json').read_text())['tests'][0]
+        assert published == board_row(tracker._registered_cached_and_start(now=now, start=False))
+        assert published['status'] == 'error' and 'verdict' not in published
+        assert all(text in published['note'] for text in ('scan timeout', first.isoformat(), '舊判決 PASS'))
+    monkeypatch.setattr(tracker, '_registered_progress', lambda notify: [entry])
+    tracker._scan_and_cache(tmp_path, lambda *_: None, (now + timedelta(hours=1)).isoformat())
+    restored = board_row(tracker._read_cache(tmp_path)['entries'])
+    assert restored['status'] == 'decided' and restored['verdict'] == 'PASS'
+
+    replacement = _arm_entry()
+    replacement[1]['sha'] = 'b' * 64
+    monkeypatch.setattr(tracker, '_registered_progress', lambda notify: [replacement])
+    tracker._scan_and_cache(tmp_path, lambda *_: None, (now + timedelta(hours=2)).isoformat())
+    row = board_row(tracker._read_cache(tmp_path)['entries'])
+    assert row['status'] == 'collecting' and 'verdict' not in row and 'PASS' not in row['note']
+
+
+def test_old_failed_cache_has_no_known_verdict_time(tmp_path):
+    entry = _arm_entry()
+    entry[2] = {'state': 'error', 'error': 'timeout',
+                'judgment': {'state': 'evaluated', 'evaluations': {'arm': {'verdict': 'PASS'}}}}
+    for scan_ok in (False, True):  # whole scan failed, or only this arm disappeared
+        tracker._write_cache(tmp_path, {'at': 'failed-scan-time', 'ok': scan_ok, 'entries': [entry]})
+        state = tracker._read_cache(tmp_path)['entries'][0][2]
+        assert 'judgment' not in state and state['previous_judgment']['at'] is None
+        assert '時間不詳' in state['error'] and 'failed-scan-time' not in state['error']
 
 
 def test_null_verdict_file_reports_error(tmp_path):
@@ -632,7 +684,7 @@ def test_vanished_judged_arm_stays_visible(tmp_path, monkeypatch):
     tracker._scan_and_cache(tmp_path, lambda *a: None, 'T1')
     import json
     rows = json.loads((tmp_path / 'tracker-cache.json').read_text())['entries']
-    assert rows[0][0] == 'arm' and rows[0][2]['judgment'] == verdict
+    assert rows[0][0] == 'arm' and rows[0][2]['previous_judgment'] == {'at': 'T0', 'judgment': verdict}
 
 
 def test_failed_verdict_read_keeps_last_good_and_bad_text_isolated(tmp_path, monkeypatch):
@@ -645,7 +697,8 @@ def test_failed_verdict_read_keeps_last_good_and_bad_text_isolated(tmp_path, mon
                         lambda notify: [('arm', meta, {**progress, 'judgment': {'state': 'error', 'detail': 'unreadable'}})])
     tracker._scan_and_cache(tmp_path, lambda *a: None, 'T1')
     rows = json.loads((tmp_path / 'tracker-cache.json').read_text())['entries']
-    assert rows[0][2]['judgment']['evaluations']['arm']['verdict'] == 'PASS'
+    assert rows[0][2]['previous_judgment']['judgment']['evaluations']['arm']['verdict'] == 'PASS'
+    assert 'unreadable' in rows[0][2]['error'] and 'judgment' not in rows[0][2]
 
 
 def test_evaluated_family_with_broken_arm_entry_keeps_old_pass(tmp_path, monkeypatch):
@@ -658,7 +711,8 @@ def test_evaluated_family_with_broken_arm_entry_keeps_old_pass(tmp_path, monkeyp
         monkeypatch.setattr(tracker, '_registered_progress', lambda notify, b=broken: [('arm', meta, {**progress, 'judgment': b})])
         tracker._scan_and_cache(tmp_path, lambda *a: None, 'T1')
         rows = json.loads((tmp_path / 'tracker-cache.json').read_text())['entries']
-        assert rows[0][2]['judgment'] == old
+        assert rows[0][2]['previous_judgment'] == {'at': 'T0', 'judgment': old}
+        assert rows[0][2]['state'] == 'error' and 'judgment' not in rows[0][2]
 
 
 def test_pending_or_odd_verdict_never_replaces_cached_pass(tmp_path, monkeypatch):
@@ -671,7 +725,8 @@ def test_pending_or_odd_verdict_never_replaces_cached_pass(tmp_path, monkeypatch
         monkeypatch.setattr(tracker, '_registered_progress', lambda notify, n=new: [('arm', meta, {**progress, 'judgment': n})])
         tracker._scan_and_cache(tmp_path, lambda *a: None, 'T1')
         rows = json.loads((tmp_path / 'tracker-cache.json').read_text())['entries']
-        assert rows[0][2]['judgment'] == old
+        assert rows[0][2]['previous_judgment'] == {'at': 'T0', 'judgment': old}
+        assert rows[0][2]['state'] == 'error' and 'judgment' not in rows[0][2]
 
 
 def test_background_refresh_replaces_initial_error_and_preserves_other_rows(tmp_path, monkeypatch):

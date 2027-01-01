@@ -768,14 +768,14 @@ def test_registered_arms_progress_notify_once_and_isolate(monkeypatch, tmp_path,
     import types
     sha = 'a' * 64
     arms = {name: {'manifest_sha256': sha, 'manifest': {'dsl': {'N': 400, 'min_days': 30}}}
-            for name in ('ready', 'paused', 'broken')}
+            for name in ('ready', 'paused', 'expired', 'conflict', 'broken')}
     def run(argv):
         name = argv[-1]
         if name == 'broken':
             raise RuntimeError('runner failed')
         return {'arm_id': name, 'manifest_sha256': sha, 'outcomes_visible': False,
-                'state': name if name == 'paused' else 'ready',
-                'counts': {'races': 400, 'days': 30},
+                'state': 'ready' if name == 'conflict' else name,
+                'counts': {'races': 400, 'days': 29 if name in ('expired', 'conflict') else 30},
                 'sources': {'offline': ['archive offline'] if name == 'paused' else []}}
     def child(timeout):
         statuses = {}
@@ -801,7 +801,10 @@ def test_registered_arms_progress_notify_once_and_isolate(monkeypatch, tmp_path,
         tracker.remind(state, root=tmp_path, ledger_path=None,
                        notify=lambda msg: messages.append(msg) or True)
     assert len(messages) == 1 and 'ready' in messages[0]
-    assert len(rows) == 3
+    assert len(rows) == 5
+    assert any(r['status'] == 'error' and '樣本數對唔上' in r['note'] for r in rows)
+    expiry = next(r for r in rows if r['key'].startswith('learn_expired_'))
+    assert expiry['status'] != 'ready' and '到期、樣本未夠' in expiry['note'] and '29/30' in expiry['note']
     assert any('港日 30/30' in r['note'] and 'archive offline' in r['note'] for r in rows)
     assert any(r['status'] == 'error' and 'runner failed' in r['note'] for r in rows)
     assert 'runner failed' in capsys.readouterr().out

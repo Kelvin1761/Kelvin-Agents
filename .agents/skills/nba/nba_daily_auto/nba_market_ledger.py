@@ -38,7 +38,8 @@ Point-in-time rules
   rows).
 * "close" is the latest *observed* pre-tip capture.  The scheduler scrapes at
   19:00 / 21:00 / 21:45 / 06:30 Sydney, i.e. hours before tip, so it is not the true
-  closing line.
+  closing line. I513 closing-role observations are separate game batches under
+  ledger/closing/<day>/<tag>.jsonl so existing daily-file readers keep this definition.
 
 Market probability
 ------------------
@@ -309,6 +310,7 @@ def price_rows_from_odds(
     recorded_at: datetime,
     context: str,
     season_phase: str | None = None,
+    use_utc_capture: bool = False,
 ) -> list[dict]:
     raw = odds_path.read_bytes()
     odds = json.loads(raw)
@@ -318,9 +320,11 @@ def price_rows_from_odds(
     tip, tip_source = _tip(tag, odds, event_starts)
     # The extractor writes a naive local wall-clock time; the scheduler host
     # runs on Sydney time.  Fall back to the file mtime when it is absent.
-    captured = _aware(odds.get("extraction_time"), naive_tz=SYDNEY)
-    capture_source = "extraction_time"
+    capture_source = "captured_at_utc" if use_utc_capture else "extraction_time"
+    captured = _aware(odds.get(capture_source), naive_tz=None if use_utc_capture else SYDNEY)
     if captured is None:
+        if use_utc_capture:
+            return []  # an exact UTC observation cannot be recovered from file mtime
         captured = datetime.fromtimestamp(odds_path.stat().st_mtime, tz=timezone.utc)
         capture_source = "file_mtime"
     sha = hashlib.sha256(raw).hexdigest()

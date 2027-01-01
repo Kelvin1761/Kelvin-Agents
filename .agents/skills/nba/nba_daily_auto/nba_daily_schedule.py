@@ -2785,6 +2785,26 @@ def results_due(folder: Path, target_date: str, now: datetime, *, rows=None, att
     return sorted(set(due))
 
 
+def _closing_prices_step(target_date: str, log: RunLog) -> None:
+    """After settlement, still under the shared job lock. Only fetch into private scratch."""
+    try:
+        import nba_closing_prices
+        now = now_sydney()
+        if now.date().isoformat() != target_date:
+            return
+        def fetch(day, tag, folder, timeout):
+            return _run([sys.executable, str(CLAW_SPORTSBET), "--outdir", folder, "--date", day,
+                         "--required-tag", tag], timeout=timeout)
+        end = (now.astimezone(timezone.utc) + nba_closing_prices.WINDOW).astimezone(SYDNEY)
+        for day in sorted({target_date, end.date().isoformat()}):
+            nba_closing_prices.record(day, live_dir(day), NBA_ANALYSIS, log, clock=now_sydney, fetch=fetch)
+    except Exception as exc:  # optional observation cannot change the settlement result
+        try:
+            log.step("closing_prices", "skipped", reason=f"{type(exc).__name__}: {exc}")
+        except Exception:
+            print(f"closing_prices: {type(exc).__name__}: {exc}", file=sys.stderr)
+
+
 def run_results_refresh(target_date: str, log: RunLog) -> str:
     """Incremental verified Final results only; never archive or touch D1 bets."""
     folder = live_dir(target_date)
@@ -3380,11 +3400,15 @@ def main() -> int:
                 )
                 _betting_run_done[:] = [role is not FreshnessRole.WARMUP and status == "complete"]
             elif args.mode == "postgame":
-                if args.incremental_results and (now.hour, now.minute // 15) not in {(18, 2), (21, 2)}:
-                    status = run_results_refresh(target_date, log)
-                else:
-                    catch_up_postgame(target_date, log)
-                    status = run_postgame(target_date, log)
+                try:
+                    if args.incremental_results and (now.hour, now.minute // 15) not in {(18, 2), (21, 2)}:
+                        status = run_results_refresh(target_date, log)
+                    else:
+                        catch_up_postgame(target_date, log)
+                        status = run_postgame(target_date, log)
+                finally:  # 收市價過咗就冇：結算失敗都照抓，失敗狀態照舊拋出
+                    if args.incremental_results:
+                        _closing_prices_step(target_date, log)
             elif args.mode == "startup":
                 status = run_startup(log)
             else:

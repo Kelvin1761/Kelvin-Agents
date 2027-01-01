@@ -82,7 +82,7 @@ def refs_ready(root, doc):
     return all(result_dir(root, i) for a in doc['args'] for i in REF.findall(a))
 
 
-def judge_one(root, folder, doc):
+def judge_one(root, folder, doc, timed_out):
     ident, sealed = doc['id'], folder / 'judge.py'
     job = json.loads((root / 'done' / f'{ident}.json').read_text(encoding='utf-8'))
     try:
@@ -108,6 +108,7 @@ def judge_one(root, folder, doc):
         text, err = proc.communicate(timeout=TIMEOUT)
         code, text = proc.returncode, text.strip()
     except subprocess.TimeoutExpired:
+        timed_out.add(ident)
         os.killpg(proc.pid, signal.SIGKILL)    # 連比較器子程序一齊停
         proc.communicate()
         code, text, err = -1, '', f'判決超過 {TIMEOUT} 秒'
@@ -158,8 +159,10 @@ def orphan(root, doc):
             and all((root / 'done' / f'{r}.json').is_file() for r in refs))
 
 
-def run(root, send):
-    """回傳今次處理咗幾多張。"""
+def run(root, send, *, timed_out=None):
+    """回傳今次處理咗幾多張。同一 tick 嘅掃描共用 timed_out，下轉先重試超時判官。"""
+    if timed_out is None:
+        timed_out = set()
     judges = root / 'judges'
     judges.mkdir(parents=True, exist_ok=True)
     with (judges / '.lock').open('a') as lock:
@@ -171,8 +174,10 @@ def run(root, send):
         for state in sorted(judges.glob('*/state.json')):
             try:
                 doc = redact_errors(json.loads(state.read_text(encoding='utf-8')))
+                if doc['status'] == 'waiting' and doc['id'] in timed_out:
+                    continue
                 if doc['status'] == 'waiting' and (root / 'done' / f"{doc['id']}.json").is_file() and time.monotonic() - start < BUDGET:
-                    updated = judge_one(root, state.parent, doc)
+                    updated = judge_one(root, state.parent, doc, timed_out)
                     if updated != doc:
                         doc = updated
                         write(state, doc)         # 先寫低，再通知

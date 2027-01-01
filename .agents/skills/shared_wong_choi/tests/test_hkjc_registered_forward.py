@@ -286,6 +286,56 @@ def test_empty_inventory_pauses_when_witness_offline(monkeypatch):
     assert forward.status(arm, races, sources)['state'] == 'paused'
 
 
+def test_expiry_and_sealed_reruns_respect_sample_size(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+    from datetime import date
+    import hypothesis_judge, wongchoi_paths
+    import learning_snapshot_observer as observer
+    monkeypatch.setattr(observer, 'fixed_observations', nullcontext)
+    monkeypatch.setattr(observer, 'unchanged_observations', nullcontext)
+    arm = {'manifest': {'arm_id': 'hk', 'registered_at': '2026-12-01T00:00:00Z',
+                        'dsl': {'N': 2, 'min_days': 2, 'end_date': '2026-12-31'}}, 'manifest_sha256': 'a'}
+    monkeypatch.setattr(hypothesis_judge, 'control_root', lambda: tmp_path)
+    monkeypatch.setattr(wongchoi_paths, 'HK_RACING', tmp_path)
+    monkeypatch.setattr(forward, 'registered', lambda root: ({'hk': arm}, [], None))
+    monkeypatch.setattr(forward, 'collect', lambda *args: ([], {'offline': []}))
+    folder = tmp_path / 'learning/forward/hkjc'
+    assert forward.resolve_arm(arm, folder, tmp_path, today=date(2026, 12, 31))['state'] == 'collecting'
+    assert forward.resolve_arm(arm, folder, tmp_path, today=date(2027, 1, 1))['state'] == 'expired'
+    def read():
+        return forward.main(['status', '--arm', 'hk'])
+    first = read()
+    assert first['state'] == 'expired' and not first['counts_known'] and not read()['ready']
+
+    sample = {'meeting': '2026-12-31 ShaTin', 'race': 1, 'snapshot_sha256': 'b' * 64}
+    path = folder / 'hk.sample.json'
+    def seal(samples, **fields):
+        path.write_text(json.dumps({'arm_id': 'hk', 'manifest_sha256': 'a', 'samples': samples,
+                                    'cutoff_date': '2026-12-31', **fields}))
+    seal([sample])
+    with pytest.raises(ValueError, match='到期標記'):
+        read()
+    (folder / 'hk.expired.json').unlink()
+    for samples in ([sample], [sample, dict(sample, race=2)]):
+        seal(samples, counts={'races': 2, 'days': 2})
+        with pytest.raises(ValueError, match='樣本封印未達'):
+            read()
+    valid = [dict(sample, meeting='2026-12-30 HV'), sample]
+    seal(valid + [sample])
+    with pytest.raises(ValueError, match='race keys'):
+        read()
+    seal([sample, dict(sample, meeting='2027-01-01 ST')], cutoff_date='2027-01-01')
+    with pytest.raises(ValueError, match='sample cutoff'):
+        read()
+    seal(valid, counts={'days': 1})
+    with pytest.raises(ValueError, match='計數.*矛盾'):
+        read()
+    seal(valid)
+    for _ in range(2):
+        result = read()
+        assert result['ready'] and result['counts']['races'] == result['counts']['days'] == 2
+
+
 def test_sealed_status_does_not_rescan(tmp_path, monkeypatch):
     import json
     import hypothesis_judge

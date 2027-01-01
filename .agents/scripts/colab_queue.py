@@ -1344,10 +1344,11 @@ def main(argv=None):
         if a.command == 'add':
             print(q.add(json.loads(Path(a.job_json).read_text()), a.title, a.priority, a.est_cu, a.max_attempts, a.id))
         elif a.command == 'tick':
+            timed_out = set()
             try:
                 import colab_followup
                 colab_followup.baseline(q.root)
-                q.after_job = lambda: colab_followup.run(q.root, notify)      # 每完一張即刻判，唔等成轉完
+                q.after_job = lambda: colab_followup.run(q.root, notify, timed_out=timed_out)
             except Exception as exc:  # noqa: BLE001
                 print(f'followup baseline failed: {type(exc).__name__}: {colab_job.redact(str(exc))}')
             try:
@@ -1358,7 +1359,7 @@ def main(argv=None):
             rc = tick(q)
             try:                                       # 跑完自動判結果；判決壞咗唔影響隊列
                 import colab_followup
-                colab_followup.run(q.root, notify)
+                colab_followup.run(q.root, notify, timed_out=timed_out)
             except Exception as exc:  # noqa: BLE001
                 print(f'followup failed: {type(exc).__name__}: {colab_job.redact(str(exc))}')
             try:                                       # 人話解讀＋建議下一步；壞咗唔影響隊列

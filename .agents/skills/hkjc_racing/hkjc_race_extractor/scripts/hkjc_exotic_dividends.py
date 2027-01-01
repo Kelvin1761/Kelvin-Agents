@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import hashlib
 import json
 import re
+import stat
+import zlib
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -14,6 +17,26 @@ from bs4 import BeautifulSoup
 POOLS = {'獨贏': 'WIN', '位置': 'PLA', '連贏': 'QIN', '位置Q': 'QPL',
          '單T': 'TRI', '三重彩': 'TCE', '三T': 'TT', '三T(安慰獎)': 'TT_CONSOLATION',
          '三T（安慰獎）': 'TT_CONSOLATION'}
+
+
+def read_retained_html(meeting, digest):
+    """Read the bounded official page named by the result record and verify its digest."""
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise ValueError("missing official result page digest")
+    directory = Path(meeting) / "_official_results"
+    source = directory / (digest + ".html.gz")
+    if directory.is_symlink() or not stat.S_ISREG(source.lstat().st_mode):
+        raise ValueError("official result page unavailable")
+    try:
+        with gzip.open(source, "rb") as handle:
+            raw = handle.read(6 * 1024 * 1024 + 1)
+    except FileNotFoundError:
+        raise
+    except (OSError, EOFError, zlib.error) as exc:
+        raise ValueError("official result page unreadable") from exc
+    if len(raw) > 6 * 1024 * 1024 or hashlib.sha256(raw).hexdigest() != digest:
+        raise ValueError("official result page invalid")
+    return raw.decode("utf-8")
 
 
 def parse_html(html: str) -> dict:

@@ -9,8 +9,6 @@ import hashlib
 import json
 import math
 import re
-import gzip
-import zlib
 import os
 import sys
 from datetime import datetime, timezone
@@ -274,20 +272,11 @@ def _verified_hkjc_page(result_path, race, day, venue, number):
     import fast_extract_results as official
 
     digest = race.get("result_page_sha256")
-    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
-        raise ValueError("missing official result page digest")
-    directory = Path(result_path).parent / "_official_results"
-    source = directory / (digest + ".html.gz")
-    if directory.is_symlink() or source.is_symlink() or not source.is_file():
-        raise ValueError("official result page unavailable")
+    from hkjc_exotic_dividends import read_retained_html
     try:
-        with gzip.open(source, "rb") as handle:
-            raw = handle.read(6 * 1024 * 1024 + 1)
-    except (OSError, EOFError, zlib.error) as exc:
-        raise ValueError("official result page unreadable") from exc
-    if len(raw) > 6 * 1024 * 1024 or hashlib.sha256(raw).hexdigest() != digest:
-        raise ValueError("official result page invalid")
-    html = raw.decode("utf-8")
+        html = read_retained_html(Path(result_path).parent, digest)
+    except FileNotFoundError as exc:
+        raise ValueError("official result page unavailable") from exc
     soup = BeautifulSoup(html, "html.parser")
     if not official._page_identity(soup, day, number, venue):
         raise ValueError("official result page identity mismatch")
