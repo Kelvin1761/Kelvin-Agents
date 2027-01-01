@@ -1767,9 +1767,11 @@ def test_partial_card_retry_uses_first_published_picks_and_fallback_reason(tmp_p
     sent = []
     monkeypatch.setattr(schedule, 'NOTIFICATION_STATE', tmp_path / 'receipts.json')
     monkeypatch.setattr(schedule, 'PROJECT_ROOT', tmp_path)
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(tmp_path / 'control'))
     monkeypatch.setenv('WONGCHOI_NBA_MARKET_LEDGER_ROOT', str(tmp_path))
     monkeypatch.setattr('services.nba_tracking._firewall', lambda: lambda *a, **kw: (True, []))
-    monkeypatch.setattr(schedule, 'send_message', lambda msg, **kw: sent.append((kw['audience'], msg)) or {'ok': True, 'status': 'sent'})
+    monkeypatch.setattr(schedule, 'send_message', lambda msg, **kw: sent.append((kw['audience'], msg)) or {
+        'ok': True, 'status': 'sent', 'sent_parts': 1, 'total_parts': 1, 'sent_targets': 1})
     class Log:
         def step(self, *a, **kw): pass
 

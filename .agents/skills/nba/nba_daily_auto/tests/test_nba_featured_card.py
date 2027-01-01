@@ -8,6 +8,9 @@ sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE.parents[1]))
 import nba_featured_card as fc  # noqa: E402
 
+# K221：notify_once 只認傳輸確認全部送達先當 sent
+SENT = {'ok': True, 'status': 'sent', 'sent_parts': 1, 'total_parts': 1, 'sent_targets': 1}
+
 
 def _pick(player, edge, side="under"):
     return {"rule": "nba-featured-ou-v1", "player": player, "team": "BOS", "market": "pts", "stat": "PTS",
@@ -76,7 +79,7 @@ def test_featured_notification_follows_content_not_snapshot(tmp_path, monkeypatc
 
     monkeypatch.setattr(schedule, 'NOTIFICATION_STATE', tmp_path / 'receipts.json')
     sent = []
-    monkeypatch.setattr(schedule, 'send_message', lambda text, **kw: sent.append(text) or {'ok': True, 'status': 'sent'})
+    monkeypatch.setattr(schedule, 'send_message', lambda text, **kw: sent.append(text) or dict(SENT))
     picks = [{**_pick('A', .1), 'game_tag': 'BOS_LAL'}]
     monkeypatch.setattr(fc, 'published_picks', lambda *a, **kw: picks[:])
     class Log:
@@ -116,7 +119,8 @@ def test_featured_notification_failure_retry_and_empty_update(tmp_path, monkeypa
     calls = []
     def send(text, **kwargs):
         calls.append(text)
-        return {'ok': len(calls) != 1, 'status': 'sent' if len(calls) != 1 else 'failed'}
+        # 第一次肯定冇出街（rejected＝unsent）→ 下次照補；之後確認送達
+        return dict(SENT) if len(calls) != 1 else {'ok': False, 'status': 'rejected', 'sent_parts': 0}
     monkeypatch.setattr(schedule, 'send_message', send)
     picks = [{**_pick('A', .1), 'game_tag': 'BOS_LAL'}]
     monkeypatch.setattr(fc, 'published_picks', lambda *a, **kw: picks[:])
@@ -143,7 +147,7 @@ def test_featured_legacy_receipt_uses_original_snapshot(tmp_path, monkeypatch):
     old.mkdir()
     (old / 'Game_BOS_LAL_Full_Analysis.md.market_legs.json').write_text(json.dumps({'featured': [_pick('A', .1)]}))
     sent = []
-    monkeypatch.setattr(schedule, 'send_message', lambda text, **kw: sent.append(text) or {'ok': True, 'status': 'sent'})
+    monkeypatch.setattr(schedule, 'send_message', lambda text, **kw: sent.append(text) or dict(SENT))
     picks = [{**_pick('A', .1), 'game_tag': 'BOS_LAL'}]
     monkeypatch.setattr(fc, 'published_picks', lambda *a, **kw: picks)
     class Log:
@@ -178,7 +182,7 @@ def test_featured_transient_read_failure_never_sends_update(tmp_path, monkeypatc
     monkeypatch.setattr(schedule, 'NOTIFICATION_STATE', tmp_path / 'receipts.json')
     monkeypatch.setattr(schedule, 'FEATURED_READ_RETRY_SECONDS', 0)
     sent = []
-    monkeypatch.setattr(schedule, 'send_message', lambda text, **kw: sent.append(text) or {'ok': True, 'status': 'sent'})
+    monkeypatch.setattr(schedule, 'send_message', lambda text, **kw: sent.append(text) or dict(SENT))
     snap = tmp_path / 'snap'
     monkeypatch.setattr(fc, 'published_picks', lambda *a, errors, **kw: fc.snapshot_picks(snap, errors=errors))
     _write_game(snap, 'BOS_LAL', 'A')
@@ -206,7 +210,7 @@ def test_featured_read_retry_recovers_without_update(tmp_path, monkeypatch):
     monkeypatch.setattr(schedule, 'NOTIFICATION_STATE', tmp_path / 'receipts.json')
     monkeypatch.setattr(schedule, 'FEATURED_READ_RETRY_SECONDS', 0)
     sent = []
-    monkeypatch.setattr(schedule, 'send_message', lambda text, **kw: sent.append(text) or {'ok': True, 'status': 'sent'})
+    monkeypatch.setattr(schedule, 'send_message', lambda text, **kw: sent.append(text) or dict(SENT))
     snap = tmp_path / 'snap'
     monkeypatch.setattr(fc, 'published_picks', lambda *a, errors, **kw: fc.snapshot_picks(snap, errors=errors))
     _write_game(snap, 'BOS_LAL', 'A')
@@ -230,7 +234,7 @@ def test_featured_first_card_still_sent_when_a_game_unreadable(tmp_path, monkeyp
     monkeypatch.setattr(schedule, 'NOTIFICATION_STATE', tmp_path / 'receipts.json')
     monkeypatch.setattr(schedule, 'FEATURED_READ_RETRY_SECONDS', 0)
     sent = []
-    monkeypatch.setattr(schedule, 'send_message', lambda text, **kw: sent.append(text) or {'ok': True, 'status': 'sent'})
+    monkeypatch.setattr(schedule, 'send_message', lambda text, **kw: sent.append(text) or dict(SENT))
     snap = tmp_path / 'snap'
     monkeypatch.setattr(fc, 'published_picks', lambda *a, errors, **kw: fc.snapshot_picks(snap, errors=errors))
     _write_game(snap, 'BOS_LAL', 'A')

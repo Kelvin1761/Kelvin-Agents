@@ -756,7 +756,7 @@ def build_sources(now: float | None = None, runs: Path | None = None) -> list[So
                lambda: tennis_history_coverage("tennismylife_history", "CHALLENGER"),
                note="Challenger 同 ATP 分開睇：一邊停咗唔會被另一邊蓋住",
                active=lambda: tennis_group_activity(now_, "CHALLENGER"), warning=lambda: tennis_import_warning(now_, runs, "CHALLENGER")),
-        Source("tennis", "TennisExplorer 賽果", 30, lambda: T("tennisexplorer")),
+        # TennisExplorer 2027-01-02 起停抓（I410，Kelvin 批）：賽果改睇「任何來源」（tennis_output_checks），往績睇上面 TennisMyLife 覆蓋。
         Source("tennis", "排名（composite）", 8 * 24, lambda: T("composite", "/rankings%")),
         Source("tennis", "Betfair 網球價（紙上 forward）", 1, lambda: tennis_latest_row("betfair_price_snapshots", "fetched_at"),
                model_input=False),
@@ -1010,12 +1010,9 @@ def tennis_output_checks(day: str, db: Path | None = None, now: float | None = N
     try:
         scheduled = con.execute("SELECT 1 FROM prop_tracker WHERE match_date = ? LIMIT 1", (end,)).fetchone() is not None
         queries = {
-            "TennisExplorer 賽果有效行": """SELECT m.match_date, COUNT(*) FROM match_results r
-                JOIN matches m ON m.id=r.match_id WHERE r.source_provider='tennisexplorer'
-                AND r.winner_player_id IS NOT NULL AND m.match_date BETWEEN ? AND ? GROUP BY m.match_date""",
-            "TennisExplorer 歷史有效行": """SELECT match_date, COUNT(*) FROM player_match_history
-                WHERE source_provider='tennisexplorer' AND history_status='ACTIVE'
-                AND match_date BETWEEN ? AND ? GROUP BY match_date""",
+            "網球賽果有效行（任何來源）": """SELECT m.match_date, COUNT(DISTINCT m.id) FROM match_results r
+                JOIN matches m ON m.id=r.match_id
+                WHERE r.winner_player_id IS NOT NULL AND m.match_date BETWEEN ? AND ? GROUP BY m.match_date""",
         }
         for name, query in queries.items():
             counts = dict(con.execute(query, (start, end)).fetchall())

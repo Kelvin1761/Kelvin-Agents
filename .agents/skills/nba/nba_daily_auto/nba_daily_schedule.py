@@ -72,6 +72,7 @@ SHARED_DIR = PROJECT_ROOT / ".agents" / "skills" / "shared_racing" / "scripts"
 sys.path.insert(0, str(HOOK_DIR))
 sys.path.insert(0, str(SHARED_DIR))
 from cloudflare_deploy_hook import run_post_success_cloudflare_deploy_result  # noqa: E402
+import racing_telegram  # noqa: E402
 from racing_telegram import send_message  # noqa: E402
 
 DASHBOARD_BACKEND = PROJECT_ROOT / "Horse_Racing_Dashboard" / "backend"
@@ -489,11 +490,44 @@ def _read_receipts() -> dict[str, Any]:
     return state
 
 
-def notify_once(key: str, message: str, *, audience: str = "primary") -> dict[str, Any]:
-    """Send one Telegram notification once; failed sends remain retryable.
+def _record_receipt(state: dict[str, Any], key: str, audience: str, locked: bool,
+                    result: dict[str, Any]) -> dict[str, Any]:
+    """確認送達先寫舊收據（featured card 版本號等仍然讀呢份）；冇鎖唔寫，免得蓋走持鎖者嘅收據。"""
+    if not locked:
+        return result
+    # 持鎖期間沿用第一次讀到嘅狀態，避免重讀失敗清走舊收據。
+    state[key] = {"audience": audience, "sent_at": datetime.now(SYDNEY).isoformat(), "status": "sent"}
+    try:
+        _write_json_atomic(NOTIFICATION_STATE, state)
+    except OSError as exc:
+        print(f"NBA notify_once: receipt write failed ({type(exc).__name__}) for {key}", file=sys.stderr)
+        result = {**result, "receipt_error": type(exc).__name__}
+    return result
 
-    讀→發→寫收據成段喺跨程序收據鎖入面做（見 _notification_receipt_lock）；鎖或者收據寫入出事都唔會 raise。
-    收據存在但讀壞：唔發、唔寫（保留原檔畀人修），回 ok=False／receipt_unreadable 兼 stderr 報錯。
+
+def _notify_two_state(state: dict[str, Any], key: str, message: str, audience: str,
+                      locked: bool) -> dict[str, Any]:
+    """三態狀態檔用唔到（控制根唔寫得等）而且一次都未發：退返舊兩態，寧可照發都唔好漏發。"""
+    result = send_message(message, audience=audience)
+    if not isinstance(result, dict):
+        return {"ok": False, "status": "invalid_result"}
+    result = {**result, "notice_state": "unavailable"}
+    if result.get("ok") and result.get("status") == "sent":
+        result = _record_receipt(state, key, audience, locked, result)
+    return result
+
+
+def notify_once(key: str, message: str, *, audience: str = "primary") -> dict[str, Any]:
+    """Send one Telegram notification once（K221 三態，經 racing_telegram.notify_once）。
+
+    - 舊收據（telegram_notifications.json）有呢個 key＝已發，唔郁共用狀態，回 duplicate_skipped。
+    - 共用三態：sent＝傳輸確認全部送達；unsent＝肯定冇出街，下次照補；pending＝結果不明
+      （逾時、部分送達、傳輸 raise），唔自動重發，`racing_telegram.py --pending-notices` 會列出，要人核實。
+    - 確認送達照寫舊收據（兼容直接讀收據嘅 caller）。
+    - 鎖語意不變：讀→發→寫成段喺跨程序收據鎖入面做（見 _notification_receipt_lock）；鎖攞唔到照發、唔寫舊收據。
+      共用層另有每個 key 一把鎖（次序永遠係收據鎖→key 鎖）。
+    - 收據存在但讀壞：唔發、唔寫（保留原檔畀人修），回 ok=False／receipt_unreadable 兼 stderr 報錯。
+    - 共用狀態檔喺發送之前已經出事：退返舊兩態照發（唔可以漏發）；發送之後先出事：唔再發。
     """
     with _notification_receipt_lock(NOTIFICATION_STATE) as locked:
         try:
@@ -504,21 +538,43 @@ def notify_once(key: str, message: str, *, audience: str = "primary") -> dict[st
         if key in state:
             return {"ok": True, "status": "duplicate_skipped", "key": key}
 
-        result = send_message(message, audience=audience)
-        if not isinstance(result, dict):
-            return {"ok": False, "status": "invalid_result"}
-        if locked and result.get("ok") and result.get("status") == "sent":
-            # 持鎖期間沿用第一次讀到嘅狀態，避免重讀失敗清走舊收據。
-            state[key] = {
-                "audience": audience,
-                "sent_at": datetime.now(SYDNEY).isoformat(),
-                "status": result.get("status") or "sent",
-            }
-            try:
-                _write_json_atomic(NOTIFICATION_STATE, state)
-            except OSError as exc:
-                print(f"NBA notify_once: receipt write failed ({type(exc).__name__}) for {key}", file=sys.stderr)
-                result = {**result, "receipt_error": type(exc).__name__}
+        transport: dict[str, Any] = {}
+
+        def sender(text: str, **kwargs: Any) -> Any:
+            transport["called"] = True
+            transport["result"] = send_message(text, **kwargs)
+            return transport["result"]
+
+        try:
+            notice = racing_telegram.notify_once(key, message, audience=audience, sender=sender)
+        except Exception as exc:  # noqa: BLE001 — 共用狀態檔出事唔可以令通知漏發
+            if not transport.get("called"):
+                print(f"NBA notify_once: notice state unavailable ({type(exc).__name__}) for {key}; "
+                      "falling back to two-state receipt", file=sys.stderr)
+                result = _notify_two_state(state, key, message, audience, locked)
+                return result if locked else {**result, "receipt_lock": "unlocked"}
+            # 已經發咗先出事（例如最終狀態寫唔到）：唔可以再發，照傳輸結果判斷
+            print(f"NBA notify_once: notice state write failed after send ({type(exc).__name__}) for {key}",
+                  file=sys.stderr)
+            notice = (racing_telegram.NOTICE_SENT if racing_telegram.confirmed_sent(transport.get("result"))
+                      else racing_telegram.NOTICE_PENDING)
+
+        raw = transport.get("result")
+        if notice == racing_telegram.NOTICE_SENT:
+            if transport.get("called") and isinstance(raw, dict):
+                result = {**raw, "notice_state": notice}
+            else:  # 共用狀態早已記 sent（例如上次舊收據寫唔到）：唔發，順手補返舊收據
+                result = {"ok": True, "status": "duplicate_skipped", "key": key, "notice_state": notice}
+            result = _record_receipt(state, key, audience, locked, result)
+        elif notice == racing_telegram.NOTICE_UNSENT and isinstance(raw, dict):
+            result = {**raw, "notice_state": notice}
+        else:
+            result = {"ok": False, "status": "pending_unconfirmed", "key": key,
+                      "notice_state": racing_telegram.NOTICE_PENDING}
+            if isinstance(raw, dict) and raw.get("status"):
+                result["transport_status"] = str(raw["status"])
+            print(f"NBA notify_once: {key} unconfirmed (pending); not resent automatically, needs manual check",
+                  file=sys.stderr)
         if not locked:
             result = {**result, "receipt_lock": "unlocked"}
         return result

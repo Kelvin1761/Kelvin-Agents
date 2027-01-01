@@ -980,8 +980,8 @@ def test_tennis_output_checks_stay_red_after_outage_outlasts_baseline(tmp_path):
     con.close()
     now = datetime.fromisoformat('2026-12-27T07:46:00+11:00').timestamp()
     checks = D.tennis_output_checks('2026-12-27', db, now=now)
-    assert [row['status'] for row in checks] == ['dead', 'dead', 'warn']
-    assert '2026-12-25' in checks[2]['error']
+    assert [row['status'] for row in checks] == ['dead', 'warn']
+    assert '2026-12-25' in checks[1]['error']
 
 
 def test_tennis_output_checks_detect_zero_and_prop_collapse(tmp_path):
@@ -994,7 +994,7 @@ def test_tennis_output_checks_detect_zero_and_prop_collapse(tmp_path):
         CREATE TABLE player_match_history(match_date TEXT, source_provider TEXT, history_status TEXT);
         CREATE TABLE prop_tracker(match_date TEXT, result_status TEXT);
         INSERT INTO matches VALUES(1,'2026-12-15');
-        INSERT INTO match_results VALUES(1,'tennisexplorer',1);
+        INSERT INTO match_results VALUES(1,'composite',1);
         INSERT INTO player_match_history VALUES('2026-12-15','tennisexplorer','ACTIVE');
     ''')
     con.executemany('INSERT INTO prop_tracker VALUES (?, ?)',
@@ -1003,23 +1003,34 @@ def test_tennis_output_checks_detect_zero_and_prop_collapse(tmp_path):
     con.commit()
     con.close()
     checks = D.tennis_output_checks('2026-12-18', db, now=datetime.fromisoformat('2026-12-18T17:59:00+11:00').timestamp())
-    assert [row['status'] for row in checks] == ['dead', 'dead', 'dead']
+    assert [row['status'] for row in checks] == ['dead', 'dead']
 
     con = sqlite3.connect(db)
     con.execute("DELETE FROM prop_tracker WHERE match_date='2026-12-16'")
     con.commit()
     con.close()
     checks = D.tennis_output_checks('2026-12-18', db, now=datetime.fromisoformat('2026-12-18T17:59:00+11:00').timestamp())
-    assert [row['status'] for row in checks] == ['dormant', 'dormant', 'dormant']
-    assert '樣本不足' in checks[2]['error']
+    assert [row['status'] for row in checks] == ['dormant', 'dormant']
+
+    con = sqlite3.connect(db)
+    con.execute("INSERT INTO matches VALUES(2,'2026-12-16')")
+    con.execute("INSERT INTO match_results VALUES(2,'tennismylife',1)")
+    con.commit()
+    con.close()
+    assert D.tennis_output_checks('2026-12-18', db, now=datetime.fromisoformat('2026-12-18T17:59:00+11:00').timestamp())[0]['status'] == 'ok'
+    con = sqlite3.connect(db)
+    con.execute("DELETE FROM match_results WHERE match_id=2")
+    con.commit()
+    con.close()
+    assert '樣本不足' in checks[1]['error']
 
     con = sqlite3.connect(db)
     con.executemany('INSERT INTO prop_tracker VALUES (?, ?)', [('2026-12-16', 'PENDING')] * 19)
     con.commit()
     con.close()
     checks = D.tennis_output_checks('2026-12-18', db, now=datetime.fromisoformat('2026-12-18T17:59:00+11:00').timestamp())
-    assert [row['status'] for row in checks] == ['dead', 'dead', 'dormant']
-    assert '樣本不足' in checks[2]['error']
+    assert [row['status'] for row in checks] == ['dead', 'dormant']
+    assert '樣本不足' in checks[1]['error']
 
 
 def test_tennis_output_checks_sydney_settlement_boundary_and_warning(tmp_path):
@@ -1032,7 +1043,7 @@ def test_tennis_output_checks_sydney_settlement_boundary_and_warning(tmp_path):
         CREATE TABLE player_match_history(match_date TEXT, source_provider TEXT, history_status TEXT);
         CREATE TABLE prop_tracker(match_date TEXT, result_status TEXT);
         INSERT INTO matches VALUES(1,'2026-12-16');
-        INSERT INTO match_results VALUES(1,'tennisexplorer',1);
+        INSERT INTO match_results VALUES(1,'composite',1);
         INSERT INTO player_match_history VALUES('2026-12-16','tennisexplorer','ACTIVE');
     """)
     con.executemany('INSERT INTO prop_tracker VALUES (?, ?)',
@@ -1043,9 +1054,9 @@ def test_tennis_output_checks_sydney_settlement_boundary_and_warning(tmp_path):
     con.close()
     before = D.tennis_output_checks('2026-12-18', db, now=datetime.fromisoformat('2026-12-18T17:59:00+11:00').timestamp())
     after = D.tennis_output_checks('2026-12-18', db, now=datetime.fromisoformat('2026-12-18T22:00:00+11:00').timestamp())
-    assert before[2]['status'] == 'warn'
-    assert '2026-12-16' in before[2]['error']
-    assert [row['status'] for row in after] == ['dead', 'dead', 'dead']
+    assert before[1]['status'] == 'warn'
+    assert '2026-12-16' in before[1]['error']
+    assert [row['status'] for row in after] == ['dead', 'dead']
     assert all('2026-12-17' in row['error'] for row in after)
     rep = {'date': '2026-12-18', 'summary': {'dead_sources': 3, 'field_alerts': 0, 'stale_jobs': 0, 'dormant_domains': []},
            'sources': after, 'field_alerts': {}, 'stale_jobs': [], 'coverage_gaps': {}}

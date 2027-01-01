@@ -250,7 +250,9 @@ def record(conn, match_date: str, run_label: str, now: datetime | None = None,
         if arm.name == "pre_max20":
             arm_pool = [c for c in complete_pool if match_date < featured.ODDS_CAP_SINCE or c.odds < featured.ODDS_CAP]
         slots = featured.MAX_PER_DAY - len(existing)
-        picks = featured.choose([c for c in arm_candidates(arm, arm_pool) if c.prop_id not in used_props],
+        # 先過 arm 自己嘅篩選先去重：新編號價錢唔合 arm 條件時，舊編號仍然可以入選。
+        eligible = featured.one_listing_per_fixture(conn, arm_candidates(arm, arm_pool), taken)
+        picks = featured.choose([c for c in eligible if c.prop_id not in used_props],
                                 taken, slots if remaining is None else min(slots, remaining))
         rows = []
         for offset, c in enumerate(picks):

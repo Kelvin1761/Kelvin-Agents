@@ -18,7 +18,8 @@ sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE.parents[1]))
 import nba_daily_schedule as schedule  # noqa: E402
 
-SENT = {'ok': True, 'status': 'sent'}
+# 傳輸確認全部送達（共用三態 notify_once 只認呢種先當 sent）
+SENT = {'ok': True, 'status': 'sent', 'sent_parts': 1, 'total_parts': 1, 'sent_targets': 1}
 
 
 @pytest.fixture
@@ -117,8 +118,8 @@ def test_receipt_write_is_atomic_and_failure_does_not_raise(receipts, monkeypatc
 
 
 def test_failed_send_leaves_no_receipt_and_releases_lock(receipts, monkeypatch):
-    monkeypatch.setattr(schedule, 'send_message', lambda text, **kw: {'ok': False, 'status': 'failed'})
-    assert schedule.notify_once('k', 'x')['status'] == 'failed'
+    monkeypatch.setattr(schedule, 'send_message', lambda text, **kw: {'ok': False, 'status': 'rejected'})
+    assert schedule.notify_once('k', 'x')['status'] == 'rejected'
     assert not receipts.exists()
     with open(schedule._receipt_lock_path(receipts), 'a') as handle:
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)  # 已放鎖，即刻攞到
@@ -126,11 +127,12 @@ def test_failed_send_leaves_no_receipt_and_releases_lock(receipts, monkeypatch):
 
 
 def test_send_exception_releases_lock(receipts, monkeypatch):
+    """K221：傳輸 raise＝唔知送咗未 → pending（唔再 raise、唔自動重發），鎖照放。"""
     def boom(text, **kw):
         raise RuntimeError('transport')
     monkeypatch.setattr(schedule, 'send_message', boom)
-    with pytest.raises(RuntimeError):
-        schedule.notify_once('k', 'x')
+    result = schedule.notify_once('k', 'x')
+    assert result['ok'] is False and result['status'] == 'pending_unconfirmed'
     with open(schedule._receipt_lock_path(receipts), 'a') as handle:
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         fcntl.flock(handle, fcntl.LOCK_UN)

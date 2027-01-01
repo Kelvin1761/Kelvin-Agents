@@ -164,6 +164,27 @@ def choose(candidates: list[Candidate], already_featured_matches: set[int],
     return ranked[:slots_left]
 
 
+def relisted_match_ids(conn, match_ids) -> dict[int, set[int]]:
+    """莊家換咗賽事編號重新上架嘅同一場：同一對球員、賽日相差唔過一日嘅其他 match id（I589）。"""
+    found: dict[int, set[int]] = {}
+    for match_id in {int(m) for m in match_ids}:
+        found[match_id] = {int(r[0]) for r in conn.execute(
+            """SELECT other.id FROM matches this JOIN matches other ON other.id <> this.id
+               AND other.match_date BETWEEN date(this.match_date, '-1 day') AND date(this.match_date, '+1 day')
+               AND ((other.player_a_id = this.player_a_id AND other.player_b_id = this.player_b_id)
+                 OR (other.player_a_id = this.player_b_id AND other.player_b_id = this.player_a_id))
+               WHERE this.id = ?""", (match_id,))}
+    return found
+
+
+def one_listing_per_fixture(conn, pool: list[Candidate], taken: set[int]) -> list[Candidate]:
+    """同一場兩個編號只計一注：已揀過就唔再揀；同一轉兩個都喺度就用最新嗰個編號。"""
+    relisted = relisted_match_ids(conn, {c.match_id for c in pool})
+    in_pool = set(relisted)
+    return [c for c in pool if not relisted[c.match_id] & taken
+            and not any(other > c.match_id for other in relisted[c.match_id] & in_pool)]
+
+
 MIN_DATA_QUALITY = 0.65
 
 # Kelvin 2026-12-01：照發精選，但講清楚（EXP-20261201-04／-09）：引擎自己按市場擬合嘅模型權重近期 ≈ 0，
@@ -541,6 +562,7 @@ def record(conn, match_date: str, run_label: str, now: datetime | None = None,
         if match_date >= DATA_GATE_SINCE:
             pool = complete_candidates(pool)
     pool = rule_pool(conn, pool, match_date)
+    pool = one_listing_per_fixture(conn, pool, taken)
     cap = daily_cap(match_date)
     picks = choose([c for c in pool if c.prop_id not in used_props], taken,
                    None if cap is None else cap - len(existing))

@@ -6,6 +6,12 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
+def _isolated_notice_state(monkeypatch, tmp_path_factory):
+    """K221：notify_once 三態狀態檔（<控制根>/notify_once）每個測試各自一份，唔寫真控制根。"""
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path_factory.mktemp("control")))
+
+
+@pytest.fixture(autouse=True)
 def _block_external_connections(monkeypatch):
     original = socket.socket.connect
     original_resolve = socket.getaddrinfo

@@ -33,7 +33,7 @@ def _db():
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
     conn.execute("""CREATE TABLE matches (id INTEGER PRIMARY KEY, start_time_utc TEXT, fixture_status TEXT,
-                    source_provider TEXT, player_a_id INT, player_b_id INT)""")
+                    source_provider TEXT, player_a_id INT, player_b_id INT, match_date TEXT)""")
     conn.execute("""CREATE TABLE prop_tracker (id INTEGER PRIMARY KEY, match_id INT, match_date TEXT, market_key TEXT,
                     selection TEXT, match_label TEXT, feed_market_name TEXT, feed_selection_name TEXT,
                     decimal_odds REAL, edge REAL, ev REAL, model_prob_raw REAL, blended_prob REAL,
@@ -45,7 +45,7 @@ def _db():
 
 
 def _seed(conn, day, complete):
-    conn.execute("INSERT INTO matches VALUES (1, ?, 'ACTIVE', 'composite', 11, 12)", (f"{day}T10:00:00Z",))
+    conn.execute("INSERT INTO matches VALUES (1, ?, 'ACTIVE', 'composite', 11, 12, ?)", (f"{day}T10:00:00Z", day))
     profiles = {"11": prof(20), "12": prof(20 if complete else 2)}
     conn.execute("""INSERT INTO prop_tracker VALUES (1, 1, ?, 'first_set_winner', 'A', 'A v B', '', '', 1.9, 0.08, 0.1,
                     0.6, 0.6, ?, ?, ?, 1, 'PENDING', NULL)""", (day, ev(profiles), f"{day}T01:00:00Z", f"{day}T01:00:00Z"))

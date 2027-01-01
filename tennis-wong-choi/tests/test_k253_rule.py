@@ -102,6 +102,7 @@ def test_new_rule_has_no_daily_cap_but_older_days_keep_ten(db, monkeypatch, rule
 def test_record_takes_every_qualifier_across_passes(db, monkeypatch, rule):
     monkeypatch.setattr(F, "RULE", rule)
     monkeypatch.setattr(F, "main_tier", lambda *a: True)
+    db.execute("UPDATE matches SET match_date = date(match_date, '+' || (id * 3) || ' days')")  # 唔同日先係唔同場（I589）
     first = F.record(db, F.K253_SINCE, "21:00", pool=[cand(i, i) for i in range(1, 16)])
     more = F.record(db, F.K253_SINCE, "23:00", pool=[cand(i, i) for i in range(1, 19)])
     assert (len(first), len(more)) == (15, 3) and more[-1]["rank"] == 18
@@ -134,7 +135,7 @@ def mem():
     c = sqlite3.connect(":memory:")
     c.row_factory = sqlite3.Row
     c.execute("CREATE TABLE prop_tracker (id INTEGER PRIMARY KEY, result_status TEXT, actual_value REAL)")
-    c.execute("CREATE TABLE matches (id INTEGER PRIMARY KEY, player_a_id INTEGER, player_b_id INTEGER)")
+    c.execute("CREATE TABLE matches (id INTEGER PRIMARY KEY, player_a_id INTEGER, player_b_id INTEGER, match_date TEXT)")
     c.execute("CREATE TABLE match_results (id INTEGER PRIMARY KEY, match_id INTEGER, winner_player_id INTEGER, "
               "source_provider TEXT, score_json TEXT, created_at TEXT)")
     return c
@@ -159,7 +160,7 @@ def test_stopped_arms_write_nothing_from_k253_day(mem):
 def _cap3_rows(conn, n, *, pending=0, disputed=()):
     S.ensure_schema(conn)
     for i in range(1, n + pending + 1):
-        conn.execute("INSERT INTO matches VALUES (?, 1, 2)", (1000 + i,))
+        conn.execute("INSERT INTO matches VALUES (?, 1, 2, NULL)", (1000 + i,))
         conn.execute("INSERT INTO prop_tracker VALUES (?, ?, NULL)", (1000 + i, "WON" if i <= n else "PENDING"))
         conn.execute("INSERT INTO featured_shadow_picks (arm, prop_id, match_id, match_date, rank, run_label, market_key, "
                      "selection, start_time_utc, odds, featured_at) VALUES ('cap3', ?, ?, '2026-11-07', ?, '21:00', 'k', "

@@ -665,13 +665,13 @@ class NbaDailyScheduleTests(unittest.TestCase):
             with mock.patch.object(schedule, "NOTIFICATION_STATE", state_path), mock.patch.object(
                 schedule,
                 "send_message",
-                return_value={"ok": True, "status": "sent"},
+                return_value={"ok": True, "status": "sent", "sent_parts": 1, "total_parts": 1, "sent_targets": 1},
             ) as send:
                 first = schedule.notify_once("same-key", "hello", audience="content")
                 second = schedule.notify_once("same-key", "hello", audience="content")
             self.assertEqual(first["status"], "sent")
             self.assertEqual(second["status"], "duplicate_skipped")
-            send.assert_called_once_with("hello", audience="content")
+            send.assert_called_once_with("hello", audience="content", dry_run=False, retry_on_uncertain=False)
 
     def test_postgame_message_excludes_unresolved_legs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

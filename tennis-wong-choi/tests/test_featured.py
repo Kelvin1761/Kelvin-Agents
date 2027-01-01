@@ -47,6 +47,7 @@ def test_top_up_only_adds_new_matches():
 def conn():
     c = sqlite3.connect(":memory:")
     c.row_factory = sqlite3.Row
+    c.execute("CREATE TABLE IF NOT EXISTS matches (id INTEGER PRIMARY KEY, match_date TEXT, player_a_id INTEGER, player_b_id INTEGER)")
     c.execute("CREATE TABLE prop_tracker (id INTEGER PRIMARY KEY, result_status TEXT, actual_value REAL)")
     return c
 
@@ -124,3 +125,25 @@ def test_settled_by_day_feeds_the_roi_board_per_match_date():
         "2026-11-05": {"bets": 2, "hits": 1, "stake": 2.0, "pnl": -0.1},
         "2026-11-06": {"bets": 1, "hits": 1, "stake": 1.0, "pnl": 1.2},
     }
+
+
+def _features(conn, monkeypatch, ids, day, label):
+    monkeypatch.setattr(F, "RULE", F.PRE_MAX20_RULE)
+    monkeypatch.setattr(F, "candidates", lambda c, d, n: [cand(1000 + i, i, 0.2) for i in ids])
+    return [r["match_id"] for r in F.record(conn, day, label, datetime(2026, 11, 6, 10, tzinfo=timezone.utc))]
+
+
+def test_relisted_event_id_is_one_bet_across_passes_and_midnight(conn, monkeypatch):
+    """I589：Parry 對 Raducanu 27968 → 27991，莊家換編號，同一場揀咗兩注。"""
+    conn.executemany("INSERT INTO matches VALUES (?,?,?,?)", [
+        (11, "2026-11-07", 1, 2), (22, "2026-11-07", 2, 1), (33, "2026-11-08", 1, 2),
+        (44, "2026-11-09", 1, 2), (55, "2026-11-07", 1, 3)])
+    assert _features(conn, monkeypatch, [11], "2026-11-07", "18:00") == [11]
+    assert _features(conn, monkeypatch, [22, 55], "2026-11-07", "21:00") == [55]
+    assert _features(conn, monkeypatch, [33], "2026-11-08", "18:00") == []
+    assert _features(conn, monkeypatch, [44], "2026-11-09", "18:00") == [44]  # 兩日後真係再打一場
+
+
+def test_two_listings_in_one_pass_use_the_newest(conn, monkeypatch):
+    conn.executemany("INSERT INTO matches VALUES (?,?,?,?)", [(11, "2026-11-07", 1, 2), (22, "2026-11-07", 1, 2)])
+    assert _features(conn, monkeypatch, [11, 22], "2026-11-07", "21:00") == [22]

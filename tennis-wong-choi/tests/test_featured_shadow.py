@@ -21,7 +21,7 @@ def conn():
     c = sqlite3.connect(":memory:")
     c.row_factory = sqlite3.Row
     c.execute("CREATE TABLE prop_tracker (id INTEGER PRIMARY KEY, result_status TEXT, actual_value REAL)")
-    c.execute("CREATE TABLE matches (id INTEGER PRIMARY KEY, player_a_id INTEGER, player_b_id INTEGER)")
+    c.execute("CREATE TABLE matches (id INTEGER PRIMARY KEY, player_a_id INTEGER, player_b_id INTEGER, match_date TEXT)")
     c.execute("CREATE TABLE match_results (id INTEGER PRIMARY KEY, match_id INTEGER, winner_player_id INTEGER, "
               "source_provider TEXT, score_json TEXT, created_at TEXT)")
     return c
@@ -34,6 +34,15 @@ def test_cap3_drops_long_prices_and_takes_next_best_in_match(conn):
     pool = [cand(1, 1, 0.40, odds=3.0), cand(2, 1, 0.10, odds=1.8), cand(3, 2, 0.30, odds=4.5)]
     added = S.record(conn, "2026-11-07", "21:00", NOW, candidates=pool)["cap3"]
     assert [r["prop_id"] for r in added] == [2]  # 3.0 itself is excluded; match 2 has nothing under 3
+
+
+def test_relisted_fixture_is_deduplicated_after_arm_filter(conn):
+    """I589：同一場兩個編號只計一注；新編號賠率過唔到 cap3 時，舊編號仍然可以入選。"""
+    conn.executemany("INSERT INTO matches VALUES (?, 1, 2, '2026-11-07')", [(11,), (22,)])
+    added = S.record(conn, "2026-11-07", "21:00", NOW, candidates=[cand(1, 11, 0.2, odds=2.9), cand(2, 22, 0.2, odds=3.1)])
+    assert [r["match_id"] for r in added["cap3"]] == [11]
+    again = S.record(conn, "2026-11-07", "23:00", NOW, candidates=[cand(3, 22, 0.2, odds=2.5)])
+    assert again["cap3"] == []
 
 
 def test_shadow_is_independent_of_real_featured_and_frozen(conn):
@@ -753,7 +762,7 @@ def _disputed_db(conn, shadow_n):
     F.ensure_schema(conn)
     S.ensure_schema(conn)
     day = "2026-11-07"
-    conn.executemany("INSERT INTO matches VALUES (?, 1, 2)", [(i,) for i in range(1, shadow_n + 1)])
+    conn.executemany("INSERT INTO matches VALUES (?, 1, 2, NULL)", [(i,) for i in range(1, shadow_n + 1)])
     for m in DISPUTED:
         conn.execute("INSERT INTO match_results (match_id, winner_player_id, source_provider) VALUES (?, 1, 'a')", (m,))
         conn.execute("INSERT INTO match_results (match_id, winner_player_id, source_provider) VALUES (?, 2, 'b')", (m,))
