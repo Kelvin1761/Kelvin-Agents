@@ -7,6 +7,7 @@ export WC_BENTER_KV_PUSH=1
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
 CONTROL_PLANE="$REPO_ROOT/.agents/skills/shared_wong_choi/control_plane.py"
+NETWORK_READINESS="$REPO_ROOT/.agents/skills/shared_wong_choi/network_readiness.py"
 MODE="${1:-watch}"
 [ "$#" -gt 0 ] && shift
 
@@ -22,6 +23,16 @@ if [ "$MODE" = "live" ]; then
   [ -f "$NOTIFY_ENV" ] && source "$NOTIFY_ENV"
   export PYTHONPATH="$REPO_ROOT${PYTHONPATH:+:$PYTHONPATH}"
   exec "$PY" "$SCRIPT_DIR/hkjc_live_results.py" "$@"
+fi
+
+# 睡醒即開工可能 Wi-Fi／DNS 未就緒；先喺未揸更新鎖同排程鎖之前等網絡就緒（退避休眠共 5 分 45 秒，未計 DNS 查詢耗時）。
+# 重定向 stdout 去 stderr，免得預檢訊息更新 launchd-*.log 令 job_freshness 誤判輸出新鮮。
+# 超時照開工，保留原有重試同 fail-closed 行為；`live` 每分鐘跑一次，已經喺上面提前跳出。
+if ! "$PY" "$NETWORK_READINESS" \
+    --host github.com \
+    --host wongchoi-dashboard.pages.dev \
+    --host racing.hkjc.com >&2; then
+  echo "⚠️ 網絡 readiness 等候完仍未齊；照開工，遠端步驟會按原有安全規則重試／fail closed" >&2
 fi
 
 # Pull the shared scheduler worktree forward before starting.  Failure is

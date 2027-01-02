@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from tennis_wc.model import ml_alone
+from tennis_wc.model import ml_alone, past_odds
 from tennis_wc.model.features.elo import elo_probability
 
 
@@ -383,6 +383,18 @@ def predict_match_probability(feature_snapshot: dict) -> dict:
         if ml["used"]:
             ml["formula_probability"] = probability_a
             probability_a = ml["probability"]
+        if past_odds.enabled():
+            # EXP-20270102-17 試上線（D39）：A 用咗而且喺範圍內，混合就係正式勝率；ml_alone.probability 照記 A 本身
+            if ml["used"]:
+                level = (feature_snapshot.get("match_context") or {}).get("level")
+                po = past_odds.apply(ml["logit"], feature_snapshot.get("past_odds_inputs"),
+                                     feature_snapshot.get("ml_alone_inputs"), level.get("value") if isinstance(level, dict) else level)
+                po["base_probability"] = ml["probability"]
+                probability_a = po["probability"]
+            else:
+                po = {"experiment": past_odds.EXPERIMENT, "used": False,
+                      "reason": f"機器學習 A 未用（{ml.get('reason')}），冇 A logit 唔套用"}
+            versions["past_odds"] = po
         versions["ml_alone"] = ml
     active_components = [component for component in components if _is_active_component(component)]
     total_weight = sum(component.weight for component in active_components)

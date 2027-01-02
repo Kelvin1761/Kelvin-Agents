@@ -22,6 +22,7 @@ from __future__ import annotations
 import math
 import json
 import random
+import sqlite3
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -447,6 +448,21 @@ def _prediction_allowed(conn, match_id, evidence_json, rule) -> bool:
     row = conn.execute("SELECT pricing_json FROM predictions WHERE id=? AND match_id=?",
                        (prediction_id, match_id)).fetchone()
     return row is not None and prediction_allowed(row[0])
+
+
+def past_odds_used(conn, frozen_evidence_json) -> bool:
+    """呢注封存時用嗰份預測，正式勝率有冇加過往賠率實力（EXP-20270102-17）；讀唔到當冇。標籤用。"""
+    from tennis_wc.model.past_odds import used_in
+    from tennis_wc.store.evidence import read_evidence
+    try:
+        prop = (json.loads(frozen_evidence_json or "{}") or {}).get("prop") or {}
+        prediction_id = (read_evidence(prop.get("pricing_evidence_json")) or {}).get("match_prediction_id")
+        if prediction_id is None:
+            return False
+        row = conn.execute("SELECT pricing_json FROM predictions WHERE id=?", (prediction_id,)).fetchone()
+    except (AttributeError, TypeError, ValueError, sqlite3.Error):
+        return False
+    return row is not None and used_in(row[0])
 
 
 def _priced_under_v2(conn, match_id, evidence_json) -> bool:
@@ -893,6 +909,8 @@ def _pick_lines(picks: list[dict]) -> list[str]:
             f"• Sportsbet：{market} → {choice}",
             f"• 凍結價 {float(p['odds']):.2f}｜1 注",
         ]
+        if p.get("past_odds_used"):
+            lines.append("• 勝率加咗過往賠率實力（試上線）")
         quote = p.get("visible_price") or {}
         if quote.get("status") == "visible":
             lines.append(f"• 最新可見價 {quote['odds']:.2f}（{quote['captured_at']}）")
@@ -962,6 +980,10 @@ def telegram_message(match_date: str, picks: list[dict], *, kind: str, perf: dic
     from tennis_wc.model import ml_alone
     if ml_alone.active():
         head.append(f"{ml_alone.LABEL}（只代表機率準咗，未證明贏莊家）")
+    from tennis_wc.model import past_odds
+    mixed = sum(bool(p.get("past_odds_used")) for p in picks)
+    if mixed and past_odds.active():       # 只有真係用咗嘅注先標，唔會全卡都話已套用
+        head.append(f"{past_odds.LABEL}：{mixed} 注勝率有用（只限男子主巡迴賽；其餘照用 A；仍輸市場；紙上）")
     footer = ["", _progress_line(perf, gated_perf), MODEL_EDGE_NOTICE,
               "未證實賺錢，只係紙上前向測試，唔好落真錢。" if verdict is None
               else f"前向判決：{verdict}（落唔落真錢由 Kelvin 決定）"]

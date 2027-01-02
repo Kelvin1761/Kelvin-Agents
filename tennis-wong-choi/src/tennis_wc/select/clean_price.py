@@ -203,6 +203,7 @@ def clean_prematch_prices(conn, since: str, until: str | None = None, *, bookmak
         if reason:
             dropped[reason] += 1
             continue
+        # members：同一場串連埋嘅全部編號（過往賠率實力要靠佢排走今場，唔理首價屬邊日）
         prices[match_id] = {'odds_id': odds['odds_id'], 'a': a, 'b': b, 'p_market': (1 / a) / (1 / a + 1 / b),
-                            'fetched_at': odds['fetched_at'], 'start': start.isoformat()}
+                            'fetched_at': odds['fetched_at'], 'start': start.isoformat(), 'members': sorted(ids)}
     return prices, dropped

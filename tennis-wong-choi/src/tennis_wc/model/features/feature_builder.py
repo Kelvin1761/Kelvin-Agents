@@ -545,6 +545,7 @@ def assemble_match_feature_snapshot(match_id: int, *, persist_derived: bool = Fa
             match["player_a_id"], match["player_b_id"], context, as_of_date)
         snapshot["ml_alone_inputs"] = _ml_alone_inputs(match_dict, context, as_of_date, as_of=as_of,
                                                       snapshot=snapshot, ranking_reader=ranking_reader)
+        snapshot["past_odds_inputs"] = _past_odds_inputs(conn, match_dict, context, snapshot, as_of)
     snapshot["provenance"] = {
         "match_raw_response_id": match["raw_response_id"],
         "tournament_raw_response_id": tournament_level["raw_response_id"],
@@ -624,6 +625,25 @@ def _ml_alone_inputs(match: dict, context: dict, as_of_date, *, as_of: str | Non
         return {**(row if row is not None else {"missing": "冇開波前 v2 評分"}), "surface_source": source}
     except Exception as exc:  # noqa: BLE001 - 一場砌唔到唔可以影響其他場同正式 card
         return {"missing": f"{type(exc).__name__}: {exc}"}
+
+
+def _past_odds_inputs(conn, match: dict, context: dict, snapshot: dict, as_of: str) -> dict | None:
+    """過往賠率實力（EXP-20270102-17）輸入：同 ml_alone_inputs 同一個 as_of。停用 = None；
+    出錯寫原因（past_odds.inputs 自己接住），只影響呢場（照用 A）。"""
+    from tennis_wc.model import past_odds
+    if not past_odds.active():
+        return None
+    tournament = context.get("tournament")
+    tournament = tournament.get("value") if isinstance(tournament, dict) else tournament
+    names = [str((snapshot or {}).get(k, {}).get("name") or "") for k in ("player_a", "player_b")]
+    if is_doubles_competition(tournament) or any("/" in n for n in names):
+        return {"x": None, "n_a": 0, "n_b": 0, "reason": "雙打唔用"}
+    level = context.get("level")
+    raw_round = match.get("round")      # 原始輪次：大滿貫／1000 資格賽靠佢擋（A 嘅 tier 分唔到）
+    why = past_odds.scope((snapshot or {}).get("ml_alone_inputs"), level.get("value") if isinstance(level, dict) else level, raw_round)
+    if why:                             # 範圍外（女子、挑戰賽、資格賽…）唔使掃庫
+        return {"x": None, "n_a": 0, "n_b": 0, "reason": why, "round": raw_round}
+    return {**past_odds.inputs(conn, match, match["match_date"], as_of), "round": raw_round}
 
 
 def build_match_feature_snapshot(match_id: int) -> dict:

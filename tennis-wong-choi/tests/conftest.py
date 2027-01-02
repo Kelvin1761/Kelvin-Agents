@@ -112,3 +112,5 @@ def _pin_elo_version(monkeypatch):
     monkeypatch.setattr(featured, "RULE", featured.MAX20_RULE)
     # 機器學習勝率（EXP-20261227-02）測試預設閂；新行為由測試自己明確開
     monkeypatch.setenv("TENNIS_ML_ALONE", "0")
+    # 過往賠率實力（EXP-20270102-17）同樣預設閂：係數已填，唔閂就會入晒其他測試嘅定價同監察
+    monkeypatch.setenv("TENNIS_PAST_ODDS", "0")

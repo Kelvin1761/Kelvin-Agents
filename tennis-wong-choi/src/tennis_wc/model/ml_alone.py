@@ -57,12 +57,17 @@ def _wta_stale(inputs) -> bool:
 
 
 def prediction_allowed(pricing_json) -> bool:
-    """撤回後（或者女子賽停用後）唔再用舊 A 預測做新價；已封存紀錄不變。"""
+    """撤回後（或者女子賽停用後）唔再用舊 A 預測做新價；已封存紀錄不變。
+    過往賠率實力（EXP-20270102-17）撤回（開關閂／係數停用）之後，用咗混合嘅舊預測一樣唔准再用。"""
     on = active()
     try:
         payload = json.loads(pricing_json)
-        if not (payload["pricing"]["model"].get("ml_alone") or {}).get("used", False):
+        model = payload["pricing"]["model"]
+        if not (model.get("ml_alone") or {}).get("used", False):
             return True
+        from tennis_wc.model import past_odds
+        if (model.get("past_odds") or {}).get("used") and not past_odds.active():
+            return False
         return on and not _wta_stale((payload.get("feature_snapshot") or {}).get("ml_alone_inputs") or {})
     except (TypeError, ValueError, KeyError, AttributeError):
         return on

@@ -1541,9 +1541,10 @@ def _merge_sports_feed(cached, fresh, today=None):
             tennis['tracking'] = copy.deepcopy(previous)
             tennis['tracking']['status'] = 'stale'
             # 可以沿用舊注，但試行標籤要由今次匯出確認。
-            tennis['tracking'].pop('ml_alone_trial', None)
-            if (current or {}).get('ml_alone_trial'):
-                tennis['tracking']['ml_alone_trial'] = copy.deepcopy(current['ml_alone_trial'])
+            for trial in ('ml_alone_trial', 'past_odds_trial'):
+                tennis['tracking'].pop(trial, None)
+                if (current or {}).get(trial):
+                    tennis['tracking'][trial] = copy.deepcopy(current[trial])
     return merged
 
 

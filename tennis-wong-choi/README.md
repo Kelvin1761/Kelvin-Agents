@@ -44,6 +44,11 @@ replay (`docs/experiments/patches/tennis_rebuild/`).
 - 退回：環境變數 `TENNIS_ML_ALONE=0`。
 - 模型用到 2025-12-17，年度凍結實測最長 399 日，2027-01-21 前要重新凍結。387 場程式一致性核對最大 logit 差係 0，歷史賽前入庫時點仍未證實。
   **未證明贏到莊家**。淡季冇有效 A 精選對照。K253 首 250 注嘅 ROI 量度成套揀注規則嘅表現；A 對精選回報嘅獨立影響仍然未知。A 沿用該賽日嘅精選規則。查某注有冇用 A，跟封存嘅 `match_prediction_id` 睇預測嘅 `pricing.model.ml_alone.used`。
+- 過往賠率實力（EXP-20270102-17，Kelvin D39，`model/past_odds.py`，試上線、紙上）：A 用咗而且係男子 ATP 主巡迴賽／大滿貫先套用 z = a·z_A + b·x，結果就係正式勝率；
+  x 只用比賽日早過今場、快照早過決定時間嘅乾淨賽前價（`select/clean_price.py`），今場所屬成組編號（同一 event ID 串、supersedes 串、同對球員同賽事或 14 日內）嘅價唔理掛喺邊日都排走。
+  挑戰賽、UNKNOWN、團體賽、所有資格賽（連大滿貫／ATP 1000，用 `round_labels.draw_round` 判）、女子賽（A 停用；將來 A 重開都要另外重驗，`WTA_ENABLED`）、雙方各 <3 場、係數檔（`model/resources/past_odds_coef.json`）未齊 → 照用 A，`pricing.model.past_odds.reason` 寫明。
+  係數 a=0.49175、b=0.49399（EXP-20270102-19 記錄，2023-04～2024-12 共 5,335 場），固定唔再調。實力索引只用正式球員編號，唔夾巡迴賽（研究版用巡迴賽＋書價縮寫名）。
+  `ml_alone.probability` 照記 A 本身。撤回監察 `select/past_odds_forward.py`（600／1,500 場）；退回：`TENNIS_PAST_ODDS=0`。2024 年 −0.0041 [−0.0079, −0.0007]；自己價 433 場未見改善；仍輸市場。
 
 ## Commands
 

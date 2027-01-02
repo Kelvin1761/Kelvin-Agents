@@ -373,6 +373,12 @@ def export_tennis_tracking(db_path, log_dir=None):
             featured_rows = _rows(c, "featured_picks") or []
             from tennis_wc.select.visible_price import visible_price
             predictions = _match_predictions(c, [f.get("match_id") for f in featured_rows])
+            try:
+                from tennis_wc.model import past_odds
+                from tennis_wc.select import featured as featured_module
+                featured_module = featured_module if past_odds.active() else None
+            except (ImportError, AttributeError):
+                featured_module = None
             for f in featured_rows:
                 base = prop_by_id.get(f.get("prop_id"), {})
                 status = str(base.get("result_status") or "PENDING").upper()
@@ -422,6 +428,9 @@ def export_tennis_tracking(db_path, log_dir=None):
                 prediction = (_prediction_at(predictions.get(f.get("match_id")), f.get("featured_at"))
                               if not frozen_prop else None)
                 record["reasons"] = pick_reasons(f, identity, match, players, prediction, None)
+                # EXP-20270102-17：封存嗰份預測真係用咗混合先標（只標呢注）
+                if featured_module is not None and featured_module.past_odds_used(c, f.get("frozen_evidence_json")):
+                    record["past_odds"] = True
                 records.append(record)
             props = {r["id"]: r for r in sources["prop_tracker"] or []}
             for r in sources["prop_live_bets"] or []:
@@ -440,6 +449,9 @@ def export_tennis_tracking(db_path, log_dir=None):
             ids = [r["id"] for r in records]
             if len(ids) != len(set(ids)):
                 raise ValueError("duplicate_tennis_tracking_identity")
+            mixed = sum(bool(r.get("past_odds")) for r in records)
+            if mixed:          # 標籤文字；逐注標記同「呢頁幾多注」由頁面按當頁精選數（覆核甲 1）
+                result["past_odds_trial"] = {"label": past_odds.LABEL, "tooltip": past_odds.TOOLTIP, "picks": mixed}
             try:
                 result["shadow_arms"] = _shadow_arms(c, log_dir)
             except sqlite3.Error:

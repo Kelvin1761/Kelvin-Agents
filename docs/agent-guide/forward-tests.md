@@ -15,7 +15,7 @@
   夠 1,000 場**而且**夠 10 個賽日先判一次並凍結（未齊就繼續收，唔通知）；頭馬 log-loss 差 95% 上界 <0 兼同版本歷史重跑同向先建議撤回、下界 >0 留低、跨零維持現狀（2026-12-29 版）。計法 `au_daily_auto/au_model_blend_forward.py`。
 
 - **Tennis**：每日覆盤後由 `tennis_wc/publish/telegram.py` 嘅 `forward_milestone` 檢查 K253 精選、實力分同機器學習勝率。
-  三個監察共用 `data/logs/featured-forward-state.json`，各自按下面嘅判決點凍結同通知。原精選測試（EXP-20261105-10）已停。
+  四個監察共用 `data/logs/featured-forward-state.json`，各自按下面嘅判決點凍結同通知。原精選測試（EXP-20261105-10）已停。
   新開 tennis forward 測試要喺同一處加。精選 shadow arm（紙上、唔發、唔上板）登記喺 `tennis_wc/select/featured_shadow.py` 嘅 `ARMS`，
   由 `shadow_forward_milestones` 推（現有 `cap3`：賠率 <3.0，EXP-20261116-14；`no_game_hcp`：剔走全場讓局，EXP-20261120-51；`max_disagree20`：唔揀模型同市場差距 >20pp，EXP-20261125-10）。Tennis 投注推送只有精選（**23:00 主 card**，包 21:00 靜靜揀咗嗰批；09:00 補充；Kelvin 2026-11-20 由 21:00 改）。
   **K253 執屋（Kelvin 2026-12-28 批）**：精選揀注規則合成一條（`featured.rule_pool`；新規則名 `featured-k253-v1`，由零計，加「只做巡迴賽／WTA125／挑戰賽」，其餘門檻數值不變；每日 10 注上限喺開始收數之前取消，合資格全出，Kelvin 2026-12-28、K256）。
@@ -23,6 +23,7 @@
   shadow arm `no_odds_cap`、`no_game_hcp`、`max_disagree20`、`no_data_gate` 由 `featured.K253_SINCE` 起停收新注（`ShadowArm.stopped_since`；紀錄、已凍結判決保留，總板標「已停」）；
   `cap3` 剔爭議賽果後「已結算＋未結算」夠 250 就停收（`stop_after`），250 判完唔會再判 600。終判保留同期舊規則數字，只有生效後曾讀唔到凍結狀態嘅輪次先會報缺輪。保留 `pre_max20`（舊現役規則撤回對照）、`elo_v2` 同最早價走勢。
   **機器學習勝率撤回監察**（EXP-20261227-02 A，總板 id `ml_alone`）由 `select/ml_forward.py` 計。只計實際用 A 嘅賽前預測，夠 3,000 場同最少 20 個賽日先凍結一次。A 減舊公式每場 log-loss 嘅 95% CI 下界 >0 就建議撤回，否則維持試上線；`forward_milestone` 通知 Kelvin。
+  **過往賠率實力撤回監察**（EXP-20270102-17，Kelvin D39 批，總板 id `past_odds`）由 `select/past_odds_forward.py` 計，結構同上面一樣（共用 `elo_forward.comparison`）。混合係正式勝率（賽局、盤數等衍生定價跟住用），只用喺男子 ATP 主巡迴賽同大滿貫（挑戰賽、UNKNOWN、團體賽、所有資格賽（連大滿貫／ATP 1000，按原始輪次 `round_labels.draw_round` 判）、女子賽、雙方未各有 3 場照用 A，`pricing.model.past_odds.reason` 寫明）。只計混合真係用咗（`past_odds.used`）而且就係 `player_a_probability` 嘅賽前預測：混合（`past_odds.probability`）減 A 本身（`ml_alone.probability`）每場 log-loss；首次夠 600 場兼最少 20 個比賽日判一次、1,500 場再判一次。95% CI 下界 >0 建議撤回，跨零維持試上線。`ml_alone` 監察讀 `ml_alone.probability`（A 本身）、`elo_v2` 監察讀 `ml_alone.formula_probability`，兩個比較對象不變。係數缺、開關閂或者 A 停用（`TENNIS_ML_ALONE=0`），監察唔跑、亦唔砌輸入。撤回＝`TENNIS_PAST_ODDS=0` 或者清空 `model/resources/past_odds_coef.json`；之後 `ml_alone.prediction_allowed` 對 `past_odds.used` 嘅舊預測回傳假，唔准再用嚟定新價。
   `pre_max20` 只計完整配對日，600／2,500 注各凍結一次。現役減舊規則 ROI 嘅賽日 bootstrap 95% CI 上界 < 0 先建議撤回；包含零或計唔到 CI 就保留，已凍結判決照錄。
   UTR／ITF 唔再抓逐場盤口頁、唔再定價（`ingest_odds.tier_policy`；級別未明照抓兼報警），列表頁同賽果照入庫。
   **歷史回看限制（總指揮覆核，2026-12-28）**：12-01 至 12-21 共 0／21 日可完整重播：12-01 冇輪次紀錄（涉及 7 注）；12-02 至 12-21 價格版本缺失或晚於輪次。舊精選 107 注有 29 注不合新限制（差距 28、賠率 3，有重疊）；餘下 78 注中 74 注已結算，事後 ROI +9.5%［−12.1%, +30.3%］。區間跨零，亦不代表新規則實際選注。

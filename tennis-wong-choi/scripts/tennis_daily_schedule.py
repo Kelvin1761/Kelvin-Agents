@@ -195,11 +195,13 @@ def disk_headroom(db_path: Path | None = None) -> dict:
 def preflight() -> None:
     from tennis_wc.config import get_settings
     from tennis_wc.store.migrations import init_db
-    from tennis_wc.diagnostics import run_network_check
+    from tennis_wc.diagnostics import format_network_failure, run_network_check
 
-    diagnosis = run_network_check().get("diagnosis")
-    if diagnosis != "network_ready":
-        raise TemporaryDataUnavailable(f"live network preflight failed ({diagnosis})")
+    check = run_network_check()
+    if check.get("diagnosis") != "network_ready":
+        raise TemporaryDataUnavailable(
+            f"live network preflight failed ({format_network_failure(check)})"
+        )
     settings = get_settings()
     mock = [name for name in ("tennis_provider", "odds_provider")
             if str(getattr(settings, name) or "mock").lower() == "mock"]
