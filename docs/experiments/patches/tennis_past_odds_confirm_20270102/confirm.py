@@ -8,8 +8,11 @@ import argparse
 import collections
 import csv
 import datetime as dt
+import hashlib
 import importlib.util
+import json
 import math
+import os
 import sys
 from contextlib import closing
 from pathlib import Path
@@ -21,6 +24,7 @@ ROOT = HERE.parents[3]
 for p in (ROOT / "tennis-wong-choi/src", HERE.parent / "tennis_market_20270101"):
     sys.path.insert(0, str(p))
 K, MIN_PRIOR, MIN_TRAIN, GAP = 0.5, 3, 600, 14
+MAX_CONFLICT = 0.005                       # 書價同封存賽果矛盾嘅場一律剔走；多過呢個比例＝資料無效
 END = {"dev2023": "2023-12-31", "final2024": "2024-12-31"}
 
 
@@ -40,7 +44,15 @@ def clipped(path, columns, lo, hi):
                 yield {k: r[k] for k in columns}
 
 
+def full_names(sources, raw, keys):
+    """實力索引用書價完整縮寫（唔用得首字母嘅配對 key，免得兩位 Wang X 撞埋），次序跟 identity.names。"""
+    by = {sources.name_key(str(raw[c] or ""), True): " ".join(str(raw[c] or "").casefold().split()).rstrip(".")
+          for c in ("Winner", "Loser")}
+    return tuple(by[k] for k in keys) if len(by) == 2 else None
+
+
 def load_books(sources, root, end):
+    """回傳 [(BookRow, 完整縮寫)]。"""
     from openpyxl import load_workbook
     rows = []
     for year in range(2022, int(end[:4]) + 1):
@@ -48,7 +60,7 @@ def load_books(sources, root, end):
             wb = load_workbook(sources.book_path(Path(root), tour, year), read_only=True, data_only=True)
             try:
                 it = wb.active.values
-                head, season = next(it), []
+                head, season, names = next(it), [], []
                 for v in it:
                     raw = dict(zip(head, v))
                     d = raw.get("Date")
@@ -60,8 +72,9 @@ def load_books(sources, root, end):
                     if not "2021-12-20" <= d.isoformat() <= end:
                         raise SystemExit(f"書價窗外日期 {d}")
                     season.append(sources.book_row(raw, tour, score=True))
+                    names.append(full_names(sources, raw, season[-1].identity.names))
                 sources.resolve_draws(season)
-                rows += season
+                rows += zip(season, names)
             finally:
                 wb.close()
     return rows
@@ -74,45 +87,55 @@ def ci(v, groups, reps=4000, seed=20270102):
     return (float(v.mean()), *map(float, np.percentile(s[j].sum(1) / n[j].sum(1), [2.5, 97.5])))
 
 
-def evaluate(rows, year, run):
-    """rows：date,y,a,m,x(已有 ≥3 場),n,tour,event；逐月擬合，只計 year。"""
+def evaluate(rows, year, run, complete=True):
+    """逐月擬合，只計 year。應計分集合先定好；有任何非有限值即停，唔會靜靜剔走。
+    complete=False 只准開發期用：訓練未夠嘅頭幾個月唔計。"""
     day = np.array([r["date"] for r in rows])
+    played = np.array([max(r["date"], r["book_day"]) for r in rows])
     month = np.array([d[:7] for d in day])
     a, m, x, y = (np.array([float(r[c]) for r in rows]) for c in ("a", "m", "x", "y"))
     ok = np.array([r["n"] >= MIN_PRIOR for r in rows])
-    za, zb = np.full(len(y), np.nan), np.full(len(y), np.nan)
-    for mo in sorted({q for q in month if q[:4] == year}):
-        cut = (dt.date.fromisoformat(mo + "-01") - dt.timedelta(GAP)).isoformat()
-        tr, te = ok & (day < cut), ok & (month == mo)
-        if tr.sum() < MIN_TRAIN or not te.any():
+    if not (np.isfinite(np.c_[a, m, x]).all() and np.isin(y, (0, 1)).all()):
+        raise SystemExit("輸入有非有限值或者賽果唔係 0/1")
+    za, zb, t = np.full(len(y), np.nan), np.full(len(y), np.nan), ok & (np.char.startswith(month, year))
+    for mo in sorted(set(month[t])):
+        first = dt.date.fromisoformat(mo + "-01")
+        # 開始日早 14 日；兼且實際比賽日要早過測試月最早可能比賽日（書價可以早過開始日一日）
+        tr = ok & (day < (first - dt.timedelta(GAP)).isoformat()) & (played < (first - dt.timedelta(1)).isoformat())
+        te = t & (month == mo)
+        if tr.sum() < MIN_TRAIN:
+            if complete:
+                raise SystemExit(f"{mo} 訓練場數不足")
+            t &= month != mo
             continue
         za[te] = a[te] * run.fit(a[tr, None], y[tr])[0]
         zb[te] = np.c_[a, x][te] @ run.fit(np.c_[a, x][tr], y[tr])
-    t = np.isfinite(zb)
-    L = {"A": run.loss(a, y), "A縮放": run.loss(za, y), "混合": run.loss(zb, y), "市場": run.loss(m, y)}
-    tour = np.array([r["tour"] for r in rows])
-    event = np.array([f"{r['tour']}|{r['event']}|{r['date'][:4]}" for r in rows])
-    out = {"n": int(t.sum()), "paired": int((np.char.startswith(day, year)).sum()),
-           "loss": {k: float(v[t].mean()) for k, v in L.items()}}
+    if not t.any() or not np.isfinite(np.c_[za, zb][t]).all():
+        raise SystemExit("應計分場次有缺預測")
+    L = {"A": run.loss(a[t], y[t]), "A縮放": run.loss(za[t], y[t]), "混合": run.loss(zb[t], y[t]),
+         "市場": run.loss(m[t], y[t])}
+    tour, day = np.array([r["tour"] for r in rows])[t], day[t]
+    event = np.array([f"{r['tour']}|{r['event']}|{r['date'][:4]}" for r in rows])[t]
+    out = {"計分": int(t.sum()), "合資格但唔夠過往價": int((~ok & np.char.startswith(month, year)).sum()),
+           "loss": {k: float(v.mean()) for k, v in L.items()}}
     for p, q in (("混合", "A縮放"), ("混合", "A"), ("混合", "市場"), ("A", "市場")):
         d = L[p] - L[q]
-        out[f"{p}−{q}|開始日"] = ci(d[t], day[t])
-        out[f"{p}−{q}|賽會"] = ci(d[t], event[t])
+        out[f"{p}−{q}|開始日"] = ci(d, day)
+        out[f"{p}−{q}|賽會"] = ci(d, event)
         if q != "市場":
             for u in ("ATP", "WTA"):
-                s = t & (tour == u)
-                if s.any():
-                    out[f"{p}−{q}|{u}"] = ci(d[s], day[s])
+                if (tour == u).any():
+                    out[f"{p}−{q}|{u}"] = ci(d[tour == u], day[tour == u])
     return out
 
 
 def verdict(o):
-    need = [o[f"混合−{q}|{g}"][2] for q in ("A縮放", "A") for g in ("開始日", "賽會")]
-    if not all(map(math.isfinite, need)):
-        raise SystemExit("結果唔完整")
-    if any(o.get(f"混合−A|{u}", (0, 0, 0))[1] > 0 for u in ("ATP", "WTA")):
+    keys = [f"混合−{q}|{g}" for q in ("A縮放", "A") for g in ("開始日", "賽會")] + ["混合−A|ATP", "混合−A|WTA"]
+    if any(k not in o or not all(map(math.isfinite, o[k])) for k in keys):
+        raise SystemExit("判決資料唔齊，無效（唔係過關亦唔係唔過）")
+    if any(o[k][1] > 0 for k in keys[4:]):
         return "唔過：有一邊巡迴賽明顯變差"
-    if max(need) < 0:
+    if max(o[k][2] for k in keys[:4]) < 0:
         return "過關"
     return "唔過：明顯變差" if o["混合−A|開始日"][1] > 0 else "唔過：分唔到"
 
@@ -143,33 +166,60 @@ def build(args):
     books = load_books(sources, args.books, end)
     with closing(sources.open_ro(args.db)) as conn:
         idents = sources.identities(conn, models, False)
-    pairs = sources.link(idents, [b.identity for b in books])
-    # 實力：名已由 book_row 正規化同排序，唔涉及勝負
+    pairs = sources.link(idents, [b.identity for b, _ in books])
+    # 實力：名次序跟正規化 key 排，唔涉及勝負；非完賽但有價嘅場次照更新（同 EXP-16）
     games = collections.defaultdict(list)
-    for b in books:
+    for b, names in books:
         q = sources.primary(b.prices)[1]
-        if q is not None:
+        if q is not None and names:
             p = devig(*q)
-            games[b.identity.day.isoformat()].append((None, b.identity.tour, *b.identity.names, p))
-    ask, rows = collections.defaultdict(list), []
+            games[b.identity.day.isoformat()].append((None, b.identity.tour, *names, p))
+    ask, rows, clash = collections.defaultdict(list), [], []
     for mid, j in sorted(pairs.items()):
-        b, ident = books[j], idents[mid]
-        if not b.completed or not models[mid]["v2"]:
+        (b, names), ident = books[j], idents[mid]
+        if not names or not b.completed or not models[mid]["v2"]:
             continue
         q = sources.primary(sources.aligned_prices(b, ident))[1]
         if q is None:
             continue
-        sources.check_settlement(b, ident, int(float(walk[mid]["y"])))      # 配好之後先核；唔啱即停
+        try:
+            sources.check_settlement(b, ident, int(float(walk[mid]["y"])))      # 配好之後先核
+        except ValueError:
+            clash.append(mid)
+            continue
         r = dict(date=walk[mid]["date"], y=walk[mid]["y"], a=walk[mid]["z_walk_forward"],
-                 m=run.logit(devig(*q)), tour=ident.tour, event=b.identity.events[0])
-        ask[min(r["date"], b.identity.day.isoformat())].append((r, ident))
+                 m=run.logit(devig(*q)), tour=ident.tour, event="|".join(map(str, b.identity.events)),
+                 book_day=b.identity.day.isoformat())
+        ask[min(r["date"], b.identity.day.isoformat())].append((r, names if ident.names[0] == b.identity.names[0] else names[::-1]))
         rows.append(r)
     rate = run.Rating(K)
     for day in sorted(set(games) | set(ask)):
-        for r, ident in ask[day]:
-            r["x"], r["n"] = rate.diff(ident.tour, *ident.names)
+        for r, names in ask[day]:
+            r["x"], r["n"] = rate.diff(r["tour"], *names)
         rate.day(games[day])
+    print("配對可用", len(rows), "；賽果矛盾剔走", clash)
+    if len(clash) > MAX_CONFLICT * (len(rows) + len(clash)):
+        raise SystemExit("賽果矛盾太多，資料無效")
     return rows, run
+
+
+def sha(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def fingerprints(args):
+    """輸入同程式指紋；開封前寫死喺 seal.json，唔啱即停。"""
+    import sources
+    files = {"walk": args.walk, "mask": args.mask, "db": args.db, "confirm.py": __file__, "run.py": load_run().__file__,
+             "sources.py": sources.__file__}
+    for y in (2022, 2023, 2024):
+        for t in ("ATP", "WTA"):
+            files[f"book {t} {y}"] = sources.book_path(Path(args.books), t, y)
+    return {k: sha(v) for k, v in files.items()}
 
 
 def main():
@@ -178,15 +228,26 @@ def main():
     for k in ("--walk", "--mask", "--db", "--books"):
         ap.add_argument(k, required=True)
     ap.add_argument("--go-2024", action="store_true")
+    ap.add_argument("--marker", type=Path)
+    ap.add_argument("--seal", type=Path, help="只計指紋（唔計任何指標）")
     args = ap.parse_args()
-    if args.mode == "final2024" and not args.go_2024:
-        raise SystemExit("2024 只准總指揮登記後開一次（--go-2024）")
+    if args.seal:
+        args.seal.write_text(json.dumps(fingerprints(args), indent=1, ensure_ascii=False))
+        return
+    final = args.mode == "final2024"
+    if final:
+        if not args.go_2024 or args.marker is None:
+            raise SystemExit("2024 只准總指揮登記後開一次（--go-2024 --marker 檔）")
+        if fingerprints(args) != json.loads((HERE / "seal.json").read_text()):
+            raise SystemExit("輸入或者程式同封印唔同")
+        os.close(os.open(args.marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY))      # 已開過即停
     rows, run = build(args)
-    out = evaluate(rows, END[args.mode][:4], run)
+    out = evaluate(rows, END[args.mode][:4], run, complete=final)
+    if final:
+        out["判決"] = verdict(out)
+        args.marker.write_text(json.dumps(out, indent=1, ensure_ascii=False))
     for k, v in out.items():
         print(k, tuple(round(z, 5) for z in v) if isinstance(v, tuple) else v)
-    if args.mode == "final2024":
-        print("判決：", verdict(out))
 
 
 if __name__ == "__main__":
