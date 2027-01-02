@@ -144,19 +144,16 @@ def verdict(o):
     return "唔過：明顯變差" if o["混合−A|開始日"][1] > 0 else "唔過：分唔到"
 
 
-def overlapped(rows, linked):
-    """封存 A 按開始日隔 14 日重訓；訓練場可能同日或者更遲先打完。回傳有呢種重疊嘅 rows 位置。
-    linked：全部配到書價嘅 A 場 [(開始日, 實際比賽日)]。"""
-    linked = sorted(linked)
-    out, latest, i = [], "", 0
-    for k in sorted(range(len(rows)), key=lambda k: rows[k]["date"]):
-        cut = (dt.date.fromisoformat(rows[k]["date"]) - dt.timedelta(GAP)).isoformat()
-        while i < len(linked) and linked[i][0] <= cut:
-            latest = max(latest, linked[i][1])
-            i += 1
-        if latest >= rows[k]["book_day"]:
-            out.append(k)
-    return set(out)
+def clear_of_training(start, played):
+    """封存 A 只隔開始日 14 日重訓。訓練賽事最遲喺開始日 ≤ start−14，14 日內（連順延一日）打完即 ≤ start；
+    所以只用實際遲過 start 先打嘅場次，唔使靠逐場配對核對。"""
+    return played > start
+
+
+def too_many_conflicts(checked, years):
+    for year, n in collections.Counter(years).items():
+        if n > MAX_CONFLICT * checked[year]:
+            raise SystemExit(f"{year} 賽果矛盾 {n}/{checked[year]}，資料無效")
 
 
 def build(args):
@@ -186,24 +183,31 @@ def build(args):
     with closing(sources.open_ro(args.db)) as conn:
         idents = sources.identities(conn, models, False)
     pairs = sources.link(idents, [b.identity for b, _ in books])
-    ask, rows, clash, bad = collections.defaultdict(list), [], [], set()
+    ask, rows, clash, bad, checked, early = collections.defaultdict(list), [], [], set(), collections.Counter(), 0
     for mid, j in sorted(pairs.items()):
         (b, names), ident = books[j], idents[mid]
-        if not names or not b.completed or not models[mid]["v2"]:
+        if not b.completed:
             continue
         q = sources.primary(sources.aligned_prices(b, ident))[1]
         if q is None:
             continue
+        checked[walk[mid]["date"][:4]] += 1          # 完賽兼有價嘅配對全部核結算，唔理有冇 v2
         try:
             sources.check_settlement(b, ident, int(float(walk[mid]["y"])))      # 配好之後先核
         except ValueError:
             clash.append(mid)
             bad.add(j)                     # 擬合、計分、實力同往績場數全部剔走
             continue
+        day = b.identity.day.isoformat()
+        if not names or not models[mid]["v2"]:
+            continue
+        if not clear_of_training(walk[mid]["date"], day):
+            early += 1
+            continue
         r = dict(date=walk[mid]["date"], y=walk[mid]["y"], a=walk[mid]["z_walk_forward"],
                  m=run.logit(devig(*q)), tour=ident.tour, event="|".join(map(str, b.identity.events)),
-                 book_day=b.identity.day.isoformat())
-        ask[min(r["date"], b.identity.day.isoformat())].append((r, names if ident.names[0] == b.identity.names[0] else names[::-1]))
+                 book_day=day)
+        ask[r["date"]].append((r, names if ident.names[0] == b.identity.names[0] else names[::-1]))
         rows.append(r)
     # 實力：名次序跟正規化 key 排，唔涉及勝負；非完賽但有價嘅場次照更新（同 EXP-16）
     games = collections.defaultdict(list)
@@ -219,13 +223,9 @@ def build(args):
         for r, names in ask[day]:
             r["x"], r["n"] = rate.diff(r["tour"], *names)
         rate.day(games[day])
-    for year in sorted({walk[q]["date"][:4] for q in clash}):
-        n = sum(r["date"][:4] == year for r in rows) + sum(walk[q]["date"][:4] == year for q in clash)
-        if sum(walk[q]["date"][:4] == year for q in clash) > MAX_CONFLICT * n:
-            raise SystemExit(f"{year} 賽果矛盾太多，資料無效：{clash}")
-    drop = overlapped(rows, [(walk[q]["date"], books[j][0].identity.day.isoformat()) for q, j in pairs.items()])
-    print("配對可用", len(rows), "；賽果矛盾剔走", clash, "；封存 A 時間重疊剔走", len(drop))
-    return [r for k, r in enumerate(rows) if k not in drop], run
+    too_many_conflicts(checked, [walk[q]["date"][:4] for q in clash])
+    print("配對可用", len(rows), "；核結算", dict(checked), "；賽果矛盾剔走", clash, "；開始日或之前打、剔走", early)
+    return rows, run
 
 
 def sha(path):
@@ -253,6 +253,7 @@ def main():
     for k in ("--walk", "--mask", "--db", "--books"):
         ap.add_argument(k, required=True)
     ap.add_argument("--go-2024", action="store_true")
+    ap.add_argument("--commit", help="覆核通過嘅完整 commit")
     ap.add_argument("--seal", type=Path, help="只計指紋（唔計任何指標）")
     args = ap.parse_args()
     if args.seal:
@@ -266,6 +267,8 @@ def main():
         if subprocess.run(git + ["status", "--porcelain"], capture_output=True, text=True, check=True).stdout.strip():
             raise SystemExit("工作區有未提交改動")
         head = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        if head != args.commit:
+            raise SystemExit("唔係覆核通過嗰個 commit")
         if fingerprints(args) != json.loads((HERE / "seal.json").read_text()):
             raise SystemExit("輸入或者程式同封印唔同")
         MARKER.parent.mkdir(exist_ok=True)

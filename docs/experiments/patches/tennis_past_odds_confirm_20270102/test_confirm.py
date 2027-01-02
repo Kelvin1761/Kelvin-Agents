@@ -1,3 +1,4 @@
+import datetime as dt
 import sys
 from pathlib import Path
 
@@ -97,9 +98,49 @@ def test_clip_drops_outside_window(tmp_path):
     assert [r["match_id"] for r in confirm.clipped(p, ("match_id",), "2023-01-01", "2023-12-31")] == ["1"]
 
 
-def test_same_day_finished_training_match_is_dropped():
-    rows = [dict(date="2024-05-22", book_day="2024-05-21"), dict(date="2024-05-22", book_day="2024-05-22")]
-    assert confirm.overlapped(rows, [("2024-05-08", "2024-05-21"), ("2024-05-09", "2024-05-25")]) == {0}
+def test_only_matches_after_start_day_are_used():
+    assert [confirm.clear_of_training("2024-05-22", d) for d in ("2024-05-21", "2024-05-22", "2024-05-23")] == [False, False, True]
+
+
+def test_conflict_limit_is_per_year():
+    confirm.too_many_conflicts({"2023": 2600, "2024": 2600}, ["2024"] * 13)
+    with pytest.raises(SystemExit):
+        confirm.too_many_conflicts({"2023": 2600, "2024": 2600}, ["2024"] * 14)
+
+
+def fake(monkeypatch, tmp_path, flip):
+    """細型全流程：第 3 場冇 v2；flip＝書價話佢係另一邊贏。"""
+    import sources
+    from tennis_wc.model import market
+    Id = sources.Identity
+    names = (("aa", "a"), ("bb", "b"))
+    full = ("aa a", "bb b")
+    walk, mask, books, idents = [], [], [], {}
+    for i in range(6):
+        d = dt.date(2023, 5, 1 + i)
+        walk.append(f"{i},{d - dt.timedelta(1)},1,0.5")
+        mask.append(f"{i},{d - dt.timedelta(1)},1,{int(i != 2)},1,2,ATP,clay")
+        ident = Id("ATP", d, "clay", names, ("T", "L"), None)
+        win = names[1] if flip and i == 2 else names[0]
+        books.append((sources.BookRow(ident, True, frozenset(("PS",)), {k: (1.5, 2.6) for k in sources.BOOKS}, win, None), full))
+        idents[i] = ident
+    (tmp_path / "w").write_text("match_id,date,y,z_walk_forward\n" + "\n".join(walk))
+    (tmp_path / "m").write_text("match_id,date,y,has_v2,subject_id,other_id,tour,surface\n" + "\n".join(mask))
+    monkeypatch.setattr(confirm, "load_books", lambda *a: books)
+    monkeypatch.setattr(sources, "open_ro", lambda *a: open(tmp_path / "w"))
+    monkeypatch.setattr(sources, "identities", lambda *a: idents)
+    monkeypatch.setattr(sources, "link", lambda *a: {i: i for i in range(6)})
+    monkeypatch.setattr(confirm, "MAX_CONFLICT", 1)
+    assert market
+    args = type("A", (), dict(mode="dev2023", walk=tmp_path / "w", mask=tmp_path / "m", db="x", books="x"))
+    return confirm.build(args)[0]
+
+
+def test_conflict_without_v2_leaves_strength(monkeypatch, tmp_path):
+    a = fake(monkeypatch, tmp_path, False)
+    b = fake(monkeypatch, tmp_path, True)
+    assert len(a) == len(b) == 5
+    assert a[-1]["n"] == b[-1]["n"] + 1
 
 
 def test_2024_needs_flag_and_opens_once(monkeypatch, tmp_path):
@@ -107,7 +148,7 @@ def test_2024_needs_flag_and_opens_once(monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "argv", base)
     with pytest.raises(SystemExit, match="2024"):
         confirm.main()
-    monkeypatch.setattr(sys, "argv", base + ["--go-2024"])
+    monkeypatch.setattr(sys, "argv", base + ["--go-2024", "--commit", ""])
     monkeypatch.setattr(confirm, "fingerprints", lambda a: {})
     monkeypatch.setattr(confirm, "HERE", tmp_path)
     monkeypatch.setattr(confirm, "MARKER", tmp_path / "s" / "OPENED.json")
