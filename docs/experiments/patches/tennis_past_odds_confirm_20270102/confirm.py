@@ -12,8 +12,9 @@ import hashlib
 import importlib.util
 import json
 import math
-import os
+import subprocess
 import sys
+import traceback
 from contextlib import closing
 from pathlib import Path
 
@@ -24,7 +25,8 @@ ROOT = HERE.parents[3]
 for p in (ROOT / "tennis-wong-choi/src", HERE.parent / "tennis_market_20270101"):
     sys.path.insert(0, str(p))
 K, MIN_PRIOR, MIN_TRAIN, GAP = 0.5, 3, 600, 14
-MAX_CONFLICT = 0.005                       # 書價同封存賽果矛盾嘅場一律剔走；多過呢個比例＝資料無效
+MARKER = Path("/Volumes/Kelvin Hardisk 1/WongChoi-Archive/scratch/tennis-past-odds-2024-20270102/OPENED.json")
+MAX_CONFLICT = 0.005                       # 書價同封存賽果矛盾嘅場一律剔走；任何一年多過呢個比例＝資料無效
 END = {"dev2023": "2023-12-31", "final2024": "2024-12-31"}
 
 
@@ -46,9 +48,11 @@ def clipped(path, columns, lo, hi):
 
 def full_names(sources, raw, keys):
     """實力索引用書價完整縮寫（唔用得首字母嘅配對 key，免得兩位 Wang X 撞埋），次序跟 identity.names。"""
-    by = {sources.name_key(str(raw[c] or ""), True): " ".join(str(raw[c] or "").casefold().split()).rstrip(".")
-          for c in ("Winner", "Loser")}
-    return tuple(by[k] for k in keys) if len(by) == 2 else None
+    sides = sorted((sources.name_key(str(raw[c] or ""), True), c[0], str(raw[c] or "")) for c in ("Winner", "Loser"))
+    full = tuple(" ".join(n.casefold().split()).rstrip(".") for _, _, n in sides)       # 次序同 book_row 完全一樣
+    if tuple(k for k, _, _ in sides) != tuple(keys):
+        raise SystemExit("書價名次序同 identity 唔一致")
+    return full if all(full) and full[0] != full[1] else None
 
 
 def load_books(sources, root, end):
@@ -140,6 +144,21 @@ def verdict(o):
     return "唔過：明顯變差" if o["混合−A|開始日"][1] > 0 else "唔過：分唔到"
 
 
+def overlapped(rows, linked):
+    """封存 A 按開始日隔 14 日重訓；訓練場可能同日或者更遲先打完。回傳有呢種重疊嘅 rows 位置。
+    linked：全部配到書價嘅 A 場 [(開始日, 實際比賽日)]。"""
+    linked = sorted(linked)
+    out, latest, i = [], "", 0
+    for k in sorted(range(len(rows)), key=lambda k: rows[k]["date"]):
+        cut = (dt.date.fromisoformat(rows[k]["date"]) - dt.timedelta(GAP)).isoformat()
+        while i < len(linked) and linked[i][0] <= cut:
+            latest = max(latest, linked[i][1])
+            i += 1
+        if latest >= rows[k]["book_day"]:
+            out.append(k)
+    return set(out)
+
+
 def build(args):
     import sources
     run = load_run()
@@ -167,14 +186,7 @@ def build(args):
     with closing(sources.open_ro(args.db)) as conn:
         idents = sources.identities(conn, models, False)
     pairs = sources.link(idents, [b.identity for b, _ in books])
-    # 實力：名次序跟正規化 key 排，唔涉及勝負；非完賽但有價嘅場次照更新（同 EXP-16）
-    games = collections.defaultdict(list)
-    for b, names in books:
-        q = sources.primary(b.prices)[1]
-        if q is not None and names:
-            p = devig(*q)
-            games[b.identity.day.isoformat()].append((None, b.identity.tour, *names, p))
-    ask, rows, clash = collections.defaultdict(list), [], []
+    ask, rows, clash, bad = collections.defaultdict(list), [], [], set()
     for mid, j in sorted(pairs.items()):
         (b, names), ident = books[j], idents[mid]
         if not names or not b.completed or not models[mid]["v2"]:
@@ -186,21 +198,34 @@ def build(args):
             sources.check_settlement(b, ident, int(float(walk[mid]["y"])))      # 配好之後先核
         except ValueError:
             clash.append(mid)
+            bad.add(j)                     # 擬合、計分、實力同往績場數全部剔走
             continue
         r = dict(date=walk[mid]["date"], y=walk[mid]["y"], a=walk[mid]["z_walk_forward"],
                  m=run.logit(devig(*q)), tour=ident.tour, event="|".join(map(str, b.identity.events)),
                  book_day=b.identity.day.isoformat())
         ask[min(r["date"], b.identity.day.isoformat())].append((r, names if ident.names[0] == b.identity.names[0] else names[::-1]))
         rows.append(r)
+    # 實力：名次序跟正規化 key 排，唔涉及勝負；非完賽但有價嘅場次照更新（同 EXP-16）
+    games = collections.defaultdict(list)
+    for j, (b, names) in enumerate(books):
+        if j in bad:
+            continue
+        q = sources.primary(b.prices)[1]
+        if q is not None and names:
+            p = devig(*q)
+            games[b.identity.day.isoformat()].append((None, b.identity.tour, *names, p))
     rate = run.Rating(K)
     for day in sorted(set(games) | set(ask)):
         for r, names in ask[day]:
             r["x"], r["n"] = rate.diff(r["tour"], *names)
         rate.day(games[day])
-    print("配對可用", len(rows), "；賽果矛盾剔走", clash)
-    if len(clash) > MAX_CONFLICT * (len(rows) + len(clash)):
-        raise SystemExit("賽果矛盾太多，資料無效")
-    return rows, run
+    for year in sorted({walk[q]["date"][:4] for q in clash}):
+        n = sum(r["date"][:4] == year for r in rows) + sum(walk[q]["date"][:4] == year for q in clash)
+        if sum(walk[q]["date"][:4] == year for q in clash) > MAX_CONFLICT * n:
+            raise SystemExit(f"{year} 賽果矛盾太多，資料無效：{clash}")
+    drop = overlapped(rows, [(walk[q]["date"], books[j][0].identity.day.isoformat()) for q, j in pairs.items()])
+    print("配對可用", len(rows), "；賽果矛盾剔走", clash, "；封存 A 時間重疊剔走", len(drop))
+    return [r for k, r in enumerate(rows) if k not in drop], run
 
 
 def sha(path):
@@ -228,7 +253,6 @@ def main():
     for k in ("--walk", "--mask", "--db", "--books"):
         ap.add_argument(k, required=True)
     ap.add_argument("--go-2024", action="store_true")
-    ap.add_argument("--marker", type=Path)
     ap.add_argument("--seal", type=Path, help="只計指紋（唔計任何指標）")
     args = ap.parse_args()
     if args.seal:
@@ -236,16 +260,28 @@ def main():
         return
     final = args.mode == "final2024"
     if final:
-        if not args.go_2024 or args.marker is None:
-            raise SystemExit("2024 只准總指揮登記後開一次（--go-2024 --marker 檔）")
+        if not args.go_2024:
+            raise SystemExit("2024 只准總指揮登記後開一次（--go-2024）")
+        git = ["git", "-C", str(ROOT)]
+        if subprocess.run(git + ["status", "--porcelain"], capture_output=True, text=True, check=True).stdout.strip():
+            raise SystemExit("工作區有未提交改動")
+        head = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
         if fingerprints(args) != json.loads((HERE / "seal.json").read_text()):
             raise SystemExit("輸入或者程式同封印唔同")
-        os.close(os.open(args.marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY))      # 已開過即停
-    rows, run = build(args)
-    out = evaluate(rows, END[args.mode][:4], run, complete=final)
+        MARKER.parent.mkdir(exist_ok=True)
+        with MARKER.open("x") as f:                   # 固定位置；已開過即停
+            json.dump({"commit": head, "opened": dt.datetime.now().isoformat()}, f)
+    try:
+        rows, run = build(args)
+        out = evaluate(rows, END[args.mode][:4], run, complete=final)
+        if final:
+            out["判決"] = verdict(out)
+    except BaseException:
+        if final:
+            MARKER.with_suffix(".error.txt").write_text(traceback.format_exc())
+        raise
     if final:
-        out["判決"] = verdict(out)
-        args.marker.write_text(json.dumps(out, indent=1, ensure_ascii=False))
+        MARKER.with_suffix(".result.json").write_text(json.dumps(dict(out, commit=head), indent=1, ensure_ascii=False))
     for k, v in out.items():
         print(k, tuple(round(z, 5) for z in v) if isinstance(v, tuple) else v)
 

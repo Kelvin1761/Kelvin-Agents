@@ -78,7 +78,9 @@ def test_two_wangs_stay_apart():
         keys = tuple(sorted(sources.name_key(raw[c], True) for c in raw))
         got.append(confirm.full_names(sources, raw, keys))
     assert got[0] != got[1] and "mcnally c" in got[0]
-    assert confirm.full_names(sources, dict(Winner="Wang Xin.", Loser="Wang Xiy."), ()) is None
+    raw = dict(Winner="Wang Xiy.", Loser="Wang Xin.")          # 首字母撞名都分得開，次序跟 book_row（L 先過 W）
+    keys = tuple(sorted(sources.name_key(raw[c], True) for c in raw))
+    assert confirm.full_names(sources, raw, keys) == ("wang xin", "wang xiy")
 
 
 def test_same_day_odds_not_used_and_sides_flip():
@@ -95,16 +97,25 @@ def test_clip_drops_outside_window(tmp_path):
     assert [r["match_id"] for r in confirm.clipped(p, ("match_id",), "2023-01-01", "2023-12-31")] == ["1"]
 
 
+def test_same_day_finished_training_match_is_dropped():
+    rows = [dict(date="2024-05-22", book_day="2024-05-21"), dict(date="2024-05-22", book_day="2024-05-22")]
+    assert confirm.overlapped(rows, [("2024-05-08", "2024-05-21"), ("2024-05-09", "2024-05-25")]) == {0}
+
+
 def test_2024_needs_flag_and_opens_once(monkeypatch, tmp_path):
     base = ["c", "--mode", "final2024", "--walk", "x", "--mask", "x", "--db", "x", "--books", "x"]
     monkeypatch.setattr(sys, "argv", base)
     with pytest.raises(SystemExit, match="2024"):
         confirm.main()
-    mark = tmp_path / "m"
-    mark.write_text("")
-    monkeypatch.setattr(sys, "argv", base + ["--go-2024", "--marker", str(mark)])
+    monkeypatch.setattr(sys, "argv", base + ["--go-2024"])
     monkeypatch.setattr(confirm, "fingerprints", lambda a: {})
     monkeypatch.setattr(confirm, "HERE", tmp_path)
+    monkeypatch.setattr(confirm, "MARKER", tmp_path / "s" / "OPENED.json")
+    monkeypatch.setattr(confirm.subprocess, "run", lambda *a, **k: type("R", (), {"stdout": ""})())
+    monkeypatch.setattr(confirm, "build", lambda a: 1 / 0)
     (tmp_path / "seal.json").write_text("{}")
+    with pytest.raises(ZeroDivisionError):
+        confirm.main()
+    assert "ZeroDivisionError" in (tmp_path / "s" / "OPENED.error.txt").read_text()
     with pytest.raises(FileExistsError):
         confirm.main()
