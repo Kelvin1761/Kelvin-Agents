@@ -910,6 +910,10 @@ class RouteTest(unittest.TestCase):
         self.assertEqual(cd.gemini_reset_seconds(msg), 68 * 3600 + 55 * 60 + 35)
         self.assertEqual(cd.gemini_reset_seconds("Resets in 2d3h"), 2 * 86400 + 3 * 3600)
         self.assertIsNone(cd.gemini_reset_seconds("429 too many requests"))
+        # 1 個半鐘後重置就唔好硬停 5 個鐘
+        self.assertEqual(cd.gemini_cooldown("Resets in 1h34m48s."), 5688)
+        self.assertEqual(cd.gemini_cooldown("Resets in 68h55m35s."), 68 * 3600 + 55 * 60 + 35)
+        self.assertEqual(cd.gemini_cooldown("429 too many requests"), cd.GEMINI_COOLDOWN)
 
     def test_bad_model_is_skipped(self):
         r = self.r("review", bad={cd.FALLBACK_MODELS["astra"]: "Astra 標咗唔正常"})

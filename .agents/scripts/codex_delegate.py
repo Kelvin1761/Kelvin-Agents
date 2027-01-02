@@ -156,6 +156,13 @@ def gemini_reset_seconds(text: str) -> float | None:
         return None
     d, h, mi, se = (int(x or 0) for x in m.groups())
     return float(d * 86400 + h * 3600 + mi * 60 + se)
+
+
+def gemini_cooldown(text: str) -> float:
+    """停派幾耐：訊息有講幾時重置就信佢（最少一分鐘），冇講先停 5 個鐘。"""
+    known = gemini_reset_seconds(text)
+    return GEMINI_COOLDOWN if known is None else max(60.0, known)
+
 _GEMINI_SLUG = re.compile(r"^gemini-(?:(\d+(?:\.\d+)*)-)?([a-z]+)-(low|medium|high|xhigh)$")
 _GEMINI_CATALOG: list[str] | None = None
 
@@ -2313,7 +2320,7 @@ def cmd_run_gemini(args) -> int:
         except OSError as exc:
             print(f"⚠️ 寫唔到輸出檔：{exc}", file=sys.stderr)
     if error and _gemini_quota_error(raw_error or error):
-        until = time.time() + max(GEMINI_COOLDOWN, gemini_reset_seconds(raw_error or error) or 0.0)
+        until = time.time() + gemini_cooldown(raw_error or error)
         args._quota_tier = model_tier
         try:
             gemini_quota_file(pool).parent.mkdir(parents=True, exist_ok=True)

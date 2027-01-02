@@ -995,3 +995,30 @@ def test_frozen_file_names_match_the_scripts():
     for test in tracker.FORWARD_TESTS:
         source = (REPO / test.script).read_text(encoding='utf-8')
         assert test.experiment.split()[0] in source and '-result.json' in source, test.key
+
+
+def test_annotate_lists_skipped_days():
+    row = tracker._annotate({'status': 'collecting'}, {'skipped_days': ['2026-12-26', '2026-12-28']})
+    assert row == {'status': 'collecting', 'note': '賽前資料唔齊，冇計 2 日：2026-12-26、2026-12-28'}
+    assert 'note' not in tracker._annotate({'status': 'collecting'}, {'skipped_days': []})
+    assert 'note' not in tracker._annotate({'status': 'collecting'}, {'skipped_days': ['2999-01-01']})   # 未到嘅賽日唔算缺
+
+
+def test_v2_skipped_days_stay_on_board_after_freezing(tmp_path, monkeypatch):
+    """首次凍結同之後每次重讀，總板都要仲列住缺日（D41）。"""
+    from test_nba_featured_v2_forward import forward, write_day
+    monkeypatch.setattr(forward, '_rest_day', lambda *args: False)
+    write_day(tmp_path, '2026-12-22', 75)
+    write_day(tmp_path, '2026-12-24', 75)
+    test = next(t for t in tracker.FORWARD_TESTS if t.test == 'FEATURED_V2_ROLLBACK')
+    published = []
+    fb = tracker._forward_board()
+    class Board:
+        row = staticmethod(fb.row)
+        def publish(self, domain, rows, **kwargs): published[:] = rows
+    monkeypatch.setattr(tracker, '_forward_board', lambda: Board())
+    for _ in range(2):
+        published.clear()
+        report = tracker.check(ledger=tmp_path, analysis=tmp_path, reports=tmp_path, tests=(test,), loader=lambda _: forward, notify=lambda *a, **k: None)
+        assert report[test.key]['frozen_state'] and report[test.key]['bets'] == 150
+        assert '冇計 1 日：2026-12-23' in published[0]['note']

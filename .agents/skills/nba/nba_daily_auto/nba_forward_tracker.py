@@ -922,7 +922,7 @@ def _frozen_item(test, reading):
     if test.test == "3PM_BB" and type(result.get("n_legs")) is int:
         counts["bets"] = result["n_legs"]
     registered = {field: n for field, key in _COUNT_FIELDS for f, n in specs.NBA[test.test].minimum if f == key}
-    keep = {k: result[k] for k in ("probability_model_id", "coefficient_version") if k in result}
+    keep = {k: result[k] for k in ("probability_model_id", "coefficient_version", "skipped_days") if k in result}
     if result.get("rollback_decision") and reading.valid and result.get("frozen_spec", "").endswith("-v2"):
         keep["rollback_decision"] = result["rollback_decision"]
     return {**done, **counts, **keep, "holm_pending": test.test == "DS" and result.get("holm_p") is None,
@@ -987,6 +987,13 @@ def _annotate(row, item):
         notes.append(item["blocked_reason"])
         if row.get("status") == "collecting":
             row["status"] = "stalled"
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    today = datetime.now(ZoneInfo("Australia/Sydney")).date().isoformat()
+    days = item.get("skipped_days")
+    skipped = [d for d in days if str(d) < today] if isinstance(days, list) else []   # 今日之後仲可以補跑，未算缺日
+    if skipped:
+        notes.append(f"賽前資料唔齊，冇計 {len(skipped)} 日：" + "、".join(map(str, skipped)))
     if item.get("latest_error"):
         notes.append(f"⚠️ 最新證據讀唔到，判決照舊保留：{item['latest_error']}")
     for field, now in (item.get("latest") or {}).items():
