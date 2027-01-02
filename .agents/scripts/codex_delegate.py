@@ -629,7 +629,7 @@ MODES = {
     "use-claude": "Claude 用得慢、就嚟重置（唔用就嘥）：日常（查詢、改動、feature）交 Sonnet／Haiku subagent 或 Opus 自己做，覆核／設計照派 Sol／Astra 攞獨立意見",
 }
 
-COLAB_RESERVE_CU = 20.0
+COLAB_RESERVE_CU = 1.0  # 唔再留額（Kelvin 2027-01-02，K336）；淨返少過 1 點開唔到機先停
 COLAB_MONTHLY_SURPLUS_BALANCE = 60.0
 COLAB_MIDMONTH_SURPLUS_BALANCE = 180.0
 for _mode in MODES:

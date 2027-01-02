@@ -237,10 +237,12 @@ def _backfill_pick(roots, day, tag, report, sidecar, odds, published):
     if (day, tag) != BACKFILL_MANUAL[:2]:
         return None, None
     tip = datetime.fromisoformat(str(odds['event_start_time']).replace('Z', '+00:00'))
+    found = False
     for root in roots:
         path = Path(root) / 'forward' / 'featured_backfill_manual_v1.jsonl'
         if not path.is_file():
             continue
+        found = True
         for line in path.read_text(encoding='utf-8').splitlines():
             row = json.loads(line) if line.strip() else {}
             if (row.get('day'), row.get('game_tag'), row.get('snapshot_id')) != (day, tag, Path(report).parent.name):
@@ -250,6 +252,9 @@ def _backfill_pick(roots, day, tag, report, sidecar, odds, published):
             if (at < tip and _valid_pick(pick) and pick.get('rule') == BACKFILL_RULE
                     and tuple(pick.get(k) for k in ('player', 'market', 'ou_line', 'side', 'price')) == BACKFILL_MANUAL[2:]):
                 return pick, row['recorded_at']
+    if not found:
+        # 只有 BACKFILL_MANUAL 指明嗰場先預期有呢個檔；成個唔見咗唔可以靜靜當冇補位
+        raise FileNotFoundError(f'featured_backfill_manual_v1.jsonl missing for {day}:{tag}')
     return None, None
 
 

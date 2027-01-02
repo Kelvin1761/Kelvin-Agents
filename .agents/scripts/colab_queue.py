@@ -37,7 +37,7 @@ STATES = ('pending', 'running', 'done', 'failed')
 DIRECTORY_MAX_BYTES = 1200 * 1024 * 1024
 DIRECTORY_MAX_FILES = 20000
 MACHINE_CAP = 2
-MIN_BALANCE = 20             # 冇每日上限，用到淨返呢個數先停，留畀正式評分（Kelvin 2026-12-24）
+MIN_BALANCE = 1              # 唔再留額（Kelvin 2027-01-02，K336）；淨返少過 1 點開唔到機先停
 RESERVED_OVERHEAD_SECONDS = 1200
 # 正式評分用緊 Colab 嘅時段（悉尼時間）：(開始), (隔幾多日, 完)。完嗰刻用 03:00：轉鐘日 02:xx 會重複或者消失。夜晚＝HKJC 21:30/23:30/00:30＋AU 22:30 封存；朝早＝HKJC 08:00/11:00
 RESERVED_WINDOWS = (((21, 15), (1, 3, 0)), ((7, 45), (0, 11, 45)))

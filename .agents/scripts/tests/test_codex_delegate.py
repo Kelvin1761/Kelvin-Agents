@@ -1573,9 +1573,9 @@ def test_batch_llm_policy_and_reserve(monkeypatch):
     monkeypatch.setattr(cd, 'read_agy_usage', lambda: None)
     monkeypatch.setattr(cd, 'gemini_paused_until', lambda **kw: None)
     monkeypatch.setattr(cd, 'candidate_problem', lambda role, provider, *a, **kw: 'unavailable' if provider == 'colab' and not kw['colab_available'] else None)
-    monkeypatch.setattr(cd, 'read_colab_usage', lambda: {'balance': 21})
+    monkeypatch.setattr(cd, 'read_colab_usage', lambda: {'balance': 2})
     assert cd.route('batch-llm', None, 'normal', None, colab_available=True)['provider'] == 'gemini'
-    monkeypatch.setattr(cd, 'read_colab_usage', lambda: {'balance': 19})
+    monkeypatch.setattr(cd, 'read_colab_usage', lambda: {'balance': 0.5})
     assert cd.route('batch-llm', None, 'normal', None, colab_available=True)['provider'] == 'gemini'
     assert '每日燒' not in cd.colab_surplus({'balance': 190})
 

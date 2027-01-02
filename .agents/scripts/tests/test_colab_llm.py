@@ -22,10 +22,10 @@ class ColabLlmTest(unittest.TestCase):
             self.assertFalse(ok)
             self.assertIn("停用", why)
         with mock.patch.object(cl.shutil, "which", return_value="/usr/local/bin/colab"):
-            ok, why = cl.colab_available(usage={"balance": 3.0})
+            ok, why = cl.colab_available(usage={"balance": 0.5})
             self.assertFalse(ok)
             self.assertIn("< 最低保留", why)
-            ok2, _ = cl.colab_available(usage={"balance": 25.0})
+            ok2, _ = cl.colab_available(usage={"balance": 3.0})
             self.assertTrue(ok2)
 
     def test_extract_delimited_reply(self):

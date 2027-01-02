@@ -1,8 +1,11 @@
 """EXP-20261222-42 補位：官方計數、獨立 kind、人手補記限制。"""
+import hashlib
 import importlib.util
 import json
 import sys
 from pathlib import Path
+
+import pytest
 
 REPO = Path(__file__).resolve().parents[5]
 sys.path.insert(0, str(REPO / "Horse_Racing_Dashboard/backend"))
@@ -36,6 +39,39 @@ def test_manual_record_must_match_snapshot_and_precede_tip(tmp_path):
     _manual(tmp_path, day="2026-12-24")
     assert t._backfill_pick([tmp_path], "2026-12-24", "DET_OKC", tmp_path / "snap/Game.md", {}, ODDS, "P") == (None, None)
     assert t._backfill_pick([], "2026-12-24", "DET_OKC", tmp_path / "x", {"featured_backfill": [PICK]}, ODDS, "P") == (PICK, "P")
+
+
+def test_missing_manual_backfill_file_raises_and_warns(tmp_path):
+    report = tmp_path / "snap/Game_DET_OKC_Full_Analysis.md"
+    with pytest.raises(FileNotFoundError):
+        t._backfill_pick([tmp_path], "2026-12-23", "DET_OKC", report, {}, ODDS, "P")
+    with pytest.raises(FileNotFoundError):
+        t._backfill_pick([], "2026-12-23", "DET_OKC", report, {}, ODDS, "P")
+    # sidecar 已有有效補位或者唔係人手補位嗰場，唔預期讀檔
+    assert t._backfill_pick([], "2026-12-23", "DET_OKC", report, {"featured_backfill": [PICK]}, ODDS, "P") == (PICK, "P")
+    assert t._backfill_pick([tmp_path], "2026-12-24", "DET_OKC", report, {}, ODDS, "P") == (None, None)
+    # 經 build_tracking 成個檔唔見咗要出 featured_backfill_unavailable，唔可以靜靜少計注
+    snap = tmp_path / "2026-12-23 NBA Analysis" / "_prediction_snapshots" / "snap"
+    snap.mkdir(parents=True)
+    text = "# report\n"
+    sidecar = {"report_sha256": hashlib.sha256(text.encode()).hexdigest(), "featured": []}
+    files = {
+        "Game_DET_OKC_Full_Analysis.md": text,
+        "Sportsbet_Odds_DET_OKC.json": json.dumps(ODDS),
+        "nba_game_data_DET_OKC.json": "{}",
+        "Game_DET_OKC_Full_Analysis.md.market_legs.json": json.dumps(sidecar),
+    }
+    for name, content in files.items():
+        (snap / name).write_text(content, encoding="utf-8")
+    (snap / "manifest.json").write_text(json.dumps({
+        "sport": "nba", "target_date": "2026-12-23", "append_only": True,
+        "snapshot_role": "production", "created_at": "2026-12-22T21:00:00+11:00",
+        "game_tags": ["DET_OKC"],
+        "files": [{"name": k, "bytes": len(v.encode()), "sha256": hashlib.sha256(v.encode()).hexdigest()}
+                  for k, v in files.items()],
+    }), encoding="utf-8")
+    tracking = t.build_tracking([tmp_path], tmp_path, lambda *a, **kw: (True, []), cards_only=True)
+    assert "featured_backfill_unavailable:2026-12-23:DET_OKC" in tracking["warnings"]
 
 
 def test_card_and_postgame_include_backfill(tmp_path):

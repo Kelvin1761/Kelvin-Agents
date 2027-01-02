@@ -86,7 +86,7 @@ def test_parallel_and_budget(env):
 def test_gates_and_sha(env):
     q, fake, script, add = env
     add('one')
-    fake.balance = 19
+    fake.balance = 0.9
     assert q.run_once() == 0
     assert len(q.items('pending')) == 1
     fake.balance = 100
@@ -336,7 +336,7 @@ def test_prerace_exempt_from_reserved_slot(env, monkeypatch, category):
     assert q.run_once() == 0 and q.items('done')
 
 
-@pytest.mark.parametrize('balance,done', [(19, ['prerace']), (0, []), (20, ['prerace', 'research'])])
+@pytest.mark.parametrize('balance,done', [(0.9, ['prerace']), (0, []), (1, ['prerace', 'research'])])
 def test_reserved_credits_stay_usable_for_prerace(env, monkeypatch, balance, done):
     """I322：留低嘅點數係畀正式評分用；排前面嘅研究單唔夠點數亦唔可以擋住佢。"""
     q, fake, _, add = env
@@ -523,7 +523,7 @@ def test_two_big_jobs_both_start_and_retry(env):
     assert pending['b']['attempts'] == 1       # 冇單日上限，大單唔會擋住第二單
 
 
-@pytest.mark.parametrize('balance,ran', [(20, 1), (19.9, 0)])
+@pytest.mark.parametrize('balance,ran', [(1, 1), (0.9, 0)])
 def test_no_daily_cap_only_balance_floor(env, monkeypatch, balance, ran):
     q, fake, _, add = env
     add('a', 3)
@@ -958,10 +958,10 @@ def test_tick_retains_long_error_on_retry_and_failure(env):
 def test_tick_unreadable_or_low_balance_warns_once_a_day(env):
     q, fake, _, add = env
     add('wait')
-    fake.balance = 10
+    fake.balance = 0.4
     rc, sent, doc = _tick(q)
-    assert doc['state'] == 'dormant' and '只剩 10 點' in sent[0]
-    fake.balance = 9                                            # 數字變咗都唔好再推
+    assert doc['state'] == 'dormant' and '只剩 0 點' in sent[0]
+    fake.balance = 0.3                                            # 數字變咗都唔好再推
     assert _tick(q)[1] == []
     fake.balance = 100
     q.job_runner = lambda args: setattr(args, 'result_record', {}) or 0
@@ -1849,14 +1849,14 @@ def test_low_balance_does_not_rescan_the_same_job_every_minute(env, monkeypatch)
     monkeypatch.setattr(cq, 'input_signature', lambda args: None)            # 資料夾輸入每次都要重新掃
     monkeypatch.setattr(cq, 'hashes', lambda args: scans.append(1) or real_hashes(args))
     def wait(futures, timeout, return_when):
-        fake.balance = 5
+        fake.balance = 0.5
         rounds.append(1)
         if len(rounds) > 5:
             release.set()
         return real_wait(futures, timeout=.05 if len(rounds) <= 5 else 10, return_when=return_when)
     monkeypatch.setattr(cq, 'wait', wait)
     def usage(real=q.usage):
-        fake.balance = 5 if len(scans) > 1 else 100
+        fake.balance = 0.5 if len(scans) > 1 else 100
         return real()
     monkeypatch.setattr(q, 'usage', usage)
     q.job_runner = lambda args: 0 if release.wait(10) else 1
