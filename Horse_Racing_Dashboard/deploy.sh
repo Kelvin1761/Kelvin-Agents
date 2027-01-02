@@ -336,13 +336,19 @@ if grep -q "data-analysis-lazy" "$HTML_OUT"; then
 fi
 
 # 資料層：JSON 要真係帶到新欄位，唔淨係模板有 (報告要用新版 code 生成)
-# data_readout 由 2026-10-31 起打包入每個場次嘅 horse_fields_gzip
-# （generate_static.pack_for_transport），grep 唔到原名，所以見到包就當有。
-for field in "rating_matrix" "data_readout"; do
-    if ! grep -q -e "\"$field\"" -e '"horse_fields_gzip"' "$JSON_OUT" 2>/dev/null; then
-        echo "   ⚠️ dashboard-data.json 未見 $field —— 報告可能係舊版 code 生成，請重新 re-score"
-    fi
-done
+# 大欄打包咗入每個場次嘅 horse_fields_gzip（generate_static.pack_for_transport），grep 睇唔到入面
+# 有冇嗰欄，所以一定要解包先逐匹馬核。
+MISSING_FIELDS="$("$PYTHON_BIN" - "$SCRIPT_DIR" "$JSON_OUT" <<'PY' 2>/dev/null || echo "核對失敗"
+import sys
+sys.path.insert(0, sys.argv[1])
+import generate_static
+horses = list(generate_static._snapshot_horses(generate_static.load_snapshot(sys.argv[2])))
+print(" ".join(f for f in ("rating_matrix", "data_readout") if horses and not any(h.get(f) for h in horses)))
+PY
+)"
+if [ -n "$MISSING_FIELDS" ]; then
+    echo "   ⚠️ dashboard-data.json 未見 ${MISSING_FIELDS} —— 報告可能係舊版 code 生成，請重新 re-score"
+fi
 
 # 過期 checkout 提示（用本機已知嘅 origin/main ref，唔做 network fetch 以免喺 Drive 卡住）
 if command -v git >/dev/null 2>&1 && git -C "$REPO_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then

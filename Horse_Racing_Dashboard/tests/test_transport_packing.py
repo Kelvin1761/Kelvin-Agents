@@ -9,6 +9,8 @@ gzip 唔可以共用字典（812 匹 5.78 MiB）。只增唔減嘅內容一定�
 
 import copy
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -79,6 +81,29 @@ class TransportPackingTests(unittest.TestCase):
         self.assertNotIn("records", tracking)
         self.assertEqual(tracking["records_count"], 3000)
         self.assertEqual(tracking["covered_dates"], ["2026-10-30"])
+
+    def test_au_change_detection_fields_are_never_packed(self):
+        # au_daily_schedule.race_content_fingerprint reads these with a bare json.loads:
+        # packing one would hide a changed tag and the new card would never be published.
+        self.assertFalse({"analysis_summary", "market_win_odds", "market_place_odds",
+                          "betfair_win_odds", "betfair_place_odds", "horse_number"}
+                         & set(generate_static.PACKED_HORSE_FIELDS))
+
+    def test_deploy_field_check_looks_inside_the_packed_blob(self):
+        script = (DASHBOARD_DIR / "deploy.sh").read_text(encoding="utf-8")
+        check = script[script.index('MISSING_FIELDS="$('):script.index("# 過期 checkout 提示")]
+        for extra, warned in (({"recent_runs": [1]}, True), ({"rating_matrix": {"form": 1}}, False)):
+            data = payload(records=1)
+            for horse in generate_static._snapshot_horses(data):
+                horse.update(extra)
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "snapshot.json"
+                generate_static._write_json(path, data)
+                out = subprocess.run(["bash", "-c", "set -eu\n" + check], capture_output=True, text=True, check=True,
+                                     env={**os.environ, "PYTHON_BIN": sys.executable, "SCRIPT_DIR": str(DASHBOARD_DIR),
+                                          "JSON_OUT": str(path)}).stdout
+            self.assertEqual("未見 rating_matrix" in out, warned, out)
+            self.assertNotIn("核對失敗", out)
 
     def test_packing_is_far_smaller_than_plain(self):
         data = payload()
