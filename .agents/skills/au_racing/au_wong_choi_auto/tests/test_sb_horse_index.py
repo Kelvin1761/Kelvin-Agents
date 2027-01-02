@@ -70,6 +70,34 @@ def _blk(name, runs):
          "pos": str(p), "field": str(f)} for d, v, p, f in runs]}
 
 
+def test_unreadable_index_is_never_overwritten(tmp_path):
+    path = tmp_path / "index.json"
+    path.write_text('{"old-horse": ', encoding="utf-8")
+    with pytest.raises(ValueError):
+        IDX.update([], path=path)
+    assert path.read_text(encoding="utf-8") == '{"old-horse": '
+    path.unlink()
+    IDX.update([], path=path)
+    assert json.loads(path.read_text(encoding="utf-8")) == {}
+
+
+def test_stat_error_is_not_treated_as_a_missing_index(tmp_path, monkeypatch):
+    path = tmp_path / "index.json"
+    path.write_text('{"old-horse": {"runs": []}}', encoding="utf-8")
+    before, real = path.read_bytes(), IDX.os.lstat
+
+    def broken(target, *args, **kwargs):
+        if str(target) == str(path):
+            raise OSError(5, "Input/output error")
+        return real(target, *args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(IDX.os, "lstat", broken)
+        with pytest.raises(OSError):
+            IDX.update([], path=path)
+    assert path.read_bytes() == before
+
+
 class SlugTest(unittest.TestCase):
     def test_matches_the_old_scraper_slug_exactly(self):
         self.assertEqual(IDX.build_slug("Stage 'n' Screen (NZL)"), "stage-n-screen")

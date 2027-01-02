@@ -102,6 +102,15 @@ def load(path=DEFAULT_INDEX) -> dict:
         return {}
 
 
+def _load_for_write(path) -> dict:
+    """寫入前用：檔案存在但讀唔到就拋錯，唔准當空表再覆寫走成個索引。"""
+    try:
+        os.lstat(path)      # 唔用 exists()：新版 Python 會將讀碟錯誤當成「冇檔」
+    except FileNotFoundError:
+        return {}
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
 def _fsync_dir(directory):
     fd = os.open(str(directory), os.O_RDONLY)
     try:
@@ -468,7 +477,7 @@ def update(blocks, index=None, path=DEFAULT_INDEX, save_now=True,
     """
     if save_now:
         with _write_lock(path):
-            current = load(path) if index is None else index
+            current = _load_for_write(path) if index is None else index
             stats = update(blocks, index=current, path=path, save_now=False, opponents=opponents)
             _save_unlocked(current, path)
             return stats

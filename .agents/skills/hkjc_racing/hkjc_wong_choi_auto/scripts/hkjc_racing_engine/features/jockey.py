@@ -20,11 +20,9 @@ def continuous_rating(group, raw_name, *, as_of_date=None):
     香港樣本少（客串騎師／新戰力，例如布浩榮 33 騎、韋紀力 38 騎）就同
     層級先驗做 Bayesian blend，數據儲夠自動過渡去純實績。
     Returns (score, reason) or None."""
-    try:
-        from hkjc_racing_engine.live_priors import get_jt_ratings, JT_RATING_PARAMS
-        hit = get_jt_ratings(as_of_date=as_of_date).lookup(group, raw_name)
-    except Exception:
-        hit = None
+    # 唔好包 try：統計壞檔（ValueError）同 LiveCardDateMismatch 係刻意令個 run 失敗，吞咗就會靜靜轉用層級表。
+    from hkjc_racing_engine.live_priors import get_jt_ratings, JT_RATING_PARAMS
+    hit = get_jt_ratings(as_of_date=as_of_date).lookup(group, raw_name)
     if hit is None:
         return None
     score = float(hit["score"])

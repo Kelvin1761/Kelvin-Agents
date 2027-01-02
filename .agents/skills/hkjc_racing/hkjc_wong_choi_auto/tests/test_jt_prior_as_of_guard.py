@@ -56,6 +56,16 @@ class AsOfGuardTest(unittest.TestCase):
             self.assertFalse(live_priors.is_live_race_date("2026-11-10"))
 
 
+class RatingErrorsStayLoudTest(unittest.TestCase):
+    def test_guard_and_corrupt_stats_are_not_swallowed(self) -> None:
+        from hkjc_racing_engine.features.jockey import continuous_rating
+        for error in (live_priors.LiveCardDateMismatch("x"), ValueError("stats_meta.json")):
+            for group in ("jockey", "trainer"):
+                with patch.object(live_priors, "get_jt_ratings", side_effect=error):
+                    with self.assertRaises(type(error)):
+                        continuous_rating(group, "潘頓", as_of_date="2026-11-11")
+
+
 class EmbeddedComboPriorTest(unittest.TestCase):
     def _prior(self, race_context: dict):
         horse = {"horse_name": "測試", "_data": {"jockey_trainer_combo_prior": dict(EMBEDDED)}}
