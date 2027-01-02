@@ -509,3 +509,81 @@ def test_conflicting_meetings_and_duplicate_pools_are_rejected():
     meeting['pmPools'].pop()
     assert oc.parse_pools(payload)['1']['runners']['1']['win'] == 4.9
     assert oc.parse_pools(payload) == oc.parse_pools(payload)
+
+
+# ── 歷史檔場次核對：date／venue_code 唔同就唔准追加 ───────────────────────────
+
+def _append_win(folder: Path):
+    return oc.write_snapshot(folder, race_date="2026-10-14", venue="HappyValley",
+                             venue_code="HV", races={"1": {"runners": {}}},
+                             label="manual", captured_at=AT)
+
+
+def _append_exotic(folder: Path):
+    identity = oc.exotic_identity("2026-10-14", "HappyValley", "HV")
+    return oc.append_exotic_snapshot(folder, identity, {"label": "manual", "races": {}})
+
+
+def _seed(folder: Path, kind: str, **fields) -> bytes:
+    name = oc.ODDS_HISTORY if kind == "win" else oc.EXOTIC_HISTORY
+    base = {"schema_version": 1, "platform": "hkjc", "venue": "HappyValley",
+            "source": oc.SOURCE if kind == "win" else oc.EXOTIC_SOURCE,
+            "scoring_input": False, "snapshots": []}
+    doc = {**base, "date": "2026-10-14", "venue_code": "HV", **fields}
+    doc = {k: v for k, v in doc.items() if v is not None}
+    (folder / name).write_text(json.dumps(doc), encoding="utf-8")
+    return (folder / name).read_bytes()
+
+
+@pytest.mark.parametrize("kind", ["win", "exotic"])
+@pytest.mark.parametrize("fields, shown", [
+    ({"date": "2026-10-11"}, "2026-10-11"),
+    ({"venue_code": "ST"}, "'ST'"),
+])
+def test_history_of_another_meeting_is_refused_untouched(tmp_path, kind, fields, shown):
+    before = _seed(tmp_path, kind, **fields)
+    name = oc.ODDS_HISTORY if kind == "win" else oc.EXOTIC_HISTORY
+    with pytest.raises(oc.HistoryMeetingMismatch) as caught:
+        (_append_win if kind == "win" else _append_exotic)(tmp_path)
+    message = str(caught.value)
+    assert name in message and shown in message
+    assert "2026-10-14" in message and "'HV'" in message
+    assert isinstance(caught.value, oc.OddsCaptureError) and isinstance(caught.value, ValueError)
+    assert (tmp_path / name).read_bytes() == before
+    assert sorted(p.name for p in tmp_path.iterdir() if p.name != oc.WIN_HISTORY_LOCK
+                  and p.name != oc.EXOTIC_HISTORY_LOCK) == [name]
+
+
+def test_win_history_without_identity_fields_keeps_old_behaviour(tmp_path):
+    _seed(tmp_path, "win", date=None, venue_code=None)
+    _append_win(tmp_path)
+    doc = json.loads((tmp_path / oc.ODDS_HISTORY).read_text())
+    assert len(doc["snapshots"]) == 1 and "date" not in doc
+
+
+def test_exotic_history_without_identity_fields_keeps_old_rejection(tmp_path):
+    before = _seed(tmp_path, "exotic", date=None, venue_code=None)
+    with pytest.raises(ValueError) as caught:
+        _append_exotic(tmp_path)
+    assert not isinstance(caught.value, oc.HistoryMeetingMismatch)
+    assert (tmp_path / oc.EXOTIC_HISTORY).read_bytes() == before
+
+
+@pytest.mark.parametrize("kind", ["win", "exotic"])
+def test_matching_history_still_appends(tmp_path, kind):
+    name = oc.ODDS_HISTORY if kind == "win" else oc.EXOTIC_HISTORY
+    _seed(tmp_path, kind)
+    (_append_win if kind == "win" else _append_exotic)(tmp_path)
+    assert len(json.loads((tmp_path / name).read_text())["snapshots"]) == 1
+
+
+def test_mismatch_fails_only_that_meeting_and_warns(tmp_path, capsys):
+    bad, good = tmp_path / "2026-10-11_HappyValley", tmp_path / "2026-10-14_HappyValley"
+    bad.mkdir()
+    before = _seed(bad, "win", date="2026-10-11")
+    with pytest.raises(oc.OddsCaptureError):
+        _capture(bad, _payload())
+    assert (bad / oc.ODDS_HISTORY).read_bytes() == before
+    capsys.readouterr()  # 組合池照常嘗試（冇 fixture 會另外警告），唔影響結果
+    assert _capture(good, _payload())["status"] == "ok"
+    assert len(json.loads((good / oc.ODDS_HISTORY).read_text())["snapshots"]) == 1

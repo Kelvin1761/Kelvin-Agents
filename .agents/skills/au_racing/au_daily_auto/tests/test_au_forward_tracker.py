@@ -92,6 +92,31 @@ def test_failed_delivery_retries_then_marks_notified(tmp_path):
     assert 't_file' in state['notified']
 
 
+def test_verdict_after_enough_notice_is_pushed_once(tmp_path, monkeypatch):
+    item = {"count": 10, "minimum": 10, "ready": True, "done": False, "error": ""}
+    monkeypatch.setattr(tracker, "progress", lambda *a, **k: dict(item))
+    pushed, ok = [], [True]
+    go = lambda: tracker.check(work_dir=tmp_path, push=lambda t: (pushed.append(t), ok[0])[1], tests=(FILE_TEST,))
+    go(); go()
+    assert len(pushed) == 1 and "夠數" in pushed[0]
+    item.update(done=True, verdict="PASS")
+    ok[0] = False; go(); ok[0] = True; go(); go()      # 第一次送唔到要重試，之後唔重覆
+    assert len(pushed) == 3 and "已判" in pushed[-1] and "判決：PASS" in pushed[-1]
+
+
+def test_old_receipt_without_done_is_backfilled_silently(tmp_path, monkeypatch):
+    item = {"count": 10, "minimum": 10, "ready": True, "done": True, "error": "", "verdict": "FAIL"}
+    monkeypatch.setattr(tracker, "progress", lambda *a, **k: dict(item))
+    (tmp_path / tracker.STATE_FILE).write_text(json.dumps({"notified": {FILE_TEST.key: {"count": 10, "minimum": 10}}}))
+    pushed = []
+    item.update(ready=False, done=False)               # 證據離線：唔補記，恢復後亦唔追推
+    tracker.check(work_dir=tmp_path, push=lambda t: (pushed.append(t), True)[1], tests=(FILE_TEST,))
+    item.update(ready=True, done=True)
+    tracker.check(work_dir=tmp_path, push=lambda t: (pushed.append(t), True)[1], tests=(FILE_TEST,))
+    assert pushed == []
+    assert json.loads((tmp_path / tracker.STATE_FILE).read_text())["notified"][FILE_TEST.key]["done"] is True
+
+
 def test_fit_calibration_timeout_is_isolated(tmp_path):
     import subprocess
     def boom(cmd):

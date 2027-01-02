@@ -54,9 +54,10 @@ def _settle(tmp_path, body, *, scratched=(), abandoned=(), start='2026-12-22T12:
 
 
 def test_settlement_outcomes(tmp_path):
+    import pytest
     from datetime import date
     order = lambda *nums: ''.join(f'{i}{("st", "nd", "rd")[i - 1] if i < 4 else "th"}: #{n} X\n' for i, n in enumerate(nums, 1))
-    assert _settle(tmp_path, '')['result'] == 'pending'
+    assert _settle(tmp_path, '5th: #5 X\n')['result'] == 'pending'
     assert _settle(tmp_path, '', today=date(2027, 1, 10))['result'] == 'excluded'
     row = _settle(tmp_path, order(2, 3, 1, 4, 5, 6, 7), scratched=[8])          # 8 匹退一匹：跑第三只輸
     assert (row['result'], row['actual_runners']) == ('third', 7)
@@ -71,8 +72,13 @@ def test_settlement_outcomes(tmp_path):
     level = _settle(tmp_path, order(2, 3, 1) + '4th=: #4 X\n4th=: #5 Y\n6th: #6 Z\n')
     assert (level['result'], level['actual_runners']) == ('third', 6)          # 第四名並列係完整賽果
     assert _settle(tmp_path, order(1, 2, 3), abandoned=['1'])['result'] == 'void'
+    import au_timetable_evidence
+    with pytest.MonkeyPatch.context() as patch:                                # 夜班另存嘅中途取消證據一樣退返
+        patch.setattr(au_timetable_evidence, 'confirmed_abandoned', lambda folder, now: {1})
+        assert _settle(tmp_path, '5th: #5 X\n')['result'] == 'void'
+        patch.setattr(au_timetable_evidence, 'confirmed_abandoned', lambda folder, now: {2})
+        assert _settle(tmp_path, '5th: #5 X\n')['result'] == 'pending'
     assert _settle(tmp_path, order(1, 2, 3), start='2026-12-22T10:20:00+11:00')['result'] == 'excluded'
-    import pytest
     with pytest.raises(ValueError):
         _settle(tmp_path, order(1, 2, 3), item=dict(ITEM, price=99))
 

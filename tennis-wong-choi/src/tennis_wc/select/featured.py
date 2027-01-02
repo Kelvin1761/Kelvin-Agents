@@ -951,6 +951,7 @@ def telegram_message(match_date: str, picks: list[dict], *, kind: str, perf: dic
         head.append("試上線：唔揀同市場差距 >20pp（forward 監察中）")
     active_rule = rule_for_date(match_date)
     if active_rule in K253_RULES:
+        verdict = None      # 舊規則判決唔可以掛喺新規則個頁尾；K253 自己嘅判決夠 250 注會另外發
         head.append("只揀巡迴賽／WTA125／挑戰賽（K253 新規則）")
     if active_rule in ZERO_BASED_RULES:
         if active_rule in V2_PRICED_RULES:

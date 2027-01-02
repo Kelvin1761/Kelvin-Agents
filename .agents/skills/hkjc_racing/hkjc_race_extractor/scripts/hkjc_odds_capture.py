@@ -104,6 +104,32 @@ class OddsCaptureError(RuntimeError):
     """抓唔到／回應唔啱。呼叫者要當失敗報，但唔可以拖冧預測 pipeline。"""
 
 
+class HistoryMeetingMismatch(OddsCaptureError, ValueError):
+    """現有歷史檔屬於另一個日期／場地。只係呢個場次失敗；原檔唔會被改。
+
+    同時係 `OddsCaptureError`（WIN/PLA 路徑、CLI `main` 照舊當抓價失敗處理）
+    同 `ValueError`（組合池路徑原本就拋 ValueError）。
+    """
+
+
+def ensure_history_meeting(path: Path, doc, race_date: str, venue_code: str) -> None:
+    """追加之前核現有檔嘅 `date`／`venue_code`；兩個欄冇嘅（舊檔）就照舊放行。"""
+    if not isinstance(doc, dict):
+        return
+    existing = {"date": doc.get("date") if "date" in doc else None,
+                "venue_code": doc.get("venue_code") if "venue_code" in doc else None}
+    bad = []
+    if "date" in doc and doc["date"] != race_date:
+        bad.append("date")
+    if "venue_code" in doc and str(doc["venue_code"]).upper() != str(venue_code).upper():
+        bad.append("venue_code")
+    if bad:
+        raise HistoryMeetingMismatch(
+            f"{path.name} 屬於另一個場次，拒絕追加（檔案 date={existing['date']!r} "
+            f"venue_code={existing['venue_code']!r}；今次 date={race_date!r} "
+            f"venue_code={venue_code!r}；唔符：{'、'.join(bad)}）")
+
+
 def strip_ignored(source: str) -> str:
     """graphql-js `stripIgnoredCharacters` 嘅最小版本（夠用於冇 block string 嘅 query）。
 
@@ -241,6 +267,8 @@ def _write_snapshot_unlocked(meeting_dir: Path, *, race_date: str, venue: str, v
         os.replace(path, backup)
         print(f"⚠️ {path.name} 讀唔到（{exc}），已移去 {backup.name}", file=sys.stderr)
         doc = None
+    else:
+        ensure_history_meeting(path, doc, race_date, venue_code)
     if doc is None:
         doc = {
             "schema_version": 1,
@@ -452,6 +480,7 @@ def append_exotic_snapshot(meeting_dir: Path, identity, snapshot):
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         try:
             _, doc = read_observation(path)
+            ensure_history_meeting(path, doc, identity["date"], identity["venue_code"])
             check_exotic_history(doc, identity)
         except FileNotFoundError:
             doc = {**identity, "snapshots": []}

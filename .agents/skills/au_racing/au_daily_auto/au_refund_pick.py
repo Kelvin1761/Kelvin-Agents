@@ -115,6 +115,7 @@ def settle_meeting(meeting, *, today=None):
     from pathlib import Path
     from zoneinfo import ZoneInfo
     from au_exotic_settlement import atomic_json, results, valid_price
+    from au_timetable_evidence import confirmed_abandoned
 
     meeting = Path(meeting)
     syd = ZoneInfo('Australia/Sydney')
@@ -122,7 +123,7 @@ def settle_meeting(meeting, *, today=None):
     today = today or datetime.now(syd).date()
     sealed = json.loads((meeting / 'AU_Refund_Pick.json').read_text(encoding='utf-8'))
     timetable = json.loads((meeting / 'Race_Start_Times.json').read_text(encoding='utf-8'))
-    abandoned = {str(n) for n in timetable.get('abandoned') or []}
+    abandoned = {str(n) for n in timetable.get('abandoned') or []} | {str(n) for n in confirmed_abandoned(meeting, datetime.now(syd))}
     result_path = meeting / 'Race_Results_Reflector.md'
     finishes = results(result_path) if result_path.exists() else {}
     text = result_path.read_text(encoding='utf-8', errors='replace') if result_path.exists() else ''

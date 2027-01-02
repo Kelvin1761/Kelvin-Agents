@@ -126,6 +126,10 @@ def test_k253_is_a_new_series_counted_from_zero(db, monkeypatch):
     perf = {**F.performance([]), "settled": 2, "roi": 0.1}
     card = F.telegram_message("2026-12-30", [], kind="main", perf=F.performance([]), elo2_perf=perf)
     assert "只揀巡迴賽／WTA125／挑戰賽" in card and "新揀注規則（K253）（由零計）：2 注" in card
+    old = {**F.performance([]), "settled": 253, "ci_low": -0.2, "ci_high": -0.01}
+    state = {"250": {"verdict": "REJECT"}}                     # 舊規則判決唔可以掛落新規則頁尾
+    card = F.telegram_message("2026-12-30", [], kind="main", perf=old, elo2_perf=perf, state=state)
+    assert "前向判決" not in card and "未證實賺錢" in card
 
 
 # ---------------------------------------------------------------- 第 3 點：前向測試減到三個

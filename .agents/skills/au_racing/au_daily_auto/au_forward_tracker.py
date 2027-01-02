@@ -965,13 +965,22 @@ def check(*, work_dir: Path, push: Callable[[str], bool], run: Callable = _defau
                     sent[window] = True
         receipt = notified.get(test.key)
         new_judgment = item.get("rollback_note") and not (isinstance(receipt, dict) and receipt.get("rollback_decision"))
-        if item["ready"] and (test.key not in notified or new_judgment):
+        # 夠數先推咗、之後先有判決（等家族齊數）：判決要另推一次。舊收據冇 done：只補記，唔追推（證據離線時 ready=False，唔補記）。
+        if isinstance(receipt, dict) and "done" not in receipt and item["ready"] and not item.get("error"):
+            receipt["done"] = item["done"]
+        later_verdict = (isinstance(receipt, dict) and receipt.get("done") is False and item["done"]
+                         and bool(item.get("verdict")) and not item.get("error"))
+        if item["ready"] and (test.key not in notified or new_judgment or later_verdict):
             # 靜態測試文案不變；只有自學登記 arm 分「夠數／已判／到期未定」
             head = ("🧪 Forward 測試夠數" if test.key not in learned
                     else "🧪 自學 forward 到期未夠數，封「未定」（唔係夠數）" if item.get("verdict") == "UNDETERMINED"
                     else "🧪 自學 forward 已判" if item["done"] else "🧪 自學 forward 夠數")
+            if later_verdict and test.key not in learned:
+                head = "🧪 Forward 已判"
             judged = (f"判決：{item['verdict']}；{item['day_note']}\n"
                       if test.key == "model_blend_live" and item.get("verdict") and item.get("day_note") else "")
+            if later_verdict and not judged:
+                judged = f"判決：{item['verdict']}\n"
             if item.get("rollback_note"):
                 judged += item["rollback_note"] + "\n"
             delivered = push(f"{head}：{test.label}（{test.experiment}）\n"
@@ -979,7 +988,7 @@ def check(*, work_dir: Path, push: Callable[[str], bool], run: Callable = _defau
                  f"下一步：{test.action}\n"
                  "（live 唔會自動改，上唔上線係你決定）")
             if delivered is True:
-                notified[test.key] = {"count": item["count"], "minimum": item["minimum"]}
+                notified[test.key] = {"count": item["count"], "minimum": item["minimum"], "done": item["done"]}
                 if item.get("rollback_note"):
                     notified[test.key]["rollback_decision"] = True
     state["last"] = report
