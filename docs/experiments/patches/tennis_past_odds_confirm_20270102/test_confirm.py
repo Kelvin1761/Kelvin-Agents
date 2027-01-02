@@ -102,13 +102,25 @@ def test_only_matches_after_start_day_are_used():
     assert [confirm.clear_of_training("2024-05-22", d) for d in ("2024-05-21", "2024-05-22", "2024-05-23")] == [False, False, True]
 
 
+def test_late_finish_voids_before_any_metric():
+    confirm.no_late_finish([(1, "2024-05-26", "2024-06-09")])
+    for day in ("2024-06-10", "2024-06-11"):
+        with pytest.raises(SystemExit, match="資料無效"):
+            confirm.no_late_finish([(1, "2024-05-26", "2024-06-09"), (2, "2024-05-26", day)])
+
+
+def test_late_finish_counts_without_v2(monkeypatch, tmp_path):
+    with pytest.raises(SystemExit, match="資料無效"):
+        fake(monkeypatch, tmp_path, False, late=15)
+
+
 def test_conflict_limit_is_per_year():
     confirm.too_many_conflicts({"2023": 2600, "2024": 2600}, ["2024"] * 13)
     with pytest.raises(SystemExit):
         confirm.too_many_conflicts({"2023": 2600, "2024": 2600}, ["2024"] * 14)
 
 
-def fake(monkeypatch, tmp_path, flip):
+def fake(monkeypatch, tmp_path, flip, late=1):
     """細型全流程：第 3 場冇 v2；flip＝書價話佢係另一邊贏。"""
     import sources
     from tennis_wc.model import market
@@ -118,8 +130,9 @@ def fake(monkeypatch, tmp_path, flip):
     walk, mask, books, idents = [], [], [], {}
     for i in range(6):
         d = dt.date(2023, 5, 1 + i)
-        walk.append(f"{i},{d - dt.timedelta(1)},1,0.5")
-        mask.append(f"{i},{d - dt.timedelta(1)},1,{int(i != 2)},1,2,ATP,clay")
+        start = d - dt.timedelta(late if i == 2 else 1)
+        walk.append(f"{i},{start},1,0.5")
+        mask.append(f"{i},{start},1,{int(i != 2)},1,2,ATP,clay")
         ident = Id("ATP", d, "clay", names, ("T", "L"), None)
         win = names[1] if flip and i == 2 else names[0]
         books.append((sources.BookRow(ident, True, frozenset(("PS",)), {k: (1.5, 2.6) for k in sources.BOOKS}, win, None), full))

@@ -150,6 +150,14 @@ def clear_of_training(start, played):
     return played > start
 
 
+def no_late_finish(played):
+    """書價證實有賽事開始超過 14 日先打完 → 上面假設唔成立，出任何指標之前就停。"""
+    late = [(mid, start, day) for mid, start, day in played
+            if dt.date.fromisoformat(day) > dt.date.fromisoformat(start) + dt.timedelta(GAP)]
+    if late:
+        raise SystemExit(f"賽事超過 {GAP} 日先打完，資料無效：{late}")
+
+
 def too_many_conflicts(checked, years):
     for year, n in collections.Counter(years).items():
         if n > MAX_CONFLICT * checked[year]:
@@ -183,6 +191,7 @@ def build(args):
     with closing(sources.open_ro(args.db)) as conn:
         idents = sources.identities(conn, models, False)
     pairs = sources.link(idents, [b.identity for b, _ in books])
+    no_late_finish([(mid, walk[mid]["date"], books[j][0].identity.day.isoformat()) for mid, j in sorted(pairs.items())])
     ask, rows, clash, bad, checked, early = collections.defaultdict(list), [], [], set(), collections.Counter(), 0
     for mid, j in sorted(pairs.items()):
         (b, names), ident = books[j], idents[mid]
