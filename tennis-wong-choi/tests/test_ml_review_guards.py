@@ -78,6 +78,13 @@ def test_model_failure_rejects_stale_a_but_accepts_formula(monkeypatch):
     assert not ml_alone.prediction_allowed(pricing(True))
     assert ml_alone.prediction_allowed(pricing(False))
     assert not ml_alone.prediction_allowed('{}')
+    monkeypatch.setattr(ml_alone, 'active', lambda: True)
+    assert ml_alone.prediction_allowed(pricing(True)) and ml_alone.prediction_allowed('{}')
+    def stored(used, **inputs):
+        return json.dumps({'pricing': {'model': {'ml_alone': {'used': used}}}, 'feature_snapshot': {'ml_alone_inputs': inputs}})
+    assert not ml_alone.prediction_allowed(stored(True, tour='WTA', date='2027-01-02'))    # 停用前已存低嘅女子 A 價
+    assert ml_alone.prediction_allowed(stored(False, tour='WTA', date='2027-01-02'))
+    assert ml_alone.prediction_allowed(stored(True, tour='ATP', date='2027-01-02'))
 
 
 def test_invalid_manifest_falls_back(tmp_path, monkeypatch):

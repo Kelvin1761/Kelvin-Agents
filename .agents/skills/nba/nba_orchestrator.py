@@ -153,6 +153,14 @@ def extract_game_tag(json_path: str) -> str:
     )
 
 
+def select_requested_game(games: list[dict], game_arg: str) -> list[dict]:
+    """--game 只接受 AWAY_HOME 完整 tag，canonical 後完全相等（BOS_SA ≠ BOS_SAC、唔准調轉主客）。"""
+    wanted = canonical_game_tag(game_arg)
+    if not re.fullmatch(r"[A-Z]{2,4}_[A-Z]{2,4}", wanted):
+        return []
+    return [game for game in games if canonical_game_tag(game["tag"]) == wanted]
+
+
 def _load_espn_tags(date_str: str) -> set[str]:
     """Backward-compatible tag-only wrapper used by the main pipeline."""
     return load_espn_schedule(date_str)[0]
@@ -899,10 +907,9 @@ def main():
 
     # ── Filter to single game if --game specified ──
     if args.game:
-        game_filter = args.game.upper().replace(" ", "_").replace("@", "_")
-        filtered = [g for g in games if game_filter in g["tag"] or g["tag"] in game_filter]
-        if not filtered:
-            print(f"\n❌ 找不到賽事: '{args.game}'")
+        filtered = select_requested_game(games, args.game)
+        if len(filtered) != 1:
+            print(f"\n❌ 找不到唯一完全相符賽事: '{args.game}'（要 AWAY_HOME 完整 tag，例如 BOS_SAS）")
             print(f"   可用: {[g['tag'] for g in games]}")
             sys.exit(1)
         games = filtered

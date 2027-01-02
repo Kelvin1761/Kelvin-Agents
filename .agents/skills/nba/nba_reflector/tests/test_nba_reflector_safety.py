@@ -50,6 +50,16 @@ class NbaReflectorSafetyTests(unittest.TestCase):
             game,
         )
 
+    def test_report_match_is_exact_and_ordered(self) -> None:
+        sac = {"away": {"team": "BOS"}, "home": {"team": "SAC"}}
+        sas = {"away": {"team": "BOS"}, "home": {"team": "SA"}}
+        self.assertIsNone(match_report_to_game("Game_BOS_SA_Full_Analysis.md", [sac]))
+        self.assertIs(match_report_to_game("Game_BOS_SAS_Full_Analysis.md", [sac, sas]), sas)
+        self.assertIsNone(match_report_to_game("Game_SAS_BOS_Full_Analysis.md", [sas]))
+        self.assertIs(match_report_to_game("/x/Game_BOS_SAC_Full_Analysis.txt", [sac]), sac)
+        self.assertIsNone(match_report_to_game("Game_BOS_SAS_Full_Analysis.md", [sas, dict(sas)]))
+        self.assertIs(match_report_to_game("Game_1_BOS_SAC_Full_Analysis.txt", [sac]), sac)   # 2026-04 舊檔名帶序號
+
     def test_archive_gate_requires_every_leg_resolved_or_void(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "verification.json"
