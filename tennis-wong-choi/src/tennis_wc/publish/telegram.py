@@ -317,11 +317,43 @@ def ml_forward_milestone(log_dir: Path) -> str | None:
     return sent
 
 
+def past_odds_forward_milestone(log_dir: Path) -> str | None:
+    """過往賠率實力試上線（EXP-20270102-17）600／1,500 場各凍結一次（要 ≥20 個比賽日），通知失敗會重試；開關閂咗就唔讀唔發。"""
+    from tennis_wc.model import past_odds
+    from tennis_wc.select import past_odds_forward
+    from tennis_wc.store.db import get_connection
+
+    if not past_odds.enabled():
+        return None
+    path = log_dir / FORWARD_STATE
+    state = load_forward_state(log_dir, strict=True)
+    for n in past_odds_forward.MILESTONES:
+        if f"past_odds:{n}" in state:
+            continue
+        with get_connection() as conn:
+            result = past_odds_forward.comparison(conn, limit=n)
+        verdict = past_odds_forward.verdict(result)
+        if result["n"] < n or verdict is None:
+            continue
+        ci = result["rollback"]["ci"]
+        message = (f"🎾 網球過往賠率實力（試上線）{n} 場檢查：{verdict}（實際 {result['n']} 場、{result['days']} 日）。"
+                   f"混合減 A Δlog-loss {result['rollback']['delta']:+.4f}，95% CI [{ci[0]:+.4f}, {ci[1]:+.4f}]，"
+                   "負數＝混合準啲；下界 >0 先撤回。只係機率準唔準，仍未贏市場。")
+        if result["market"]["delta"] is not None:
+            message += f"混合減市場 {result['market']['delta']:+.4f}（{result['market_n']} 場）。"
+        state[f"past_odds:{n}"] = {"verdict": verdict, "comparison": result, "message": message, "notification_pending": True}
+        _atomic_json(path, state)
+    sent = None
+    for n in past_odds_forward.MILESTONES:
+        sent = _send_frozen(path, state, f"past_odds:{n}", sent_only=True) or sent
+    return sent
+
+
 def forward_milestone(log_dir: Path) -> str | None:
-    """新版精選、實力分同機器學習勝率各自夠數時凍結，通知失敗會重試。"""
+    """新版精選、實力分、機器學習勝率同過往賠率實力各自夠數時凍結，通知失敗會重試。"""
     verdict = None
     failure = None
-    for monitor in (ml_forward_milestone, _k253_forward_milestone, _elo_forward_milestone):
+    for monitor in (ml_forward_milestone, past_odds_forward_milestone, _k253_forward_milestone, _elo_forward_milestone):
         try:
             verdict = monitor(log_dir) or verdict
         except Exception as exc:
@@ -841,6 +873,18 @@ def publish_forward_board(log_dir: Path) -> int:
                            status=status(cmp["n"] if cmp.get("days", 0) >= ml_forward.elo_forward.MIN_DAYS else 0, final, f"ml_alone:{final}"),
                            note="A 減舊公式 log-loss；95% CI 下界 >0 撤回；未證明贏莊家",
                            verdict=(state.get(f"ml_alone:{final}") or {}).get("verdict")))
+    from tennis_wc.model import past_odds
+    if past_odds.active():
+        from tennis_wc.select import past_odds_forward
+        with get_connection() as conn:
+            cmp = past_odds_forward.comparison(conn)
+        final = past_odds_forward.MILESTONES[-1]
+        rows.append(fb.row("past_odds", past_odds.LABEL, past_odds_forward.EXPERIMENT,
+                           count=cmp["n"], minimum=final, unit="場",
+                           status=status(cmp["n"] if cmp.get("days", 0) >= past_odds_forward.elo_forward.MIN_DAYS else 0, final, f"past_odds:{final}"),
+                           note="混合減 A log-loss；600／1,500 場 95% CI 下界 >0 撤回；仍未贏市場",
+                           verdict=(state.get(f"past_odds:{final}") or state.get(f"past_odds:{past_odds_forward.MILESTONES[0]}")
+                                    or {}).get("verdict")))
     from tennis_wc.select import earliest_price, earliest_price_eval
     with get_connection() as conn:
         ep_rows = earliest_price.outcome_rows(conn)

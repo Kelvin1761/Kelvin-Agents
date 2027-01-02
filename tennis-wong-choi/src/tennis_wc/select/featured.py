@@ -962,6 +962,9 @@ def telegram_message(match_date: str, picks: list[dict], *, kind: str, perf: dic
     from tennis_wc.model import ml_alone
     if ml_alone.active():
         head.append(f"{ml_alone.LABEL}（只代表機率準咗，未證明贏莊家）")
+        from tennis_wc.model import past_odds
+        if past_odds.active():
+            head.append(f"{past_odds.LABEL}（只用之前賽事賠率；仍未贏市場）")
     footer = ["", _progress_line(perf, gated_perf), MODEL_EDGE_NOTICE,
               "未證實賺錢，只係紙上前向測試，唔好落真錢。" if verdict is None
               else f"前向判決：{verdict}（落唔落真錢由 Kelvin 決定）"]

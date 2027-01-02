@@ -276,6 +276,9 @@ def export_tennis_tracking(db_path, log_dir=None):
         from tennis_wc.model import ml_alone
         if ml_alone.active():
             result["ml_alone_trial"] = {"label": ml_alone.LABEL, "tooltip": ml_alone.TOOLTIP}
+            from tennis_wc.model import past_odds   # EXP-20270102-17：只喺 A 之上套用，開關開住兼係數齊先標
+            if past_odds.active():
+                result["past_odds_trial"] = {"label": past_odds.LABEL, "tooltip": past_odds.TOOLTIP}
     except (ImportError, AttributeError):
         pass
     if not db_path or not Path(db_path).is_file():

@@ -23,6 +23,7 @@
   shadow arm `no_odds_cap`、`no_game_hcp`、`max_disagree20`、`no_data_gate` 由 `featured.K253_SINCE` 起停收新注（`ShadowArm.stopped_since`；紀錄、已凍結判決保留，總板標「已停」）；
   `cap3` 剔爭議賽果後「已結算＋未結算」夠 250 就停收（`stop_after`），250 判完唔會再判 600。終判保留同期舊規則數字，只有生效後曾讀唔到凍結狀態嘅輪次先會報缺輪。保留 `pre_max20`（舊現役規則撤回對照）、`elo_v2` 同最早價走勢。
   **機器學習勝率撤回監察**（EXP-20261227-02 A，總板 id `ml_alone`）由 `select/ml_forward.py` 計。只計實際用 A 嘅賽前預測，夠 3,000 場同最少 20 個賽日先凍結一次。A 減舊公式每場 log-loss 嘅 95% CI 下界 >0 就建議撤回，否則維持試上線；`forward_milestone` 通知 Kelvin。
+  **過往賠率實力撤回監察**（EXP-20270102-17，總板 id `past_odds`）由 `select/past_odds_forward.py` 計，結構同上面一樣（共用 `elo_forward.comparison`）。只計 A 同混合都用咗嘅賽前預測，混合（正式）減 A 本身（`pricing.model.past_odds.base_probability`）每場 log-loss；首次夠 600 場兼最少 20 個比賽日判一次、1,500 場再判一次。95% CI 下界 >0 建議撤回，跨零維持試上線。`ml_alone` 監察改讀 `ml_alone.probability`（A 本身），比較對象不變。撤回＝`TENNIS_PAST_ODDS=0` 或者清空 `model/resources/past_odds_coef.json`；之後 `prediction_allowed` 唔准再用舊混合預測定新價。
   `pre_max20` 只計完整配對日，600／2,500 注各凍結一次。現役減舊規則 ROI 嘅賽日 bootstrap 95% CI 上界 < 0 先建議撤回；包含零或計唔到 CI 就保留，已凍結判決照錄。
   UTR／ITF 唔再抓逐場盤口頁、唔再定價（`ingest_odds.tier_policy`；級別未明照抓兼報警），列表頁同賽果照入庫。
   **歷史回看限制（總指揮覆核，2026-12-28）**：12-01 至 12-21 共 0／21 日可完整重播：12-01 冇輪次紀錄（涉及 7 注）；12-02 至 12-21 價格版本缺失或晚於輪次。舊精選 107 注有 29 注不合新限制（差距 28、賠率 3，有重疊）；餘下 78 注中 74 注已結算，事後 ROI +9.5%［−12.1%, +30.3%］。區間跨零，亦不代表新規則實際選注。

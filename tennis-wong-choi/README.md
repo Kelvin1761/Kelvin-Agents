@@ -44,6 +44,9 @@ replay (`docs/experiments/patches/tennis_rebuild/`).
 - 退回：環境變數 `TENNIS_ML_ALONE=0`。
 - 模型用到 2025-12-17，年度凍結實測最長 399 日，2027-01-21 前要重新凍結。387 場程式一致性核對最大 logit 差係 0，歷史賽前入庫時點仍未證實。
   **未證明贏到莊家**。淡季冇有效 A 精選對照。K253 首 250 注嘅 ROI 量度成套揀注規則嘅表現；A 對精選回報嘅獨立影響仍然未知。A 沿用該賽日嘅精選規則。查某注有冇用 A，跟封存嘅 `match_prediction_id` 睇預測嘅 `pricing.model.ml_alone.used`。
+- 過往賠率實力（EXP-20270102-17，`model/past_odds.py`，試上線）：A 用咗嗰場先套用 z = a·z_A + b·x；x 只用比賽日早過今場、快照早過決定時間嘅乾淨賽前價（`select/clean_price.py`），今場價唔入。
+  雙方各 <3 場、係數檔（`model/resources/past_odds_coef.json`）未齊 → 照用 A，`pricing.model.past_odds.reason` 寫明。`ml_alone.probability` 照記 A 本身，`past_odds.base_probability` 同一個數。
+  撤回監察 `select/past_odds_forward.py`（600／1,500 場）；退回：`TENNIS_PAST_ODDS=0`。仍未贏市場；女子單獨未證實。
 
 ## Commands
 
