@@ -1096,6 +1096,7 @@ class Explanations:
             "draw_pressure": "排檔形勢有機會令早段走位先蝕",
             "distance_unproven": "今場路程仍未有足夠實績支持",
             "distance_record_weak": "同程往績未足以建立信心",
+            "medical_issue_recorded": "近仗短評有醫療事故紀錄，要留意恢復情況",
             "medical_record_unknown": "健康資料未算齊全，唔可以完全放鬆",
         }
         return mapping.get(flag, "")

@@ -417,6 +417,11 @@ class AutoOutputTests(unittest.TestCase):
         risk_b, _ = eng_b._risk_screen(neutral)
         self.assertNotIn("medical_record_unknown", eng_f.risk_flags)
         self.assertIn("medical_record_unknown", eng_b.risk_flags)
+        known = RacingEngine({**blank, "_data": {"medical_flags": "第2仗: ⚠️ 傷患·不良於行"}}, {"distance": "1600m"})
+        risk_known, _ = known._risk_screen(neutral)
+        self.assertIn("medical_issue_recorded", known.risk_flags)
+        self.assertNotIn("medical_record_unknown", known.risk_flags)
+        self.assertEqual(risk_known, risk_b)
         self.assertGreater(risk_f, risk_b)  # foreign not docked for missing HK medical
 
         conf_f, _, _ = eng_f._confidence_score(neutral)

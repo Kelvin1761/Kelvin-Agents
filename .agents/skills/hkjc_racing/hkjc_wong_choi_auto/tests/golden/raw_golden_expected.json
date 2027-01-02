@@ -768,7 +768,7 @@
 "rank_score": 40.16,
 "risk_flags": [
 "distance_record_weak",
-"medical_record_unknown"
+"medical_issue_recorded"
 ],
 "run_style": {
 "code": "F",
@@ -4308,7 +4308,7 @@
 "rank_score": 50.34,
 "risk_flags": [
 "draw_pressure",
-"medical_record_unknown",
+"medical_issue_recorded",
 "season_unplaced"
 ],
 "run_style": {
@@ -5545,7 +5545,7 @@
 "rank_score": 42.32,
 "risk_flags": [
 "distance_record_weak",
-"medical_record_unknown",
+"medical_issue_recorded",
 "season_unplaced"
 ],
 "run_style": {
@@ -8917,7 +8917,7 @@
 "risk_flags": [
 "draw_position_mismatch",
 "draw_pressure",
-"medical_record_unknown"
+"medical_issue_recorded"
 ],
 "run_style": {
 "code": "B",

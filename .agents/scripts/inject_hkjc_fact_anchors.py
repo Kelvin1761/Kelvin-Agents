@@ -2987,7 +2987,7 @@ def generate_horse_block(horse: dict, today_venue: str = '',
         max_sects = max(len(r['sections']) for r in sect_profile_rows)
         s_headers = ' | '.join(f"S{i+1}" for i in range(max_sects))
         d_headers = ' | '.join(f"Δ{i+1}" for i in range(max_sects))
-        lines.append(f"| # | 日期 | 距離 | {s_headers} | {d_headers} | 形態 |")
+        lines.append(f"| # | 日期 | 距離 | {s_headers} | {d_headers} | 原始分段形態（未扣標準） |")
         sep = ' | '.join('---' for _ in range(max_sects))
         lines.append(f"|---|------|------|{sep}|{sep}|------|")
         for idx, row in enumerate(sect_profile_rows):

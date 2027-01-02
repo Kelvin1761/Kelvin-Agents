@@ -310,8 +310,9 @@ class LeafScores:
             notes.append("海外賽駒，本會醫療欄無記錄，按中性處理")
         else:
             score += scoring.RISK_SCREEN_WEIGHTS.get("medical_unknown_pen", -8.0)
-            self.risk_flags.append("medical_record_unknown")
-            notes.append("醫療欄資料不足")
+            known = bool(medical) and medical != "N/A"      # 同 _medical_note 一樣分法；篩查扣分不變
+            self.risk_flags.append("medical_issue_recorded" if known else "medical_record_unknown")
+            notes.append("賽事短評有醫療事故紀錄" if known else "醫療欄資料不足")
         if self._is_debut():
             score += scoring.RISK_SCREEN_WEIGHTS.get("debut_pen", -5.0)
             self.risk_flags.append("debut_race_experience_unknown")

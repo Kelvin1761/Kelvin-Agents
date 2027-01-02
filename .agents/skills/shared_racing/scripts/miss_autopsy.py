@@ -76,6 +76,7 @@ THIN_HORSE_WEAK_LEAVES = 4
 # 4,645 匹賽前基準（2025-09 起）：≥2 = 14.1%、≥3 = 5.7%（對齊 AU ≥4 嘅 ~6%）、≥4 = 0.2%。
 # ≥3 嘅組成：初出馬 150 匹（班次＋路程 career_tag＋初出旗），冇近績／路程數據兼
 # 醫療紀錄不明 115 匹 —— 兩類都真係證據薄。量度只用咗賽前輸入。
+# 2027-01-02 起已知有醫療事故嘅馬改標 medical_issue_recorded，唔再計入；上面數字係舊標籤口徑，未重新量。
 HKJC_THIN = {
     "missing_provenance": frozenset({"missing_neutral", "career_tag"}),
     "policy_leaves": frozenset({"track_going_score"}),
