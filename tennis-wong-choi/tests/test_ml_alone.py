@@ -137,6 +137,9 @@ def test_missing_inputs_and_out_of_range_fall_back(frozen):
     assert missing['surface_source'] == 'historical_fixture_surfaces'
     assert "唔喺訓練範圍" in ml_alone.apply(_row(tier="ITF"))["reason"]
     assert ml_alone.apply(_row())["used"]
+    assert ml_alone.apply(_row(tour="WTA", date="2026-05-18"))["used"]
+    stale = ml_alone.apply(_row(tour="WTA", date="2026-05-19"))
+    assert not stale["used"] and "女子賽往績" in stale["reason"]
 
 
 def _snapshot(inputs):

@@ -34,7 +34,7 @@ from zoneinfo import ZoneInfo
 NBA_SKILL_DIR = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(NBA_SKILL_DIR))
 from nba_identity import player_name_key, leg_box_name, ROSTER_ALIASES
-from nba_schedule import canonical_team_abbr
+from nba_schedule import canonical_game_tag, canonical_team_abbr
 
 if sys.stdout.encoding != 'utf-8':
     sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8', errors='replace')
@@ -331,16 +331,14 @@ def verify_legs(legs, game_result, *, now=None):
 
 
 def match_report_to_game(report_path, games):
-    """Match an analysis report to a game result by team abbreviations."""
-    basename = os.path.basename(report_path).upper()
-
-    for game in games:
-        home = canonical_team_abbr(game.get('home', {}).get('team', ''))
-        away = canonical_team_abbr(game.get('away', {}).get('team', ''))
-        canonical_basename = basename.replace('WSH', 'WAS')
-        if home and away and home in canonical_basename and away in canonical_basename:
-            return game
-    return None
+    """Match Game_{AWAY}_{HOME}_Full_Analysis.* to exactly one result (canonical tag, order matters)."""
+    found = re.match(r"GAME_(?:\d+_)?([A-Z]{2,4}_[A-Z]{2,4})_FULL_ANALYSIS\.", os.path.basename(report_path).upper())
+    if not found:
+        return None
+    wanted = canonical_game_tag(found.group(1))
+    matches = [game for game in games
+               if canonical_game_tag(f"{game.get('away', {}).get('team', '')}_{game.get('home', {}).get('team', '')}") == wanted]
+    return matches[0] if len(matches) == 1 else None
 
 
 def main():

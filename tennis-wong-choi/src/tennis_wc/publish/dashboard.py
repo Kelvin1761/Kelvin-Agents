@@ -41,6 +41,12 @@ def record_evidence(match_date: str, report_path: Path) -> dict:
         recommendations=picks)
 
 
+def _status(result) -> dict:
+    if result.ok or result.detail in {"queued", "disabled"}:
+        return {"attempted": result.detail != "disabled", "status": "deployed" if result.ok else result.detail}
+    return {"attempted": True, "status": "failed", "error": str(result.detail)[:300]}    # 冇原因就查唔到點解發佈失敗
+
+
 def deploy(match_date: str, payload: dict) -> dict:
     """Cloudflare deploy, only when readiness says the run is complete."""
     from cloudflare_deploy_hook import run_post_success_cloudflare_deploy_result
@@ -55,7 +61,7 @@ def deploy(match_date: str, payload: dict) -> dict:
             source="Tennis Wong Choi", target_dir=drive_dir(match_date), skip=False, allow_failure=True)
     except Exception as exc:  # noqa: BLE001 - deploy is non-fatal
         return {"attempted": True, "status": "failed", "error": f"{type(exc).__name__}: {exc}"}
-    return {"attempted": result.detail != "disabled", "status": "deployed" if result.ok else result.detail if result.detail in {"queued", "disabled"} else "failed"}
+    return _status(result)
 
 
 def deploy_settled(match_date: str) -> dict:
@@ -73,4 +79,4 @@ def deploy_settled(match_date: str) -> dict:
             source="Tennis Wong Choi 精選結算", target_dir=drive_dir(match_date), skip=False, allow_failure=True)
     except Exception as exc:  # noqa: BLE001 - deploy is non-fatal
         return {"attempted": True, "status": "failed", "error": f"{type(exc).__name__}: {exc}"}
-    return {"attempted": result.detail != "disabled", "status": "deployed" if result.ok else result.detail if result.detail in {"queued", "disabled"} else "failed"}
+    return _status(result)

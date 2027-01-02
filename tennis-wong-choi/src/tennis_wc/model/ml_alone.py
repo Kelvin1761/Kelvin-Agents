@@ -23,9 +23,12 @@ FATIGUE_SWITCH = "TENNIS_ML_ALONE_FATIGUE"
 MODEL_ENV = "TENNIS_ML_ALONE_MODEL"
 LABEL = "網球機器學習勝率・試上線・forward 監察中"
 TOOLTIP = ("正式勝率改用網球機器學習（單獨用，EXP-20261227-02 A）：歷史對校準 v2 每場 log-loss −0.01039 [−0.01255, −0.00822]。"
-           "舊公式照計照記；3,000 場檢查，A 比舊公式差（95% CI 下界 >0）就撤回。缺輸入或模型讀唔到嘅場次用返舊公式。"
+           "舊公式照計照記；3,000 場檢查，A 比舊公式差（95% CI 下界 >0）就撤回。女子賽（往績欠場地同發球數據）、缺輸入或模型讀唔到嘅場次用返舊公式。"
            "只代表機率準咗，未證明贏莊家。")
 MANIFEST = Path(__file__).resolve().parent / "resources" / "ml_alone_manifest.json"
+# 女子往績來源 2026-05-18 停更，之後往績冇場地同發球數據；同期 A 明顯差過舊公式（EXP-20270102-20）。
+# 補返來源兼重新驗過先好拆。
+WTA_STALE_SINCE = "2026-05-19"
 CONTEXT = ("x_hv", "x_awt", "x_dist")
 
 _CACHE: dict = {}
@@ -49,15 +52,20 @@ def with_fatigue(conn, base, match, name, level, day, decision, start):
     return {**base, **fields, "fatigue_as_of": decision}
 
 
+def _wta_stale(inputs) -> bool:
+    return inputs.get("tour") == "WTA" and str(inputs.get("date") or "9999") >= WTA_STALE_SINCE
+
+
 def prediction_allowed(pricing_json) -> bool:
-    """撤回後唔再用舊 A 預測做新價；已封存紀錄不變。"""
-    if active():
-        return True
+    """撤回後（或者女子賽停用後）唔再用舊 A 預測做新價；已封存紀錄不變。"""
+    on = active()
     try:
-        model = json.loads(pricing_json)["pricing"]["model"]
-        return not (model.get("ml_alone") or {}).get("used", False)
+        payload = json.loads(pricing_json)
+        if not (payload["pricing"]["model"].get("ml_alone") or {}).get("used", False):
+            return True
+        return on and not _wta_stale((payload.get("feature_snapshot") or {}).get("ml_alone_inputs") or {})
     except (TypeError, ValueError, KeyError, AttributeError):
-        return False
+        return on
 
 
 def manifest() -> dict:
@@ -253,6 +261,9 @@ def apply(inputs) -> dict:
         return info
     if inputs.get("tour") not in model["tours"] or inputs.get("tier") not in model["tiers"]:
         info["reason"] = f"巡迴賽／級別唔喺訓練範圍（{inputs.get('tour')}／{inputs.get('tier')}）"
+        return info
+    if _wta_stale(inputs):
+        info["reason"] = "女子賽往績 2026 年 5 月起冇場地同發球數據，新模型未夠準，暫用舊公式"
         return info
     try:
         z = score(features(inputs, model), model)
