@@ -505,9 +505,10 @@ def write_rating_history(table: dict) -> Path:
     return p
 
 
-def win_ratings_table() -> dict:
+def win_ratings_table(pairs=()) -> dict:
     """贏馬評分表（EXP-20261115-15 降班＋評分跌返贏馬分）：HKJC 馬匹頁每次贏馬嘅 [日期, 評分]。
-    live 近 6 仗以外嘅贏馬靠呢個表；近 6 仗由 Logic rating_trend 補。"""
+    live 近 6 仗以外嘅贏馬靠呢個表；近 6 仗由 Logic rating_trend 補。
+    馬匹頁存檔 2026-11-11 後冇再更新，之後嘅頭馬由評分歷史表 trainer_pairs（逐賽日新賽果）補。"""
     horses: dict[str, list] = {}
     path = PARSED.with_name("horses.jsonl.gz")
     for line in gzip.open(path, "rt", encoding="utf-8"):
@@ -521,6 +522,11 @@ def win_ratings_table() -> dict:
                 continue
             if pos.lstrip("0") == "1" and rating.isdigit():
                 horses.setdefault(code, []).append([f"{yy}-{mm}-{dd}", int(rating)])
+    for row, _prior in pairs:
+        if str(row["pos"]).strip().lstrip("0") == "1":
+            runs = horses.setdefault(row["horse_id"].rsplit("_", 1)[-1], [])
+            if all(day != row["date"] for day, _rating in runs):
+                runs.append([row["date"], int(row["rating"])])
     for v in horses.values():
         v.sort()
     return {"version": 1, "horses": horses}
@@ -737,10 +743,16 @@ def update() -> int:
     mh = market_history_table()
     write_market_history(mh)
     try:
-        write_rating_history(rating_history_table())
-    except Exception as exc:
-        print(f"評分歷史表更新失敗：{type(exc).__name__}: {exc}", file=sys.stderr)
-    write_win_ratings(win_ratings_table())
+        history = rating_history_table()
+        write_rating_history(history)
+        wins = win_ratings_table(history["trainer_pairs"])
+        write_win_ratings(wins)
+    except Exception as exc:                # 贏馬表靠佢補新頭馬：邊步失敗就由嗰步起保留上一版
+        notify(f"⚠️ HKJC 評分歷史表／贏馬評分表更新失敗，沿用上一版：{type(exc).__name__}: {exc}")
+        wins = {"horses": {}}
+    last_win = max((day for runs in wins["horses"].values() for day, _ in runs), default="")
+    if last_win and last_win < mh["last_date"]:          # 每個賽日一定有頭馬：表停咗就出聲，唔好日日重寫舊內容
+        notify(f"⚠️ HKJC 贏馬評分表內容只到 {last_win}，賽果已到 {mh['last_date']}")
     write_run_style(run_style_table())
     write_battlefield(battlefield_table())
     ih = incident_history_table()

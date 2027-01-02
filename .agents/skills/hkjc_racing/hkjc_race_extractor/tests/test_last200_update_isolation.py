@@ -38,8 +38,9 @@ def test_shadow_write_failure_does_not_block_formal_tables(tmp_path, monkeypatch
     def fail():
         raise OSError('disk failure')
     monkeypatch.setattr(build, 'write_last200', fail)
-    monkeypatch.setattr(build, 'rating_history_table', lambda: {'version': 1, 'horses': {}})
-    for name in ('debut_events', 'win_ratings_table', 'run_style_table', 'battlefield_table', 'incident_history_table', 'incident_text_table'):
+    monkeypatch.setattr(build, 'rating_history_table', lambda: {'version': 1, 'horses': {}, 'trainer_pairs': []})
+    monkeypatch.setattr(build, 'win_ratings_table', lambda pairs: {'version': 1, 'horses': {'A1': [['2026-11-11', 60]]}})
+    for name in ('debut_events', 'run_style_table', 'battlefield_table', 'incident_history_table', 'incident_text_table'):
         monkeypatch.setattr(build, name, lambda: {})
     monkeypatch.setattr(build, 'market_history_table', lambda: {'last_date': 'today', 'horses': {}})
     for name in ('write_debut', 'write_market_history', 'write_rating_history', 'write_win_ratings', 'write_run_style', 'write_battlefield', 'write_incident_history', 'write_incident_text'):
@@ -49,6 +50,7 @@ def test_shadow_write_failure_does_not_block_formal_tables(tmp_path, monkeypatch
     assert build.update() == 0
     assert 'write_rating_history' in calls and 'write_incident_text' in calls and 'write_market_history' in calls
     assert any('disk failure' in item for item in warnings)
+    assert any('贏馬評分表內容只到 2026-11-11' in item for item in warnings)
 
 
 def test_manual_build_shadow_failure_does_not_block_formal_tables(monkeypatch, capsys):
@@ -71,3 +73,14 @@ def test_manual_build_shadow_failure_does_not_block_formal_tables(monkeypatch, c
     assert build.main() == 0
     assert calls == ['write', 'write_rating_history', 'write_market_history', 'write_run_style', 'write_battlefield', 'write_incident_history', 'write_incident_text', 'write_debut']
     assert 'disk failure' in capsys.readouterr().err
+
+
+def test_win_ratings_adds_new_winners_from_rating_pairs(tmp_path, monkeypatch):
+    import gzip, json
+    monkeypatch.setattr(build, 'PARSED', tmp_path / 'sectionals.jsonl.gz')
+    with gzip.open(tmp_path / 'horses.jsonl.gz', 'wt', encoding='utf-8') as f:
+        f.write(json.dumps({'horse_id': 'HK_2025_A001', 'runs': [{'pos': '01', 'rating': '52', 'date': '01/11/2026'}]}))
+    row = lambda hid, day, pos, rating: [{'horse_id': hid, 'date': day, 'pos': pos, 'rating': rating}, {}]
+    table = build.win_ratings_table([row('HK_2025_A001', '2026-12-06', '1', 60.0), row('HK_2025_A001', '2026-11-01', '1', 52.0),
+                                     row('HK_2025_A002', '2026-12-06', '2', 55.0)])
+    assert table['horses'] == {'A001': [['2026-11-01', 52], ['2026-12-06', 60]]}
