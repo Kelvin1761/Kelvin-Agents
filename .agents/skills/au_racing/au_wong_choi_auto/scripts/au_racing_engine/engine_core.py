@@ -2519,7 +2519,13 @@ class RacingEngine(NarrativeMixin):
         # ⚠️ 入分（近績穩定性「重複交代獎勵」+2）。「同場同程: 1:」只認啱啱 1 戰、唔理有冇上名 ——
         # 已知怪，但改佢係模型改動，要另行 A/B（EXP-20261103-02 記錄）。
         track_line = str(self.data.get("track_record_line") or "")
-        if "同場同程: 1:" in track_line:
+        if os.environ.get("WC_AU_RESEARCH_REPEAT_FIX") == "1":
+            # I628 研究開關（EXP-20270102-21 臂①，預設關）：要 N:W-S-T 真係有上名先算直接對位。
+            m = re.search(r"同場同程:\s*([^|]+)", track_line)
+            rec = _track.record(m.group(1) if m else "")
+            if rec["complete"] and rec["starts"] >= 1 and rec["places"] >= 1:
+                return "同場同程已有直接對位"
+        elif "同場同程: 1:" in track_line:
             return "同場同程已有直接對位"
         track_stats = self._track_records()["同場"]
         if not track_stats["complete"]:
@@ -3024,10 +3030,14 @@ class RacingEngine(NarrativeMixin):
         # 近 2 仗平均輸距 vs 之前場次，改善/惡化 ≥2L → ±3。
         # A/B：全檔 GGP +1、A窗 +1、winT3 +0.6pp，無指標倒退；放近績側反而蝕（已反證）。
         margins = []
+        winner_zero = os.environ.get("WC_AU_RESEARCH_MARGIN_FIX") == "1"   # I628 研究開關（EXP-20270102-21 臂②，預設關）
         for entry in self._official_entries()[:4]:
-            m = re.search(r"\(([-+]?\d+(?:\.\d+)?)L\)", str(entry.get("placing") or ""))
+            placing = str(entry.get("placing") or "")
+            m = re.search(r"\(([-+]?\d+(?:\.\d+)?)L\)", placing)
             if m:
                 margins.append(float(m.group(1)))
+            elif winner_zero and re.match(r"\s*1(?!\d)", placing):
+                margins.append(0.0)   # 頭馬冇寫 (-xL)：當輸 0 L，唔再成行消失
         if len(margins) >= 3:
             recent_margin = sum(margins[:2]) / 2
             older_margin = sum(margins[2:]) / len(margins[2:])
