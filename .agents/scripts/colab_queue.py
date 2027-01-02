@@ -534,6 +534,12 @@ def validate_job(args, title, priority, est_cu, max_attempts, *, clock=None, sca
     if args['gpu'] not in colab_job.GPU_CHOICES or any(g not in colab_job.GPU_FALLBACK_CHOICES for g in args['gpu_fallbacks']) or args['dry_run']:
 
         raise ValueError('invalid GPU or dry run')
+    # D37 窄例外（EXP-20270102-24）：全部輸入對晒指紋先免掃日期；標題係呢個編號但唔合格就拋，唔會退返一般單
+    d37 = colab_job.d37_job(args['script'], args['input'], title,
+                            extras=bool(args['input_dir'] or args['repo_bundle'] or args['domain']
+                                        or args['job_category'] or args['hkjc_static_metadata']),
+                            forbidden_dates=frozenset(date.fromisoformat(x) for item in args['holdout_dates']
+                                                      for x in item.split(','))) or frozenset()
     prerace_cat = colab_job.prerace_category(SimpleNamespace(**args))
     if prerace_cat:
         forbidden = frozenset(date.fromisoformat(x) for item in args['holdout_dates'] for x in item.split(','))
@@ -550,6 +556,8 @@ def validate_job(args, title, priority, est_cu, max_attempts, *, clock=None, sca
                 raise ValueError('TabICL manifest hash mismatch')
     else:
         for path in args['input']:
+            if Path(path).name in d37:
+                continue
             forbidden = frozenset(date.fromisoformat(x) for item in args['holdout_dates'] for x in item.split(','))
             colab_job.validate_queue_member(path, date.fromisoformat(args['holdout_after']), scan_all_values=args['hkjc_static_metadata'], forbidden_dates=forbidden)
     est_cu = max(est_cu, (args['timeout'] + 600) / 3600 * max(RATES[g] for g in [args['gpu'], *args['gpu_fallbacks'], *(['T4'] if args['gpu'] != 'none' and not args['no_t4_fallback'] else [])]))

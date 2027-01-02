@@ -383,6 +383,99 @@ def _validate_au_tabicl(script, inputs, first_start, *, manifest_path=None, cloc
             raise ValueError('empty meeting or first race already started')
 
 
+# D37（Kelvin 2027-01-02）：EXP-20270102-24 用現役 TabICL 補計 2026-10-14～12-20 香港場次機率。
+# 窄例外（照 D27／D36）：標題以呢個編號開頭；script、三份凍結訓練表、凍結雲端檔、一份包，全部要對指紋；
+# 包欄名要同現役輸入逐欄一樣而且全部喺 D37_COLUMNS，每行日期喺範圍內（包頭尾）。其他單一律照舊。
+D37_EXPERIMENT = 'EXP-20270102-24'
+D37_START, D37_END = date(2026, 10, 14), date(2026, 12, 20)
+D37_PACK_NAME = 'd37_features.csv'
+D37_CLOUD_NAME = 'hkjc_tabicl_cloud.py'
+D37_PACK_SHA256 = frozenset({'89db2813dac54da5ec30ca3661a0e4b8581424194edd2745910861890011357a'})      # build.py 印出、覆核後先填；空 = 全部拒
+D37_SCRIPT_SHA256 = frozenset({'b332dbb37c0e92bad99107978a08354ec0924f31794f0fa8f6f31fa4db5b90c4'})    # colab.py；同上
+# 現役輸入有上仗官方獨贏賠率，`raw` 亦含 market_history_delta（上仗 log 賠率）；D37 字面「唔包賠率」。
+# Kelvin 2027-01-02 D40 批准一齊上傳（只限以前賽事官方賠率；今場賠率、賽果照拒）。
+D37_NEEDS_KELVIN = frozenset((*(f'x_l{i}_odds' for i in range(1, 7)), 'raw'))
+D37_PRICE_APPROVED = D37_NEEDS_KELVIN
+D37_COLUMNS = frozenset((
+    'date', 'n', 'race', 'debut',
+    *(f'f_{k}_score' for k in ('class', 'confidence', 'consistency', 'distance', 'draw', 'form', 'formline_strength',
+                               'jockey', 'margin_trend', 'race_shape_context', 'risk', 'same_distance_signal', 'speed',
+                               'track_going', 'trackwork_trend', 'trainer', 'weight')),
+    *(f'm_{k}' for k in ('class_advantage', 'distance_fit', 'form_line', 'horse_health', 'race_shape', 'sectional',
+                         'stability', 'trackwork', 'trainer_signal')),
+    'x_awt', 'x_cls', 'x_days', 'x_dist', 'x_draw', 'x_field', 'x_hv',
+    *(f'x_l{i}_{s}' for i in range(1, 7) for s in ('cls', 'ddist', 'draw', 'lbw', 'pos', 'rating', 'same_surf', 'wt')),
+    'x_n_past', 'x_oth_n', 'x_oth_pos', 'x_rating', 'x_same_n', 'x_same_pos', 'x_wt',
+))
+D37_SKIP_SCAN = frozenset(('features_0.csv', 'features_1.csv', 'features_2.csv', D37_CLOUD_NAME, D37_PACK_NAME))
+
+
+def _d37_frozen():
+    data = TABICL_RESOURCE.read_bytes()
+    if hashlib.sha256(data).hexdigest() != TABICL_RESOURCE_SHA256:
+        raise ValueError('D37：凍結模型資源雜湊唔對')
+    return json.loads(data)
+
+
+def is_d37(title):
+    """標題以 EXP-20270102-24 開頭而且後面唔係數字（-240 唔算）。"""
+    return re.match(re.escape(D37_EXPERIMENT) + r'(?!\d)', str(title or '')) is not None
+
+
+def d37_job(script, inputs, title, *, extras=False, forbidden_dates=frozenset()):
+    """唔係 D37 單 → None；係而且全部合格 → 免掃日期嘅檔名；係但唔合格 → 拋（唔會退返一般單）。"""
+    if not is_d37(title):
+        return None
+    if extras:
+        raise ValueError('D37：唔准夾資料夾、封包、domain 或者其他類別')
+    frozen = _d37_frozen()
+    if not D37_PRICE_APPROVED <= D37_NEEDS_KELVIN:
+        raise ValueError('D37：批准名單只可以係上仗賠率欄同 raw')
+    if inspect_file(script)['sha256'] not in D37_SCRIPT_SHA256:
+        raise ValueError('D37：script 指紋未登記')
+    paths = {Path(p).name: Path(p) for p in inputs}
+    training = frozen['training_sha256']
+    if len(paths) != len(inputs) or set(paths) != {*training, D37_CLOUD_NAME, D37_PACK_NAME}:
+        raise ValueError('D37：輸入要係三份凍結訓練表、凍結雲端檔同一份包')
+    if any(inspect_file(paths[n])['sha256'] != sha for n, sha in training.items()):
+        raise ValueError('D37：訓練表雜湊唔對')
+    if inspect_file(paths[D37_CLOUD_NAME])['sha256'] != frozen['cloud_sha256']:
+        raise ValueError('D37：雲端檔唔係現役版本')
+    if inspect_file(paths[D37_PACK_NAME])['sha256'] not in D37_PACK_SHA256:
+        raise ValueError('D37：包指紋未登記')
+    if forbidden_dates:                          # 訓練表免一般掃描，但明確禁用日期照查
+        for name in training:
+            with paths[name].open(encoding='utf-8', newline='') as f:
+                if any(date.fromisoformat(r['date'][:10]) in forbidden_dates for r in csv.DictReader(f)):
+                    raise ValueError('D37：日期喺 --holdout-dates 入面（訓練表）')
+    columns = frozen['input_columns']
+    missing = [c for c in columns if c not in D37_COLUMNS and c not in D37_PRICE_APPROVED]
+    if missing:
+        raise ValueError('D37：現役輸入有未批欄：' + ','.join(missing))
+    with paths[D37_PACK_NAME].open(encoding='utf-8', newline='') as f:
+        reader = csv.reader(f, strict=True)
+        header = next(reader, None)
+        if header != columns:
+            raise ValueError('D37：包欄名同現役輸入唔一樣')
+        at, rows = header.index('date'), 0
+        for row in reader:
+            if len(row) != len(header) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', row[at]):
+                raise ValueError('D37：壞行或者冇 ISO 日期')
+            if not D37_START <= date.fromisoformat(row[at]) <= D37_END:
+                raise ValueError('D37：日期超出 2026-10-14～12-20')
+            if date.fromisoformat(row[at]) in forbidden_dates:
+                raise ValueError('D37：日期喺 --holdout-dates 入面')
+            if not all(re.fullmatch(r'[1-9]\d*', row[header.index(k)]) for k in ('race', 'n')):
+                raise ValueError('D37：場次／馬號要係數字')
+            for i, cell in enumerate(row):
+                if i != at and cell and not math.isfinite(float(cell)):   # float() 拋 ValueError = 唔係數字
+                    raise ValueError('D37：特徵要係有限數字或者留空')
+            rows += 1
+        if not rows:
+            raise ValueError('D37：包係空嘅')
+    return D37_SKIP_SCAN
+
+
 def prerace_category(args):
     category = getattr(args, 'job_category', '')
     if category not in ('', TABICL_CATEGORY, AU_TABICL_CATEGORY):
@@ -1086,6 +1179,7 @@ def _run_job(args, temp, runner):
         inputs = []
         direct_inputs = []
         unscanned_files = []
+        d37 = is_d37(getattr(args, 'title', ''))   # 下面用暫存副本再驗一次
         for i, original in enumerate(args.input):
             source, _, _ = validate_file(original)
             snapshot_dir = temp / f'input-{i}'
@@ -1105,6 +1199,8 @@ def _run_job(args, temp, runner):
                 scan_res = {'unscanned': False}
             elif au_tabicl and (source.name in ('prerace.csv', 'train_labels.csv.gz') or re.fullmatch(r'features_part_\d{3}\.csv\.gz', source.name)):
                 scan_res = {'unscanned': False}
+            elif d37 and source.name in D37_SKIP_SCAN:
+                scan_res = {'unscanned': False}
             elif kind == 'tar':
                 unscanned_files.extend(check_tar(snapshot, MAX_BYTES, cutoff, allow_unscanned, args.allow_post_holdout, scan_all_values=scan_all_values, forbidden_dates=forbidden_dates, strict_formats=strict))
                 scan_res = {'unscanned': False}
@@ -1119,6 +1215,11 @@ def _run_job(args, temp, runner):
                 unscanned_files.append(str(source))
             inputs.append({**item, 'path': str(source)})
             direct_inputs.append(item)
+        if d37:
+            d37_job(script_snapshot, [x['path'] for x in direct_inputs], args.title,
+                    extras=bool(args.input_dir or getattr(args, 'repo_bundle', None) or cat or getattr(args, 'domain', '')
+                                or scan_all_values),
+                    forbidden_dates=forbidden_dates)
         if tabicl or au_tabicl:
             if tabicl:
                 validate_tabicl(script_snapshot, [x['path'] for x in direct_inputs], getattr(args, 'first_race_start', ''), manifest_path=getattr(args, 'prepare_manifest', ''), clock=getattr(args, 'clock', None), forbidden_dates=forbidden_dates)
