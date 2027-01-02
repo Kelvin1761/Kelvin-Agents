@@ -2000,7 +2000,10 @@ def _snapshot_horses(payload):
 # JSON, because the scheduler validates them with a bare json.loads.
 # Measured on the 2026-10-31 live snapshot: horse prose 8.92 -> 2.32 MiB,
 # tennis tracking 12.20 -> 0.57 MiB.
-PACKED_HORSE_FIELDS = ("raw_text", "data_readout", "dimension_details")
+# analysis_summary（2.7 MiB）唔可以入：AU 排程 race_content_fingerprint 直接讀未解包嘅檔，
+# 包咗佢「末段扣位」標籤變咗都會當冇變而唔發佈。加欄之前先 grep 排程有冇直接讀。
+PACKED_HORSE_FIELDS = ("raw_text", "data_readout", "dimension_details",
+                       "score_overlays", "recent_runs", "rating_matrix")
 
 
 def _gzip_b64(value):
